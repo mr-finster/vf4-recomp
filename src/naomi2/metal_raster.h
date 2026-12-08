@@ -1,0 +1,48 @@
+// The GPU rasterizers: draw a Scene on the GPU the way pvr_raster.cpp draws it on the CPU (same passes, depth rule,
+// shading, fog, blending and shadow volumes), into the same RGBA image. Metal on macOS (metal_raster.mm); SDL3's GPU
+// API elsewhere (sdlgpu_raster.cpp: Vulkan, Direct3D 12). The CPU rasterizer stays the reference they're checked against
+// (tools/vf4shot --metal or --sdlgpu against the CPU).
+#pragma once
+#include "render_scene.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+
+namespace naomi2::rend {
+
+class GpuRaster
+{
+public:
+	virtual ~GpuRaster() = default;
+	// As raster() (pvr_raster.cpp); `image` is filled with opt.border where nothing is drawn
+	virtual void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 *image, int width,
+	                    int height, const RasterOptions &opt) = 0;
+	double gpu_ms = 0;   // the last frame's GPU time
+	// Pictures drawn with opt.defer: the oldest waited for and copied out (none in flight: nothing); how many are
+	// in flight. (A picture can be in flight while the next is built, so the CPU and the GPU work together.)
+	virtual void finish_one() = 0;
+	virtual int in_flight() const = 0;
+	// (every picture in flight drawn already: finish_one wouldn't wait. Unknown: true, waited for as before)
+	virtual bool flight_done() { return true; }
+	// Pictures drawn with opt.async: copied out by the GPU's own thread as each is drawn, then done(tag) called
+	// there (tag: as set before the raster). drain(): every picture drawn and copied out.
+	std::function<void(uint64_t)> done;
+	uint64_t tag = 0;
+	virtual void drain() = 0;
+	virtual bool can_async() const { return true; }
+	virtual bool lights() const { return false; }   // (its vertex shader does the Elan's lighting: Scene::lit)   // (false: every picture drawn and copied out in raster())
+	// (SDL's GPU API on the window's own device) opt.target: the picture put in that texture on the GPU, never copied out
+	virtual bool can_target() const { return false; }
+};
+
+// nullptr where there is no Metal device (or the shaders fail to build)
+std::unique_ptr<GpuRaster> make_metal_raster();
+// nullptr where SDL has no GPU device (no Vulkan driver, say)
+// shared_device: an SDL_GPUDevice of the caller's (the window's renderer's) to draw on, kept when this goes; else its own
+std::unique_ptr<GpuRaster> make_sdlgpu_raster(void *shared_device = nullptr);
+// Display > Quality > Upscaling, Sharp: shaders/upscale.frag in the form `have` (SDL_GPUShaderFormat bits) can take:
+// SPIR-V, then DXIL, then MSL. Its format bit, or 0 when none fits
+unsigned upscale_shader(unsigned have, const unsigned char **code, size_t *size);
+
+} // namespace naomi2::rend

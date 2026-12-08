@@ -1,0 +1,1755 @@
+diff --git a/core/emulator.cpp b/core/emulator.cpp
+index e196b0b..3a4e0e4 100644
+--- a/core/emulator.cpp
++++ b/core/emulator.cpp
+@@ -16,6 +16,7 @@
+     You should have received a copy of the GNU General Public License
+     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
+  */
++#include "hw/sh4/interpr/vf4log.h"
+ #include "emulator.h"
+ #include "types.h"
+ #include "stdclass.h"
+@@ -878,6 +879,7 @@ void loadGameSpecificSettings()
+ 
+ 	// Reload per-game settings
+ 	config::Settings::instance().load(true);
++	vf4log::init();	// VF4 step 0 measurement: forces the interpreter when VF4LOG_DIR is set
+ 
+ 	if (config::GGPOEnable || settings.raHardcoreMode)
+ 		config::Sh4Clock.override(200);
+diff --git a/core/hw/aica/CMakeLists.txt b/core/hw/aica/CMakeLists.txt
+index 5339ddd..263b695 100644
+--- a/core/hw/aica/CMakeLists.txt
++++ b/core/hw/aica/CMakeLists.txt
+@@ -13,4 +13,6 @@ target_sources(${PROJECT_NAME} PRIVATE
+         dsp_x64.cpp
+         dsp_x86.cpp
+         sgc_if.cpp
+-        sgc_if.h)
++        sgc_if.h
++        vf4snd.cpp
++        vf4snd.h)
+diff --git a/core/hw/aica/aica_if.cpp b/core/hw/aica/aica_if.cpp
+index 92bfa83..5e57c23 100644
+--- a/core/hw/aica/aica_if.cpp
++++ b/core/hw/aica/aica_if.cpp
+@@ -4,7 +4,9 @@
+ 	arm7 is handled on a separate arm plugin now
+ */
+ 
++#include "hw/sh4/interpr/vf4log.h"
+ #include "aica_if.h"
++#include <cstdlib>
+ #include "aica_mem.h"
+ #include "hw/holly/sb.h"
+ #include "hw/holly/holly_intc.h"
+@@ -37,7 +39,8 @@ int rtc_schid = -1;
+ u32 GetRTC_now()
+ {
+ 	// rtc kept static for netplay when savestate is not loaded
+-	if (config::GGPOEnable)
++	// (and for the VF4 lockstep reference, so every run starts from the same machine state)
++	if (config::GGPOEnable || getenv("VF4STATE_DUMP") || getenv("VF4TRACE"))
+ 		// 1/1/70 00:00:00
+ 		return (20 * 365 + 5) * 24 * 60 * 60;
+ 
+@@ -534,8 +537,10 @@ void serialize(Serializer& ser)
+ 		ser << timer.m_step;
+ 	}
+ 
++	vf4state::mark(ser.size(), "ARAM");
+ 	if (!ser.rollback())
+ 		aica_ram.serialize(ser);
++	vf4state::mark(ser.size(), "after ARAM");
+ 	ser << VREG;
+ 	ser << ARMRST;
+ 	ser << rtc_EN;
+diff --git a/core/hw/aica/dsp.cpp b/core/hw/aica/dsp.cpp
+index 7cbbfc3..57f8e5a 100644
+--- a/core/hw/aica/dsp.cpp
++++ b/core/hw/aica/dsp.cpp
+@@ -1,3 +1,4 @@
++#include "vf4snd.h"
+ #include "dsp.h"
+ #include "aica.h"
+ /*
+@@ -143,6 +144,18 @@ void step()
+ 			}
+ 		if (!state.stopped)
+ 			recompile();
++		{
++			// Count the steps in use and fingerprint the program (FNV-1a), for vf4snd.
++			int steps = 0;
++			u64 h = 1469598103934665603ull;
++			for (u32 instr : DSPData->MPRO)
++			{
++				steps += instr != 0;
++				for (int b = 0; b < 4; b++)
++					h = (h ^ ((instr >> (b * 8)) & 0xFF)) * 1099511628211ull;
++			}
++			vf4snd::dspProgram(steps, h);
++		}
+ 	}
+ 	if (state.stopped)
+ 		return;
+diff --git a/core/hw/aica/sgc_if.cpp b/core/hw/aica/sgc_if.cpp
+index f206767..d4a236c 100755
+--- a/core/hw/aica/sgc_if.cpp
++++ b/core/hw/aica/sgc_if.cpp
+@@ -18,6 +18,8 @@
+     (https://gitlab.com/kode54/highly_theoretical)
+  */
+ 
++#include "vf4snd.h"
++#include "hw/sh4/interpr/vf4log.h"
+ #include "sgc_if.h"
+ #include "aica.h"
+ #include "aica_if.h"
+@@ -762,6 +764,8 @@ struct ChannelEx
+ 		adpcm.Reset(this);
+ 
+ 		(this->*StepStreamInitial)();
++		vf4snd::keyOn(ChannelNumber, ccd->PCMS, ccd->SSCTL, ccd->LPCTL, ccd->LPSLNK, ccd->LPOFF, ccd->VOFF,
++				ccd->ISEL, ccd->IMXL, ccd->DISDL, ccd->PLFOS, ccd->ALFOS, ccd->Q, SA);
+ 		key_printf("[%d] KEY_ON %s @ %g Hz, loop %d - AEG AR %d DC1R %d DC2V %d DC2R %d RR %d - KRS %d OCT %d FNS %d - SA %x LSA %x LEA %x",
+ 				ChannelNumber, stream_names[ccd->PCMS], (44100.0 * update_rate) / 1024, ccd->LPCTL,
+ 				ccd->AR, ccd->D1R, ccd->DL << 5, ccd->D2R, ccd->RR,
+@@ -1587,6 +1591,13 @@ void AICA_Sample()
+ 		for (int i = 0; i < 16; i++)
+ 			VolumePan(*(s16*)&DSPData->EFREG[i], dsp_out_vol[i].EFSDL, dsp_out_vol[i].EFPAN, mixl, mixr);
+ 	}
++	if (vf4log::on)
++	{
++		int active = 0;
++		for (const ChannelEx& c : ChannelEx::Chans)
++			active += c.enabled ? 1 : 0;
++		vf4snd::sample(active, config::DSPEnabled && !dsp::state.stopped);
++	}
+ 
+ #ifdef LIBRETRO
+ 	if (settings.aica.muteAudio)
+diff --git a/core/hw/aica/vf4snd.cpp b/core/hw/aica/vf4snd.cpp
+new file mode 100644
+index 0000000..494f9ea
+--- /dev/null
++++ b/core/hw/aica/vf4snd.cpp
+@@ -0,0 +1,281 @@
++// vf4snd: sound measurement hooks for the VF4 recomp step 0.
++//
++// What it records (all into $VF4LOG_DIR):
++//   sndcode.txt    every sound RAM word that ran as an ARM7 instruction: count, first frame
++//   sndsmc.txt     ARM7 code changes, found the same way as vf4log: keep the value each word had
++//                  when it first ran and compare at each frame end ("store") and on re-run ("rerun")
++//   sndframes.txt  per frame: ARM7 instructions, FIQs, output samples, most channels playing at
++//                  once, key-ons, samples with the DSP running, ARM7 out of reset
++//   snd.txt        "key items frames" counts, like video.txt: ARM7 instruction classes and
++//                  condition codes, ARM7 register accesses, key-on settings, DSP programs
++// The logs hold addresses and counts only, never instruction or sample values.
++#include "vf4snd.h"
++#include "aica_if.h"
++#include "hw/arm7/arm7.h"
++#include "hw/sh4/interpr/vf4log.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++namespace vf4snd {
++
++static std::vector<u64> count;         // per sound RAM word
++static std::vector<u32> first;         // value when it first ran
++static std::vector<u32> firstFrame;
++static std::vector<u32> seen;          // word indices that have run, in first-run order
++struct Smc { u32 addr; u32 frame; const char *how; };
++static std::vector<Smc> smc;
++static std::set<u64> smcSeen;
++
++struct Count { u64 items = 0, frames = 0; };
++static std::map<std::string, Count> counts;
++static std::set<std::string> thisFrame;
++
++static u32 frameNo = 0;
++static u64 fInstr = 0, fFiq = 0, fSamples = 0, fKeyOn = 0, fDsp = 0;
++static int fMaxCh = 0;
++static bool armOn = false;
++static FILE *framesOut = nullptr;
++
++static void add(const std::string& key, u64 n = 1)
++{
++	counts[key].items += n;
++	thisFrame.insert(key);
++}
++static std::string kv(const char *k, long v) { return std::string(k) + "=" + std::to_string(v); }
++
++static void size()
++{
++	if (count.empty() && ARAM_SIZE != 0)
++	{
++		count.assign(ARAM_SIZE / 4, 0);
++		first.assign(ARAM_SIZE / 4, 0);
++		firstFrame.assign(ARAM_SIZE / 4, 0);
++	}
++}
++
++// ARM instruction class, from the ARM7DI data sheet's instruction set table (ARMv3 has no Thumb
++// and no halfword loads; ARMv4 encodings are named anyway so that their use would show).
++static const char *armClass(u32 op)
++{
++	u32 b27_25 = (op >> 25) & 7;
++	switch (b27_25)
++	{
++	case 0:
++		if ((op & 0x0FFFFFF0) == 0x012FFF10) return "bx";
++		if ((op & 0x0FC000F0) == 0x00000090) return "mul";
++		if ((op & 0x0F8000F0) == 0x00800090) return "mul long";
++		if ((op & 0x0FB00FF0) == 0x01000090) return "swp";
++		if ((op & 0x0E000090) == 0x00000090) return "ldrh/strh";
++		if ((op & 0x0FBF0FFF) == 0x010F0000) return "mrs";
++		if ((op & 0x0DB0F000) == 0x0120F000) return "msr";
++		return (op & (1 << 4)) ? "alu reg-shift-reg" : "alu reg";
++	case 1:
++		if ((op & 0x0DB0F000) == 0x0120F000) return "msr";
++		return "alu imm";
++	case 2: return (op & (1 << 20)) ? "ldr imm" : "str imm";
++	case 3:
++		if (op & (1 << 4)) return "undefined";
++		return (op & (1 << 20)) ? "ldr reg" : "str reg";
++	case 4: return (op & (1 << 20)) ? "ldm" : "stm";
++	case 5: return (op & (1 << 24)) ? "bl" : "b";
++	case 6: return "coproc ldc/stc";
++	default: return (op & (1 << 24)) ? "swi" : "coproc cdp/mrc/mcr";
++	}
++}
++
++// VF4ARMTRACE=FILE:FROM:COUNT: 8 words per ARM7 instruction for the lockstep check (index, PC, opcode, the tick
++// counter, a hash of R0-R15, the flags word, the mode), counted from power-on
++static FILE *armTrace;
++static u64 armIndex, armFrom, armCount;
++static bool armTraceInit;
++
++void armExec(u32 pc, u32 opcode)
++{
++	if (!armTraceInit)
++	{
++		armTraceInit = true;
++		if (const char *t = getenv("VF4ARMTRACE"))
++		{
++			std::string s(t);
++			size_t a = s.find(':'), b = s.find(':', a + 1);
++			armFrom = strtoull(s.substr(a + 1, b - a - 1).c_str(), nullptr, 0);
++			armCount = strtoull(s.substr(b + 1).c_str(), nullptr, 0);
++			armTrace = fopen(s.substr(0, a).c_str(), "wb");
++		}
++	}
++	if (armTrace)
++	{
++		if (armIndex >= armFrom && armIndex < armFrom + armCount)
++		{
++			using namespace aica::arm;
++			u32 h = 0x811C9DC5;
++			for (int i = 0; i < 16; i++)
++				h = (h ^ arm_Reg[i].I) * 0x01000193;
++			u32 rec[8] = { (u32)armIndex, (u32)(armIndex >> 32), pc, opcode, (u32)arm7ClockTicks, h,
++					arm_Reg[RN_PSR_FLAGS].I, (u32)armMode };
++			fwrite(rec, 4, 8, armTrace);
++			if (armIndex + 1 == armFrom + armCount)
++				fflush(armTrace);
++		}
++		armIndex++;
++	}
++	if (!vf4log::on) return;
++	size();
++	fInstr++;
++	u32 idx = (pc & ARAM_MASK) >> 2;
++	if (idx < count.size())
++	{
++		if (count[idx]++ == 0)
++		{
++			first[idx] = opcode;
++			firstFrame[idx] = frameNo;
++			seen.push_back(idx);
++		}
++		else if (first[idx] != opcode)
++		{
++			if (smcSeen.insert((u64)idx << 32 | opcode).second)
++				smc.push_back({idx * 4, frameNo, "rerun"});
++			first[idx] = opcode;
++		}
++	}
++	add(std::string("arm.class=") + armClass(opcode));
++	add(kv("arm.cond", opcode >> 28));
++	if ((pc & 0x00FFFFFF) >= 0x800000)
++		add("arm.pc_outside_ram");
++}
++
++void armFiq()
++{
++	if (!vf4log::on) return;
++	fFiq++;
++	add("arm.fiq");
++}
++
++void armEnable(bool on)
++{
++	if (!vf4log::on) return;
++	if (on != armOn)
++		add(on ? "arm.release_from_reset" : "arm.hold_in_reset");
++	armOn = on;
++}
++
++void armReg(u32 addr, u32 size, bool write)
++{
++	if (!vf4log::on) return;
++	// Channel registers: 64 channels x 0x80 bytes from 0; group by register offset.
++	char buf[64];
++	if (addr < 0x2000)
++		snprintf(buf, sizeof(buf), "arm.%s=chan+%02x", write ? "write" : "read", addr & 0x7F);
++	else
++		snprintf(buf, sizeof(buf), "arm.%s=%04x", write ? "write" : "read", addr & ~1u);
++	add(buf);
++	(void)size;
++}
++
++void keyOn(int ch, u32 pcms, u32 ssctl, u32 lpctl, u32 lpslnk, u32 lpoff, u32 voff,
++           u32 isel, u32 imxl, u32 disdl, u32 plfos, u32 alfos, u32 q, u32 sa)
++{
++	if (!vf4log::on) return;
++	fKeyOn++;
++	add("key.on");
++	add(kv("key.channel", ch));
++	add(kv("key.format", ssctl ? 3 : pcms));    // 0 PCM16, 1 PCM8, 2 ADPCM, 3 noise
++	add(kv("key.loop", lpctl));
++	add(kv("key.lpslnk", lpslnk));
++	add(kv("key.filter_off", lpoff));
++	add(kv("key.atten_off", voff));
++	add(kv("key.dsp_send", imxl != 0));
++	if (imxl) add(kv("key.dsp_input", isel));
++	add(kv("key.direct", disdl != 0));
++	add(kv("key.pitch_lfo", plfos != 0));
++	add(kv("key.amp_lfo", alfos != 0));
++	add(kv("key.resonance", q));
++	add(kv("key.sa_mb", sa >> 20));
++}
++
++void sample(int activeChannels, bool dspRunning)
++{
++	if (!vf4log::on) return;
++	fSamples++;
++	if (activeChannels > fMaxCh) fMaxCh = activeChannels;
++	if (dspRunning) fDsp++;
++}
++
++void dspProgram(int steps, u64 hash)
++{
++	if (!vf4log::on) return;
++	add(kv("dsp.program_steps", steps));
++	char buf[48];
++	snprintf(buf, sizeof(buf), "dsp.program=%016llx", (unsigned long long)hash);
++	add(buf);
++}
++
++void frame()
++{
++	if (!vf4log::on) return;
++	size();
++	// Scan every sound RAM word that has run: a different value now means it was written over.
++	if (!count.empty())
++	{
++		const u32 *w = (const u32 *)&aica::aica_ram[0];
++		for (u32 idx : seen)
++			if (w[idx] != first[idx] && smcSeen.insert((u64)idx << 32 | w[idx]).second)
++				smc.push_back({idx * 4, frameNo, "store"});
++	}
++	if (!framesOut)
++	{
++		const char *d = getenv("VF4LOG_DIR");
++		if (d)
++			framesOut = fopen((std::string(d) + "/sndframes.txt").c_str(), "w");
++		if (framesOut)
++			fprintf(framesOut, "# frame arm_instructions fiqs samples max_channels key_ons dsp_samples arm_on\n");
++	}
++	if (framesOut)
++		fprintf(framesOut, "%u %llu %llu %llu %d %llu %llu %d\n", frameNo, (unsigned long long)fInstr,
++				(unsigned long long)fFiq, (unsigned long long)fSamples, fMaxCh,
++				(unsigned long long)fKeyOn, (unsigned long long)fDsp, armOn ? 1 : 0);
++	add(kv("frame.max_channels", fMaxCh));
++	for (const auto& k : thisFrame)
++		counts[k].frames++;
++	thisFrame.clear();
++	fInstr = fFiq = fSamples = fKeyOn = fDsp = 0;
++	fMaxCh = 0;
++	frameNo++;
++}
++
++void flush(const char *dir)
++{
++	if (!vf4log::on) return;
++	if (FILE *f = fopen((std::string(dir) + "/sndcode.txt").c_str(), "w"))
++	{
++		fprintf(f, "# sound_ram_addr count first_frame\n");
++		for (u32 idx : seen)
++			fprintf(f, "%06x %llu %u\n", idx * 4, (unsigned long long)count[idx], firstFrame[idx]);
++		fclose(f);
++	}
++	if (FILE *f = fopen((std::string(dir) + "/sndsmc.txt").c_str(), "w"))
++	{
++		fprintf(f, "# sound_ram_addr frame how\n");
++		for (auto& s : smc)
++			fprintf(f, "%06x %u %s\n", s.addr, s.frame, s.how);
++		fclose(f);
++	}
++	if (FILE *f = fopen((std::string(dir) + "/snd.txt").c_str(), "w"))
++	{
++		fprintf(f, "# frames %u\n# key items frames\n", frameNo);
++		for (const auto& c : counts)
++			if (c.second.items || c.second.frames)
++				fprintf(f, "%s %llu %llu\n", c.first.c_str(), (unsigned long long)c.second.items,
++						(unsigned long long)c.second.frames);
++		fclose(f);
++	}
++	if (framesOut)
++		fflush(framesOut);
++}
++
++} // namespace vf4snd
+diff --git a/core/hw/aica/vf4snd.h b/core/hw/aica/vf4snd.h
+new file mode 100644
+index 0000000..d5b7fb7
+--- /dev/null
++++ b/core/hw/aica/vf4snd.h
+@@ -0,0 +1,18 @@
++// vf4snd: sound measurement hooks for the VF4 recomp step 0 (not part of Flycast proper).
++// On when VF4LOG_DIR is set (vf4log::on). Needs the ARM7 interpreter (build with -DTARGET_NO_AREC),
++// since the ARM7 recompiler skips the per-instruction hook.
++#pragma once
++#include "types.h"
++
++namespace vf4snd {
++void armExec(u32 pc, u32 opcode);                   // every ARM7 instruction, before it runs
++void armFiq();                                      // every FIQ taken
++void armEnable(bool on);                            // ARM7 held in reset (false) or released (true)
++void armReg(u32 addr, u32 size, bool write);        // ARM7 access to an AICA register
++void keyOn(int ch, u32 pcms, u32 ssctl, u32 lpctl, u32 lpslnk, u32 lpoff, u32 voff,
++           u32 isel, u32 imxl, u32 disdl, u32 plfos, u32 alfos, u32 q, u32 sa);
++void sample(int activeChannels, bool dspRunning);   // every output sample (44.1 kHz)
++void dspProgram(int steps, u64 hash);               // DSP program changed: non-zero steps of 128
++void frame();                                       // once per vblank (from vf4log::frame)
++void flush(const char *dir);
++}
+diff --git a/core/hw/arm7/arm7.cpp b/core/hw/arm7/arm7.cpp
+index 72e3990..93ebf74 100644
+--- a/core/hw/arm7/arm7.cpp
++++ b/core/hw/arm7/arm7.cpp
+@@ -1,6 +1,7 @@
+ #include "arm7.h"
+ #include "arm_mem.h"
+ #include "arm7_rec.h"
++#include "hw/aica/vf4snd.h"
+ 
+ namespace aica::arm
+ {
+@@ -70,6 +71,7 @@ static void runInterpreter(u32 CycleCount)
+ 		reg[15].I = armNextPC + 8;
+ 
+ 		int& clockTicks = arm7ClockTicks;
++		vf4snd::armExec(armNextPC, CPUReadMemoryQuick(armNextPC));
+ 		#include "arm-new.h"
+ 	}
+ }
+@@ -322,6 +324,7 @@ void reset()
+ 
+ void CPUFiq()
+ {
++	vf4snd::armFiq();
+ 	u32 PC = reg[R15_ARM_NEXT].I+4;
+ 	CPUSwitchMode(0x11, true);
+ 	reg[14].I = PC;
+@@ -348,6 +351,7 @@ void enable(bool enabled)
+ 		reset();
+ 	
+ 	Arm7Enabled=enabled;
++	vf4snd::armEnable(enabled);
+ }
+ 
+ void update_armintc()
+diff --git a/core/hw/arm7/arm_mem.cpp b/core/hw/arm7/arm_mem.cpp
+index 180d533..3c31897 100644
+--- a/core/hw/arm7/arm_mem.cpp
++++ b/core/hw/arm7/arm_mem.cpp
+@@ -1,3 +1,4 @@
++#include "hw/aica/vf4snd.h"
+ #include "arm_mem.h"
+ #include "hw/aica/aica_mem.h"
+ 
+@@ -48,6 +49,7 @@ template <typename T>
+ T readReg(u32 addr)
+ {
+ 	addr &= 0x7FFF;
++	vf4snd::armReg(addr, sizeof(T), false);
+ 	if (addr == REG_L)
+ 		return (T)e68k_reg_L;
+ 	else if (addr == REG_M)
+@@ -62,6 +64,7 @@ template <typename T>
+ void writeReg(u32 addr, T data)
+ {
+ 	addr &= 0x7FFF;
++	vf4snd::armReg(addr, sizeof(T), true);
+ 	if (addr == REG_L)
+ 	{
+ 		return; // Shouldn't really happen (read only)
+diff --git a/core/hw/flashrom/nvmem.cpp b/core/hw/flashrom/nvmem.cpp
+index ee522b8..bcfcf48 100644
+--- a/core/hw/flashrom/nvmem.cpp
++++ b/core/hw/flashrom/nvmem.cpp
+@@ -17,6 +17,7 @@
+     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "nvmem.h"
++#include <cstdlib>
+ #include "flashrom.h"
+ #include "cfg/option.h"
+ #include "hw/aica/aica_if.h"
+@@ -260,7 +261,8 @@ static bool loadFlash()
+ 	{
+ 		const std::string path = getArcadeFlashPath();
+ 		rc = sys_nvmem->Load(path);
+-		if (!rc)
++		// VF4 lockstep reference: start from blank SRAM, not Flycast's built-in per-game image
++		if (!rc && !getenv("VF4STATE_DUMP") && !getenv("VF4TRACE"))
+ 		{
+ 			std::string flashName = get_file_basename(settings.content.fileName) + ".nvmem";
+ 
+diff --git a/core/hw/mem/addrspace.cpp b/core/hw/mem/addrspace.cpp
+index 8cf3722..6f0f029 100644
+--- a/core/hw/mem/addrspace.cpp
++++ b/core/hw/mem/addrspace.cpp
+@@ -1,4 +1,5 @@
+ #include "addrspace.h"
++#include "hw/sh4/interpr/vf4log.h"
+ #include "hw/aica/aica_if.h"
+ #include "hw/pvr/pvr_mem.h"
+ #include "hw/pvr/elan.h"
+@@ -129,24 +130,31 @@ T DYNACALL readt(u32 addr)
+ 	else
+ 	{
+ 		const u32 id = iirf;
++		if (vf4log::on)
++			vf4log::io(addr, sz, false, 0);
++		T rv;
+ 		switch (sz)
+ 		{
+ 		case 1:
+-			return (T)RF8[id](addr);
++			rv = (T)RF8[id](addr);
++			break;
+ 		case 2:
+-			return (T)RF16[id](addr);
++			rv = (T)RF16[id](addr);
++			break;
+ 		case 4:
+-			return (T)RF32[id](addr);
++			rv = (T)RF32[id](addr);
++			break;
+ 		case 8:
+-			{
+-				T rv = RF32[id](addr);
+-				rv |= (T)((u64)RF32[id](addr + 4) << 32);
+-				return rv;
+-			}
++			rv = RF32[id](addr);
++			rv |= (T)((u64)RF32[id](addr + 4) << 32);
++			break;
+ 		default:
+ 			die("Invalid size");
+ 			return 0;
+ 		}
++		if (vf4state::iotracing)
++			vf4state::io(addr, sz, false, (u64)rv);
++		return rv;
+ 	}
+ }
+ template u8 DYNACALL readt<u8>(u32 addr);
+@@ -176,6 +184,10 @@ void DYNACALL writet(u32 addr, T data)
+ 	else
+ 	{
+ 		const u32 id = iirf;
++		if (vf4log::on)
++			vf4log::io(addr, sz, true, (u64)data);
++		if (vf4state::iotracing)
++			vf4state::io(addr, sz, true, (u64)data);
+ 		switch (sz)
+ 		{
+ 		case 1:
+diff --git a/core/hw/naomi/m1cartridge.cpp b/core/hw/naomi/m1cartridge.cpp
+index e32dd46..d5ce4f8 100644
+--- a/core/hw/naomi/m1cartridge.cpp
++++ b/core/hw/naomi/m1cartridge.cpp
+@@ -21,6 +21,7 @@ M1Cartridge::M1Cartridge(u32 size) : NaomiCartridge(size)
+ 	avail_val = 0;
+ 	avail_bits = 0;
+ 	encryption = false;
++	actel_id = 0;   // VF4 lockstep reference: never set elsewhere; DMA_COUNT reads return it
+ }
+ 
+ void M1Cartridge::AdvancePtr(u32 size)
+diff --git a/core/hw/naomi/naomi.cpp b/core/hw/naomi/naomi.cpp
+index 45005d7..230fbdc 100644
+--- a/core/hw/naomi/naomi.cpp
++++ b/core/hw/naomi/naomi.cpp
+@@ -216,6 +216,18 @@ void naomi_reg_Init()
+ 	};
+ 	romSerialId.setData(romSerialData);
+ 	mainSerialId.setData(romSerialData);
++	// VF4 lockstep reference: both serial chips hold the player's own x76f100_eeprom.bin (naomi2.zip)
++	if (const char *path = getenv("VF4_SERIAL"))
++		if (FILE *f = fopen(path, "rb"))
++		{
++			static u8 vf4serial[0x84];
++			if (fread(vf4serial, 1, sizeof(vf4serial), f) == sizeof(vf4serial))
++			{
++				romSerialId.setData(vf4serial);
++				mainSerialId.setData(vf4serial);
++			}
++			fclose(f);
++		}
+ 	if (dmaSchedId == -1)
+ 		dmaSchedId = sh4_sched_register(0, naomiDmaSched);
+ }
+diff --git a/core/hw/naomi/naomi_cart.cpp b/core/hw/naomi/naomi_cart.cpp
+index 85fda83..23565cd 100644
+--- a/core/hw/naomi/naomi_cart.cpp
++++ b/core/hw/naomi/naomi_cart.cpp
+@@ -428,6 +428,23 @@ static void loadMameRom(const std::string& path, const std::string& fileName, Lo
+ 		}
+ 		if (naomi_default_eeprom == NULL && game->eeprom_dump != NULL)
+ 			naomi_default_eeprom = game->eeprom_dump;
++		// VF4 lockstep reference: the EEPROM starts from the player's own main_eeprom.bin (naomi2.zip), or zeros
++		if (getenv("VF4STATE_DUMP") || getenv("VF4TRACE"))
++		{
++			static u8 vf4eeprom[128];
++			naomi_default_eeprom = nullptr;
++			if (const char *path = getenv("VF4_MAIN_EEPROM"))
++				if (FILE *f = fopen(path, "rb"))
++				{
++					if (fread(vf4eeprom, 1, 128, f) == 128)
++					{
++						for (int i = 0; i < 128; i += 2)
++							std::swap(vf4eeprom[i], vf4eeprom[i + 1]);
++						naomi_default_eeprom = vf4eeprom;
++					}
++					fclose(f);
++				}
++		}
+ 		if (game->rotation_flag == ROT270)
+ 			config::Rotate90.override(true);
+ 
+diff --git a/core/hw/naomi/naomi_flashrom.cpp b/core/hw/naomi/naomi_flashrom.cpp
+index e41336b..7f5fccd 100644
+--- a/core/hw/naomi/naomi_flashrom.cpp
++++ b/core/hw/naomi/naomi_flashrom.cpp
+@@ -19,6 +19,7 @@
+     along with flycast.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "naomi_flashrom.h"
++#include <cstdlib>
+ #include "hw/flashrom/nvmem.h"
+ #include "hw/maple/maple_devs.h"
+ #include "cfg/option.h"
+@@ -196,6 +197,10 @@ static bool initEeprom(const RomBootID *bootId)
+ 
+ void configure_naomi_eeprom(const RomBootID *bootId)
+ {
++	// VF4 lockstep reference: leave the EEPROM exactly as loaded (the player's main_eeprom.bin); the BIOS sets it
++	// up for the game itself, as on a cabinet. No forced free play, orientation or player count.
++	if (getenv("VF4STATE_DUMP") || getenv("VF4TRACE"))
++		return;
+ 	initEeprom(bootId);
+ 	// Horizontal / vertical screen orientation
+ 	if (bootId->vertical == 2)
+diff --git a/core/hw/pvr/CMakeLists.txt b/core/hw/pvr/CMakeLists.txt
+index 5b58e7c..d65cf1e 100644
+--- a/core/hw/pvr/CMakeLists.txt
++++ b/core/hw/pvr/CMakeLists.txt
+@@ -2,6 +2,8 @@ target_sources(${PROJECT_NAME} PRIVATE
+         elan.cpp
+         elan.h
+         elan_struct.h
++        vf4vid.cpp
++        vf4vid.h
+         pvr.cpp
+         pvr.h
+         pvr_mem.cpp
+diff --git a/core/hw/pvr/Renderer_if.cpp b/core/hw/pvr/Renderer_if.cpp
+index 3d4c0a4..ab8905e 100644
+--- a/core/hw/pvr/Renderer_if.cpp
++++ b/core/hw/pvr/Renderer_if.cpp
+@@ -1,3 +1,4 @@
++#include "hw/sh4/interpr/vf4log.h"
+ #include "Renderer_if.h"
+ #include "spg.h"
+ #include "rend/texconv.h"
+@@ -626,6 +627,7 @@ void rend_vblank()
+ 	}
+ 	render_called = false;
+ 	check_framebuffer_write();
++	vf4log::frame();
+ 	emu.vblank();
+ 	swapIntervalDetector.vblank();
+ }
+diff --git a/core/hw/pvr/elan.cpp b/core/hw/pvr/elan.cpp
+index 7b4c852..5899e2a 100644
+--- a/core/hw/pvr/elan.cpp
++++ b/core/hw/pvr/elan.cpp
+@@ -48,6 +48,8 @@
+  * 09000000 - ?         elan command buffer
+  * 0A000000 - 0bfffffff elan RAM
+  */
++#include "hw/sh4/interpr/vf4log.h"
++#include "vf4vid.h"
+ #include "elan.h"
+ #include "hw/mem/addrspace.h"
+ #include "pvr_mem.h"
+@@ -1315,6 +1317,7 @@ static void sendPolygon(ICHList *list)
+ {
+ 	bool needClipping;
+ 
++	vf4vid::elanVertexType(list->flags);	// VF4 step 0
+ 	switch (list->flags)
+ 	{
+ 	case ICHList::VTX_TYPE_V:
+@@ -1477,6 +1480,7 @@ static void executeCommand(u8 *data, int size)
+ 		ElanBase *cmd = (ElanBase *)data;
+ 		if (cmd->pcw.naomi2)
+ 		{
++			vf4vid::elanCommand(cmd->pcw.n2Command, -1);	// VF4 step 0
+ 			switch(cmd->pcw.n2Command)
+ 			{
+ 			case PCW::null:
+@@ -1825,8 +1829,10 @@ void serialize(Serializer& ser)
+ 	ser << reg10;
+ 	ser << reg74;
+ 	ser << elanCmd;
++	vf4state::mark(ser.size(), "ELANRAM");
+ 	if (!ser.rollback())
+ 		ser.serialize(RAM, ERAM_SIZE);
++	vf4state::mark(ser.size(), "after ELANRAM");
+ 	state.serialize(ser);
+ 	sh4_sched_serialize(ser, schedId);
+ }
+diff --git a/core/hw/pvr/pvr.cpp b/core/hw/pvr/pvr.cpp
+index 285496d..3e5ef57 100644
+--- a/core/hw/pvr/pvr.cpp
++++ b/core/hw/pvr/pvr.cpp
+@@ -16,6 +16,7 @@
+     You should have received a copy of the GNU General Public License
+     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
+  */
++#include "hw/sh4/interpr/vf4log.h"
+ #include "pvr.h"
+ #include "spg.h"
+ #include "pvr_regs.h"
+@@ -79,8 +80,10 @@ void serialize(Serializer& ser)
+ 
+ 	SerializeTAContext(ser);
+ 
++	vf4state::mark(ser.size(), "VRAM");
+ 	if (!ser.rollback())
+ 		vram.serialize(ser);
++	vf4state::mark(ser.size(), "after VRAM");
+ 	elan::serialize(ser);
+ }
+ 
+diff --git a/core/hw/pvr/ta_vtx.cpp b/core/hw/pvr/ta_vtx.cpp
+index 22fca39..876c290 100644
+--- a/core/hw/pvr/ta_vtx.cpp
++++ b/core/hw/pvr/ta_vtx.cpp
+@@ -4,6 +4,7 @@
+ 
+ 	Parsing of the TA stream and generation of vertex data !
+ */
++#include "vf4vid.h"
+ #include "ta.h"
+ #include "ta_ctx.h"
+ #include "pvr_mem.h"
+@@ -1328,6 +1329,7 @@ void ta_parse(TA_context *ctx, bool primRestart)
+ 		ta_parse_naomi2(ctx, primRestart);
+ 	else
+ 		ta_parse_vdrc(ctx, primRestart);
++	vf4vid::renderLists(ctx);	// VF4 step 0: video feature counts
+ }
+ 
+ //
+diff --git a/core/hw/pvr/vf4vid.cpp b/core/hw/pvr/vf4vid.cpp
+new file mode 100644
+index 0000000..2e4eb2f
+--- /dev/null
++++ b/core/hw/pvr/vf4vid.cpp
+@@ -0,0 +1,152 @@
++// vf4vid: video feature counts for the VF4 recomp step 0 (not part of Flycast proper).
++// On when VF4LOG_DIR is set (vf4log::on). Writes $VF4LOG_DIR/video.txt: for every feature value,
++// how many polygons (or commands, lights, volumes) used it and in how many renders it appeared.
++#include "vf4vid.h"
++#include "ta_ctx.h"
++#include "hw/sh4/interpr/vf4log.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <set>
++#include <string>
++
++namespace vf4vid {
++
++struct Count { unsigned long long items = 0, renders = 0; };
++static std::map<std::string, Count> counts;
++static std::set<std::string> thisRender;
++static unsigned long long renders = 0;
++
++static void add(const std::string& key, unsigned long long n = 1)
++{
++	counts[key].items += n;
++	thisRender.insert(key);
++}
++static std::string kv(const char *k, long v) { return std::string(k) + "=" + std::to_string(v); }
++
++void elanCommand(int n2Command, int paraType)
++{
++	if (!vf4log::on) return;
++	add("elan.cmd=" + std::to_string(n2Command) + (paraType >= 0 ? "/para=" + std::to_string(paraType) : ""));
++}
++
++void elanVertexType(int flags)
++{
++	if (!vf4log::on) return;
++	add(kv("elan.vtxtype", flags));
++}
++
++static void poly(const char *list, const PolyParam& pp, const rend_context& r)
++{
++	std::string L = std::string(list) + ".";
++	add(L + "polys");
++	add(L + "verts", pp.count);
++	const bool tex = pp.pcw.Texture;
++	add(L + kv("blend", pp.tsp.SrcInstr * 10 + pp.tsp.DstInstr));          // src*10+dst
++	if (pp.tsp.SrcSelect || pp.tsp.DstSelect) add(L + kv("accumsel", pp.tsp.SrcSelect * 2 + pp.tsp.DstSelect));
++	add(L + kv("fog", pp.tsp.FogCtrl));
++	add(L + kv("usealpha", pp.tsp.UseAlpha));
++	add(L + kv("colorclamp", pp.tsp.ColorClamp));
++	add(L + kv("depth", pp.isp.DepthMode));
++	add(L + kv("cull", pp.isp.CullMode));
++	add(L + kv("zwritedis", pp.isp.ZWriteDis));
++	add(L + kv("gouraud", pp.pcw.Gouraud));
++	add(L + kv("offset", pp.pcw.Offset));
++	add(L + kv("coltype", pp.pcw.Col_Type));
++	add(L + kv("twovolume", pp.pcw.Volume));
++	add(L + kv("shadow", pp.pcw.Shadow));
++	add(L + kv("textured", tex));
++	if (tex)
++	{
++		add(L + kv("texfmt", pp.tcw.PixelFmt));
++		add(L + kv("vq", pp.tcw.VQ_Comp));
++		add(L + kv("mip", pp.tcw.MipMapped));
++		add(L + kv("stride", pp.tcw.StrideSel));
++		add(L + kv("twiddled", !pp.tcw.ScanOrder));
++		add(L + kv("filter", pp.tsp.FilterMode));
++		add(L + kv("shadinstr", pp.tsp.ShadInstr));
++		add(L + kv("ignoretexa", pp.tsp.IgnoreTexA));
++		add(L + kv("clampuv", pp.tsp.ClampU * 2 + pp.tsp.ClampV));
++		add(L + kv("flipuv", pp.tsp.FlipU * 2 + pp.tsp.FlipV));
++		add(L + kv("texsize", (8 << pp.tsp.TexU) * 10000 + (8 << pp.tsp.TexV)));
++		add(L + kv("mipmapd", pp.tsp.MipMapD));
++		add(L + kv("supersample", pp.tsp.SupSample));
++	}
++	// Elan (Naomi 2) per-polygon state.
++	add(L + kv("n2.envmap", pp.envMapping[0] + pp.envMapping[1] * 2));
++	add(L + kv("n2.constcolor", pp.constantColor[0] + pp.constantColor[1] * 2));
++	add(L + kv("n2.gloss", pp.glossCoef[0] != 0.f || pp.glossCoef[1] != 0.f));
++	add(L + kv("n2.lit", pp.lightModel > 0));
++	add(L + kv("n2.transformed", pp.mvMatrix > 0));
++	if (pp.pcw.Volume)
++	{
++		add(L + kv("vol1.blend", pp.tsp1.SrcInstr * 10 + pp.tsp1.DstInstr));
++		add(L + kv("vol1.texfmt", pp.tcw1.PixelFmt));
++	}
++	(void)r;
++}
++
++void renderLists(const TA_context *ctx)
++{
++	if (!vf4log::on || ctx == nullptr) return;
++	const rend_context& r = ctx->rend;
++	renders++;
++	thisRender.clear();
++	for (const auto& pp : r.global_param_op) poly("op", pp, r);
++	for (const auto& pp : r.global_param_pt) poly("pt", pp, r);
++	for (const auto& pp : r.global_param_tr) poly("tr", pp, r);
++	add("render.verts", r.verts.size());
++	add(kv("render.rtt", r.isRTT));
++	add(kv("render.passes", (long)r.render_passes.size()));
++	for (const auto& pass : r.render_passes)
++	{
++		add(kv("pass.autosort", pass.autosort));
++		add(kv("pass.zclear", pass.z_clear));
++		add(kv("pass.mv_op_tr_shared", pass.mv_op_tr_shared));
++	}
++	add("render.sorted_tr_tris", r.sortedTriangles.size());
++	add("modvol.op.volumes", r.global_param_mvo.size());
++	add("modvol.tr.volumes", r.global_param_mvo_tr.size());
++	add("modvol.triangles", r.modtrig.size());
++	for (const auto& mv : r.global_param_mvo)
++		add(kv("modvol.op.mode", mv.isp.DepthMode * 10 + mv.isp.VolumeLast)), add(kv("modvol.op.cull", mv.isp.CullMode));
++	for (const auto& mv : r.global_param_mvo_tr)
++		add(kv("modvol.tr.mode", mv.isp.DepthMode * 10 + mv.isp.VolumeLast));
++	add("n2.matrices", r.matrices.size());
++	add("n2.lightmodels", r.lightModels.size());
++	for (const auto& lm : r.lightModels)
++	{
++		add(kv("light.count", lm.lightCount));
++		add(kv("light.usebaseover", lm.useBaseOver));
++		add(kv("light.bump", lm.bumpId1 >= 0 || lm.bumpId2 >= 0));
++		add(kv("light.ambmat", lm.ambientMaterialBase[0] * 2 + lm.ambientMaterialOffset[0]));
++		for (int i = 0; i < lm.lightCount && i < 16; i++)
++		{
++			const N2Light& l = lm.lights[i];
++			// parallel, or point/spot by its angle attenuation
++			add(std::string("light.kind=") + (l.parallel ? "parallel" : (l.attnAngleA != 0.f || l.attnAngleB != 0.f ? "spot" : "point")));
++			add(kv("light.routing", l.routing));
++			add(kv("light.dmode", l.dmode));
++			add(kv("light.smode", l.smode));
++			add(kv("light.distattn", l.distAttnMode));
++			add(kv("light.diffuse", l.diffuse[0] + l.diffuse[1] * 2));
++			add(kv("light.specular", l.specular[0] + l.specular[1] * 2));
++		}
++	}
++	for (const auto& k : thisRender)
++		counts[k].renders++;
++}
++
++void flush(const char *dir)
++{
++	if (!vf4log::on) return;
++	FILE *f = fopen((std::string(dir) + "/video.txt").c_str(), "w");
++	if (!f) return;
++	fprintf(f, "# renders %llu\n# key items renders\n", renders);
++	for (const auto& kv_ : counts)
++		fprintf(f, "%s %llu %llu\n", kv_.first.c_str(), kv_.second.items, kv_.second.renders);
++	fclose(f);
++}
++
++} // namespace vf4vid
+diff --git a/core/hw/pvr/vf4vid.h b/core/hw/pvr/vf4vid.h
+new file mode 100644
+index 0000000..31bf45b
+--- /dev/null
++++ b/core/hw/pvr/vf4vid.h
+@@ -0,0 +1,9 @@
++// vf4vid: video feature counts for the VF4 recomp step 0 (not part of Flycast proper).
++#pragma once
++struct TA_context;
++namespace vf4vid {
++void elanCommand(int n2Command, int paraType);   // every Elan command executed
++void elanVertexType(int flags);                  // every Elan polygon list, by vertex format
++void renderLists(const TA_context *ctx);         // every parsed frame (display lists)
++void flush(const char *dir);
++}
+diff --git a/core/hw/sh4/CMakeLists.txt b/core/hw/sh4/CMakeLists.txt
+index e112588..6cf5492 100644
+--- a/core/hw/sh4/CMakeLists.txt
++++ b/core/hw/sh4/CMakeLists.txt
+@@ -17,6 +17,8 @@ target_sources(${PROJECT_NAME} PRIVATE
+         interpr/sh4_interpreter.cpp
+         interpr/sh4_opcodes.cpp
+         interpr/sh4_opcodes.h
++        interpr/vf4log.cpp
++        interpr/vf4log.h
+         modules/bsc.cpp
+         modules/ccn.cpp
+         modules/ccn.h
+diff --git a/core/hw/sh4/interpr/sh4_interpreter.cpp b/core/hw/sh4/interpr/sh4_interpreter.cpp
+index b6660e4..195f7f3 100644
+--- a/core/hw/sh4/interpr/sh4_interpreter.cpp
++++ b/core/hw/sh4/interpr/sh4_interpreter.cpp
+@@ -13,6 +13,7 @@
+ #include "../sh4_cache.h"
+ #include "debug/gdb_server.h"
+ #include "../sh4_cycles.h"
++#include "vf4log.h"
+ 
+ Sh4ICache icache;
+ Sh4OCache ocache;
+@@ -22,8 +23,13 @@ void Sh4Interpreter::ExecuteOpcode(u16 op)
+ {
+ 	if (ctx->sr.FD == 1 && OpDesc[op]->IsFloatingPoint())
+ 		throw SH4ThrownException(ctx->pc - 2, Sh4Ex_FpuDisabled);
++	if (vf4log::on)
++		vf4log::exec(ctx, ctx->pc - 2, op);
+ 	OpPtr[op](ctx, op);
++	if (vf4log::on)
++		vf4log::execDone();
+ 	sh4cycles.executeCycles(op);
++	vf4state::step(ctx, ctx->pc - 2, op);
+ }
+ 
+ u16 Sh4Interpreter::ReadNexOp()
+@@ -35,7 +41,10 @@ u16 Sh4Interpreter::ReadNexOp()
+ 
+ 	ctx->pc = addr + 2;
+ 
+-	return IReadMem16(addr);
++	u16 op = IReadMem16(addr);
++	if (vf4log::on)
++		vf4log::fetch(addr, op);
++	return op;
+ }
+ 
+ void Sh4Interpreter::Run()
+diff --git a/core/hw/sh4/interpr/vf4log.cpp b/core/hw/sh4/interpr/vf4log.cpp
+new file mode 100644
+index 0000000..c0aea51
+--- /dev/null
++++ b/core/hw/sh4/interpr/vf4log.cpp
+@@ -0,0 +1,502 @@
++// vf4log: measurement hooks for the VF4 recomp step 0.
++//
++// What it records (all into $VF4LOG_DIR):
++//   code.txt    every halfword address that ran as an instruction, with its run count and first frame
++//   smc.txt     code changes: a halfword that ran and later holds a different value (seen at a
++//               frame end scan, "store"), or that runs again with a different value ("rerun")
++//   flow.txt    indirect flow: jmp/jsr/braf/bsrf/rts/rte edges, and asynchronous entries
++//               (interrupts, exceptions) as from -> to with counts
++//   ops.txt     run count per opcode form, and FP ops split by FPSCR PR/SZ/FR
++//   io.txt      every device register touched: address, size, read/write, count, first/last frame
++//   frames.txt  per frame: instructions, FP instructions, RAM hash, register hash, MMU on
++//
++// Code changes are found by keeping the value each halfword had when it first ran and comparing,
++// not by hooking writers. That catches CPU stores, store queues, every DMA and the cart alike.
++// The log holds addresses and counts only, never instruction values.
++#include "vf4log.h"
++#include "cfg/option.h"
++#include "hw/sh4/sh4_if.h"
++#include "hw/sh4/sh4_mem.h"
++#include "hw/sh4/sh4_opcode_list.h"
++#include "hw/sh4/modules/mmu.h"
++#include "hw/pvr/vf4vid.h"
++#include "hw/aica/vf4snd.h"
++#include "hw/aica/aica_if.h"
++#include "hw/pvr/elan.h"
++#include "hw/sh4/sh4_interpreter.h"
++#include "hw/pvr/pvr_mem.h"
++#include "hw/sh4/sh4_sched.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace vf4log {
++
++bool on = false;
++static std::string dir;
++
++// Code seen, per region. RAM: settings RAM (32 MB on NAOMI 2) at area 3; BIOS: 2 MB at 0.
++struct Region {
++	u32 base, size;
++	std::vector<u64> count;       // per halfword
++	std::vector<u16> first;       // value when it first ran
++	std::vector<u32> firstFrame;
++	std::vector<u32> seen;        // halfword indices that have run, in first-run order
++};
++static Region ram{0x0C000000, 0}, bios{0x00000000, 0x200000};
++static std::map<u32, u64> otherCode;   // anything else that runs (should stay empty)
++
++struct Smc { u32 addr; u32 frame; const char *how; };
++static std::vector<Smc> smc;
++static std::map<u64, u32> smcSeen;     // addr<<16|new value -> already reported
++
++static std::map<std::pair<u32, u32>, std::pair<const char *, u64>> flow;
++static const char *pendingKind = nullptr;   // indirect op whose target is the next top-level fetch
++static u32 pendingFrom = 0, lastTopPc = 0, depth = 0;
++static bool lastWasBranch = false;          // direct branch or indirect: non-sequential is expected
++static u32 expectNext = 0;
++
++static std::vector<u64> opCount(0x10000);
++static u64 fpModeCount[8];
++
++struct Io { u64 reads = 0, writes = 0; u32 firstFrame = 0, lastFrame = 0; u64 lastWrite = 0; };
++static std::map<std::pair<u32, u32>, Io> io_;   // (addr, size)
++
++static u32 frameNo = 0;
++static u64 frameInstr = 0, frameFp = 0;
++static FILE *framesOut = nullptr;
++
++static u8 *ramPtr() { return &mem_b[0]; }
++
++void init()
++{
++	vf4state::init();
++	const char *d = getenv("VF4LOG_DIR");
++	if (d == nullptr || on)
++		return;
++	on = true;
++	dir = d;
++	// One hook point for every instruction: the interpreter. The recompiler would skip it.
++	config::DynarecEnabled.override(false);
++	framesOut = fopen((dir + "/frames.txt").c_str(), "w");
++	if (framesOut)
++		fprintf(framesOut, "# frame instructions fp_instructions ram_hash reg_hash mmu\n");
++	atexit(flush);
++}
++
++static void sizeRam()
++{
++	if (ram.size == 0 && settings.platform.ram_size != 0)
++	{
++		ram.size = settings.platform.ram_size;
++		ram.count.assign(ram.size / 2, 0);
++		ram.first.assign(ram.size / 2, 0);
++		ram.firstFrame.assign(ram.size / 2, 0);
++		bios.count.assign(bios.size / 2, 0);
++		bios.first.assign(bios.size / 2, 0);
++		bios.firstFrame.assign(bios.size / 2, 0);
++	}
++}
++
++static void note(Region &r, u32 idx, u16 op, u32 addr)
++{
++	if (r.count[idx]++ == 0)
++	{
++		r.first[idx] = op;
++		r.firstFrame[idx] = frameNo;
++		r.seen.push_back(idx);
++	}
++	else if (r.first[idx] != op)
++	{
++		u64 key = (u64)addr << 16 | op;
++		if (smcSeen.emplace(key, frameNo).second)
++			smc.push_back({addr, frameNo, "rerun"});
++		r.first[idx] = op;   // track the new version from here
++	}
++}
++
++void fetch(u32 addr, u16 op)
++{
++	sizeRam();
++	u32 phys = addr & 0x1FFFFFFF;
++	frameInstr++;
++	if (phys >= 0x0C000000 && phys < 0x10000000 && ram.size)
++		note(ram, (phys & (ram.size - 1)) >> 1, op, phys);
++	else if (phys < bios.size && !bios.count.empty())
++		note(bios, phys >> 1, op, phys);
++	else
++		otherCode[phys]++;
++}
++
++// Opcode classes for the flow log. SH-4 encodings from the SH-4 programming manual.
++static const char *indirectKind(u16 op)
++{
++	if ((op & 0xF0FF) == 0x402B) return "jmp";
++	if ((op & 0xF0FF) == 0x400B) return "jsr";
++	if ((op & 0xF0FF) == 0x0023) return "braf";
++	if ((op & 0xF0FF) == 0x0003) return "bsrf";
++	if (op == 0x000B) return "rts";
++	if (op == 0x002B) return "rte";
++	if ((op & 0xFF00) == 0xC300) return "trapa";
++	return nullptr;
++}
++static bool directBranch(u16 op)
++{
++	u16 hi = op & 0xF000, b = op & 0xFF00;
++	return hi == 0xA000 || hi == 0xB000 || b == 0x8900 || b == 0x8B00 || b == 0x8D00 || b == 0x8F00;
++}
++
++void exec(const Sh4Context *ctx, u32 pc, u16 op)
++{
++	if (depth++ != 0)
++		return;   // delay slot: counted by fetch, flow belongs to the branch
++	// Where did control come from? Anything not sequential and not explained by the last
++	// instruction is an interrupt or exception entry.
++	u32 phys = pc & 0x1FFFFFFF;
++	if (pendingKind != nullptr)
++	{
++		auto &e = flow[{pendingFrom, phys}];
++		e.first = pendingKind;
++		e.second++;
++		pendingKind = nullptr;
++	}
++	else if (!lastWasBranch && pc != expectNext && frameInstr > 1)
++	{
++		auto &e = flow[{lastTopPc & 0x1FFFFFFF, phys}];
++		e.first = "async";
++		e.second++;
++	}
++	const char *k = indirectKind(op);
++	if (k != nullptr)
++	{
++		pendingKind = k;
++		pendingFrom = phys;
++	}
++	lastWasBranch = k != nullptr || directBranch(op);
++	lastTopPc = pc;
++	opCount[op]++;
++	if (OpDesc[op]->IsFloatingPoint())
++	{
++		frameFp++;
++		fpModeCount[ctx->fpscr.PR | ctx->fpscr.SZ << 1 | ctx->fpscr.FR << 2]++;
++	}
++}
++
++void execDone()
++{
++	if (--depth == 0)
++		expectNext = Sh4cntx.pc;
++}
++
++void io(u32 addr, u32 size, bool write, u64 value)
++{
++	// Video memory (area 1) and the TA FIFO / texture paths (area 4) are memory, not registers:
++	// group them by 64 KB so the log lists registers one by one and bulk memory as ranges.
++	u32 phys = addr & 0x1FFFFFFF;
++	if ((phys >= 0x04000000 && phys < 0x08000000) || (phys >= 0x10000000 && phys < 0x14000000))
++		addr = (addr & ~0xFFFFu) | 0xFFFF, size = 0;
++	Io &e = io_[{addr, size}];
++	if (e.reads + e.writes == 0)
++		e.firstFrame = frameNo;
++	e.lastFrame = frameNo;
++	if (write) { e.writes++; e.lastWrite = value; }
++	else e.reads++;
++}
++
++static u64 hash64(const u8 *p, size_t n, u64 h = 0x9E3779B97F4A7C15ull)
++{
++	// Multiply-mix over 64-bit words: fast enough for 32 MB a frame, and only used to compare runs.
++	const u64 *w = (const u64 *)p;
++	for (size_t i = 0; i < n / 8; i++)
++	{
++		h ^= w[i] * 0xff51afd7ed558ccdull;
++		h = (h << 31 | h >> 33) * 0xc4ceb9fe1a85ec53ull;
++	}
++	return h;
++}
++
++void frame()
++{
++	vf4state::field();
++	if (!on)
++		return;
++	sizeRam();
++	// Scan every RAM halfword that has run: a different value now means it was written over.
++	if (ram.size)
++	{
++		const u16 *r16 = (const u16 *)ramPtr();
++		for (u32 idx : ram.seen)
++			if (r16[idx] != ram.first[idx])
++			{
++				u32 addr = ram.base + idx * 2;
++				u64 key = (u64)addr << 16 | r16[idx];
++				if (smcSeen.emplace(key, frameNo).second)
++					smc.push_back({addr, frameNo, "store"});
++			}
++	}
++	if (framesOut)
++	{
++		const Sh4Context &c = Sh4cntx;
++		u64 rh = hash64((const u8 *)c.r, sizeof(c.r));
++		rh = hash64((const u8 *)c.fr, sizeof(c.fr), rh);
++		rh = hash64((const u8 *)c.xf, sizeof(c.xf), rh);
++		u64 extra[4] = {c.pc, c.sr.getFull(), c.fpscr.full, c.pr};
++		rh = hash64((const u8 *)extra, sizeof(extra), rh);
++		fprintf(framesOut, "%u %llu %llu %016llx %016llx %d\n", frameNo,
++				(unsigned long long)frameInstr, (unsigned long long)frameFp,
++				(unsigned long long)(ram.size ? hash64(ramPtr(), ram.size) : 0),
++				(unsigned long long)rh, mmu_enabled() ? 1 : 0);
++	}
++	vf4snd::frame();
++	frameInstr = frameFp = 0;
++	frameNo++;
++	if (frameNo % 3600 == 0)
++		flush();   // a killed run still leaves logs
++}
++
++static void dumpRegion(FILE *f, const Region &r)
++{
++	for (u32 idx : r.seen)
++		fprintf(f, "%08x %llu %u\n", r.base + idx * 2, (unsigned long long)r.count[idx], r.firstFrame[idx]);
++}
++
++void flush()
++{
++	if (!on)
++		return;
++	if (FILE *f = fopen((dir + "/code.txt").c_str(), "w"))
++	{
++		fprintf(f, "# addr count first_frame\n");
++		dumpRegion(f, bios);
++		dumpRegion(f, ram);
++		for (auto &kv : otherCode)
++			fprintf(f, "%08x %llu other\n", kv.first, (unsigned long long)kv.second);
++		fclose(f);
++	}
++	if (FILE *f = fopen((dir + "/smc.txt").c_str(), "w"))
++	{
++		fprintf(f, "# addr frame how\n");
++		for (auto &s : smc)
++			fprintf(f, "%08x %u %s\n", s.addr, s.frame, s.how);
++		fclose(f);
++	}
++	if (FILE *f = fopen((dir + "/flow.txt").c_str(), "w"))
++	{
++		fprintf(f, "# from to kind count\n");
++		for (auto &kv : flow)
++			fprintf(f, "%08x %08x %s %llu\n", kv.first.first, kv.first.second, kv.second.first,
++					(unsigned long long)kv.second.second);
++		fclose(f);
++	}
++	if (FILE *f = fopen((dir + "/ops.txt").c_str(), "w"))
++	{
++		// Group by opcode form (the disassembly template), not by every encoding.
++		std::map<std::string, std::pair<u64, bool>> forms;
++		for (u32 op = 0; op < 0x10000; op++)
++			if (opCount[op])
++			{
++				auto &e = forms[OpDesc[op]->diss];
++				e.first += opCount[op];
++				e.second = OpDesc[op]->IsFloatingPoint();
++			}
++		fprintf(f, "# count fp form\n");
++		for (auto &kv : forms)
++			fprintf(f, "%llu %d %s\n", (unsigned long long)kv.second.first, kv.second.second ? 1 : 0, kv.first.c_str());
++		fprintf(f, "# fp ops by FPSCR mode (PR SZ FR): count\n");
++		for (int m = 0; m < 8; m++)
++			fprintf(f, "mode PR=%d SZ=%d FR=%d %llu\n", m & 1, (m >> 1) & 1, (m >> 2) & 1, (unsigned long long)fpModeCount[m]);
++		fclose(f);
++	}
++	if (FILE *f = fopen((dir + "/io.txt").c_str(), "w"))
++	{
++		fprintf(f, "# addr size reads writes first_frame last_frame last_write\n");
++		for (auto &kv : io_)
++			fprintf(f, "%08x %u %llu %llu %u %u %llx\n", kv.first.first, kv.first.second,
++					(unsigned long long)kv.second.reads, (unsigned long long)kv.second.writes,
++					kv.second.firstFrame, kv.second.lastFrame, (unsigned long long)kv.second.lastWrite);
++		fclose(f);
++	}
++	if (framesOut)
++		fflush(framesOut);
++	vf4vid::flush(dir.c_str());
++	vf4snd::flush(dir.c_str());
++}
++
++} // namespace vf4log
++
++namespace vf4state {
++// Marks arrive in save order; "start" begins a save. Only the first complete save is written
++// (a dry size count gives the same offsets).
++static std::vector<std::pair<size_t, std::string>> marks;
++static bool written = false;
++void mark(size_t offset, const char *name)
++{
++	const char *path = getenv("VF4STATE_MAP");
++	if (path == nullptr || written)
++		return;
++	if (strcmp(name, "start") == 0)
++	{
++		if (marks.empty())
++			return;
++		if (FILE *f = fopen(path, "w"))
++		{
++			for (auto& m : marks)
++				fprintf(f, "%zu %s\n", m.first, m.second.c_str());
++			fclose(f);
++		}
++		written = true;
++		return;
++	}
++	marks.emplace_back(offset, name);
++}
++
++// The hash both sides use (the port has its own copy): per 8-byte little-endian word,
++// h = (h ^ w) * 0xff51afd7ed558ccd, then h ^= h >> 32. Seeded with the length.
++static u64 lockHash(const u8 *p, size_t n)
++{
++	u64 h = n;
++	for (size_t i = 0; i + 8 <= n; i += 8)
++	{
++		u64 w;
++		memcpy(&w, p + i, 8);
++		h = (h ^ w) * 0xff51afd7ed558ccdull;
++		h ^= h >> 32;
++	}
++	return h;
++}
++
++static FILE *dumpOut = nullptr, *traceOut = nullptr, *ioOut = nullptr, *schedOut = nullptr;
++bool iotracing = false;
++static u64 traceFrom = 0, traceTo = 0, instrIndex = 0;
++static u32 fieldNo = 0;
++bool tracing = false;
++
++void init()
++{
++	static bool done = false;
++	if (done)
++		return;
++	done = true;
++	if (const char *d = getenv("VF4STATE_DUMP"))
++		dumpOut = fopen(d, "wb");
++	if (const char *t = getenv("VF4TRACE"))
++	{
++		std::string spec = t;
++		size_t a = spec.rfind(':'), b = spec.rfind(':', a - 1);
++		if (a != std::string::npos && b != std::string::npos)
++		{
++			traceFrom = strtoull(spec.substr(b + 1, a - b - 1).c_str(), nullptr, 10);
++			traceTo = traceFrom + strtoull(spec.substr(a + 1).c_str(), nullptr, 10);
++			traceOut = fopen(spec.substr(0, b).c_str(), "wb");
++			tracing = traceOut != nullptr;
++		}
++	}
++	if (const char *sc = getenv("VF4SCHED"))
++		if (traceOut)
++			schedOut = fopen(sc, "w");
++	if (const char *io = getenv("VF4IOTRACE"))
++		if (traceOut)
++		{
++			ioOut = fopen(io, "wb");
++			iotracing = ioOut != nullptr;
++		}
++	if (dumpOut || traceOut)
++		config::DynarecEnabled.override(false);
++	// VF4OPS=FILE: the reference's timing facts for every opcode, a test oracle for the port's decoder:
++	// "op issue unit memop fp form", unit 0-5 = MT EX BR LS FE CO, memop = counts toward the reference's
++	// first-three-memory-ops charge (Sh4Cycles::countCycles, ex_type list there).
++	if (const char *o = getenv("VF4OPS"))
++		if (FILE *f = fopen(o, "w"))
++		{
++			static const bool memType[45] = {0,0,1,1,0,1,1,1,0,0,0,0,1,0,0,0,0,1,1,1,0,0,1,1,0,1,0,1,0,1,0,1,0,1,0,1};
++			for (u32 op = 0; op < 0x10000; op++)
++			{
++				const sh4_opcodelistentry *d = OpDesc[op];
++				fprintf(f, "%04x %u %d %d %d %s\n", op, d->IssueCycles, (int)d->unit,
++						d->ex_type < 45 ? memType[d->ex_type] : 0, d->IsFloatingPoint() ? 1 : 0, d->diss);
++			}
++			fclose(f);
++		}
++}
++
++static void put64(u32 *w, int i, u64 v) { w[i] = (u32)v; w[i + 1] = (u32)(v >> 32); }
++
++// Layout of a field record (u32 index: what):
++//   0-15 r0-r15, 16-23 r0_bank-r7_bank, 24-39 fr0-fr15, 40-55 xf0-xf15, 56 pc, 57 sr, 58 gbr, 59 vbr,
++//   60 ssr, 61 spc, 62 sgr, 63 dbr, 64 mach, 65 macl, 66 pr, 67 fpscr, 68 fpul,
++//   69-70 scheduler clock (sh4_sched_now64), 71 cycle_counter, 72 sh4_sched_next, 73 interrupt_pend,
++//   74-75 main RAM hash, 76-77 sound RAM hash, 78-79 Elan RAM hash, 80-81 video RAM hash,
++//   82 field number (from 0), 83-84 instructions run since power-on, 85-127 zero (room for devices).
++void field()
++{
++	if (!dumpOut)
++		return;
++	const Sh4Context &c = Sh4cntx;
++	u32 w[128] = {};
++	memcpy(&w[0], c.r, 64);
++	memcpy(&w[16], c.r_bank, 32);
++	memcpy(&w[24], c.fr, 64);
++	memcpy(&w[40], c.xf, 64);
++	w[56] = c.pc; w[57] = c.sr.getFull(); w[58] = c.gbr; w[59] = c.vbr;
++	w[60] = c.ssr; w[61] = c.spc; w[62] = c.sgr; w[63] = c.dbr;
++	w[64] = c.mac.h; w[65] = c.mac.l; w[66] = c.pr; w[67] = c.fpscr.full; w[68] = c.fpul;
++	put64(w, 69, sh4_sched_now64());
++	w[71] = (u32)c.cycle_counter; w[72] = (u32)c.sh4_sched_next; w[73] = c.interrupt_pend;
++	put64(w, 74, lockHash(&mem_b[0], settings.platform.ram_size));
++	put64(w, 76, lockHash(&aica::aica_ram[0], settings.platform.aram_size));
++	put64(w, 78, elan::RAM ? lockHash(elan::RAM, elan::ERAM_SIZE) : 0);
++	put64(w, 80, lockHash(&vram[0], settings.platform.vram_size));
++	w[82] = fieldNo++;
++	put64(w, 83, instrIndex);
++	w[85] = Sh4Interpreter::Instance ? (u32)Sh4Interpreter::Instance->vf4MemOps() : 0;   // memory-op count (wraps)
++	fwrite(w, 4, 128, dumpOut);
++	fflush(dumpOut);
++}
++
++// One record per instruction in the window: index lo/hi, pc, opcode, cycle_counter after it,
++// sh4_sched_next, sr, and a hash of r0-r15 (the same lockHash over their 64 bytes, low word).
++void step(const Sh4Context *ctx, u32 pc, u16 op)
++{
++	u64 i = instrIndex++;
++	if (!traceOut || i < traceFrom || i >= traceTo)
++		return;
++	u32 w[8] = {(u32)i, (u32)(i >> 32), pc, op, (u32)ctx->cycle_counter, (u32)ctx->sh4_sched_next,
++	            ctx->sr.getFull(), (u32)lockHash((const u8 *)ctx->r, 64)};
++	static const bool memOpsInSr = getenv("VF4TRACE_MEMOPS") != nullptr;   // the memory-op count in place of SR
++	if (memOpsInSr && Sh4Interpreter::Instance)
++		w[6] = (u32)Sh4Interpreter::Instance->vf4MemOps();
++	fwrite(w, 4, 8, traceOut);
++	if (i + 1 == traceTo)
++	{
++		fflush(traceOut);
++		if (ioOut)
++			fflush(ioOut);
++	}
++}
++
++// The access belongs to the instruction now running: its index is instrIndex (step() counts it after it runs)
++void io(u32 addr, u32 size, bool write, u64 value)
++{
++	u64 i = instrIndex;
++	if (!ioOut || i < traceFrom || i >= traceTo)
++		return;
++	u32 w[6] = {(u32)i, (u32)(i >> 32), addr, size | (write ? 0x100u : 0), (u32)value, (u32)(value >> 32)};
++	fwrite(w, 4, 6, ioOut);
++	if (i + 1 >= traceTo)
++		fflush(ioOut);
++}
++
++FILE *schedFile()
++{
++	if (!schedOut || instrIndex < traceFrom || instrIndex >= traceTo)
++		return nullptr;
++	return schedOut;
++}
++u64 instr() { return instrIndex; }
++
++} // namespace vf4state
+diff --git a/core/hw/sh4/interpr/vf4log.h b/core/hw/sh4/interpr/vf4log.h
+new file mode 100644
+index 0000000..07387f7
+--- /dev/null
++++ b/core/hw/sh4/interpr/vf4log.h
+@@ -0,0 +1,42 @@
++// vf4log: measurement hooks for the VF4 recomp step 0 (not part of Flycast proper).
++// Enabled only when the VF4LOG_DIR environment variable names a folder; otherwise every hook
++// is a single predictable branch.
++#pragma once
++#include "types.h"
++
++struct Sh4Context;
++
++namespace vf4log {
++extern bool on;
++void init();                                         // reads VF4LOG_DIR, forces the interpreter
++void fetch(u32 addr, u16 op);                        // every instruction fetch, delay slots too
++void exec(const Sh4Context *ctx, u32 pc, u16 op);    // every top-level instruction
++void execDone();
++void io(u32 addr, u32 size, bool write, u64 value);  // every access that goes to a device handler
++void frame();                                        // once per vblank
++void flush();                                        // write all logs
++}
++
++// vf4state: where each part of a save state sits. With VF4STATE_MAP set to a file name, the first
++// save writes "offset name" lines to it. Used to measure what changes between frames.
++namespace vf4state {
++void mark(size_t offset, const char *name);
++
++// Lockstep reference for the port's step 2 (docs/step2-core.md in the port's repo).
++// VF4STATE_DUMP=FILE: at every vblank, 128 little-endian u32 words: the SH-4's registers, the scheduler's
++// clock and a hash of main, sound, Elan and video RAM (layout in vf4log.cpp, dumpField).
++// VF4TRACE=FILE:FROM:COUNT: for instructions FROM..FROM+COUNT-1 (counted from power-on), 8 u32 words each.
++// Either one forces the SH-4 interpreter.
++extern bool tracing;
++// VF4IOTRACE=FILE (with VF4TRACE): every device-handler access in the trace window, 6 u32 words each:
++// instruction index lo/hi, address, size | write << 8, value lo/hi. For reads the value is what was returned.
++extern bool iotracing;
++// VF4SCHED=FILE (with VF4TRACE): the scheduler's event list at the first instruction, then every request and
++// every event fired in the trace window, as text lines (sh4_sched.cpp).
++FILE *schedFile();          // null when not logging now
++u64 instr();               // instructions run so far
++void io(u32 addr, u32 size, bool write, u64 value);
++void init();
++void field();
++void step(const Sh4Context *ctx, u32 pc, u16 op);   // after each instruction has run
++}
+diff --git a/core/hw/sh4/sh4_cycles.h b/core/hw/sh4/sh4_cycles.h
+index 246a1bd..8d5b111 100644
+--- a/core/hw/sh4/sh4_cycles.h
++++ b/core/hw/sh4/sh4_cycles.h
+@@ -52,6 +52,7 @@ public:
+ 	}
+ 
+ 	int countCycles(u16 op);
++	int vf4MemOps() const { return memOps; }   // VF4 lockstep dump
+ 
+ 	void reset()
+ 	{
+diff --git a/core/hw/sh4/sh4_interpreter.h b/core/hw/sh4/sh4_interpreter.h
+index 47dd2e4..8c0173f 100644
+--- a/core/hw/sh4/sh4_interpreter.h
++++ b/core/hw/sh4/sh4_interpreter.h
+@@ -17,6 +17,7 @@ public:
+ 	void ExecuteDelayslot();
+ 	void ExecuteDelayslot_RTE();
+ 	Sh4Context *getContext() { return ctx; }
++	int vf4MemOps() const { return sh4cycles.vf4MemOps(); }   // VF4 lockstep dump
+ 
+ 	static Sh4Interpreter *Instance;
+ 
+@@ -32,6 +33,7 @@ private:
+ #ifdef STRICT_MODE
+ 	static constexpr int CPU_RATIO = 1;
+ #else
+-	static constexpr int CPU_RATIO = 8;
++	// VF4 lockstep reference: the SH-4 at its real clock (Flycast's default underclocks the interpreter 8x)
++	static constexpr int CPU_RATIO = 1;
+ #endif
+ };
+diff --git a/core/hw/sh4/sh4_mmr.cpp b/core/hw/sh4/sh4_mmr.cpp
+index 3ba3940..11b7d36 100644
+--- a/core/hw/sh4/sh4_mmr.cpp
++++ b/core/hw/sh4/sh4_mmr.cpp
+@@ -1,6 +1,7 @@
+ /*
+ 	Sh4 internal register routing (P4 & 'area 7')
+ */
++#include "hw/sh4/interpr/vf4log.h"
+ #include "types.h"
+ #include "sh4_mmr.h"
+ 
+@@ -679,8 +680,10 @@ void serialize(Serializer& ser)
+ 	icache.Serialize(ser);
+ 	ocache.Serialize(ser);
+ 
++	vf4state::mark(ser.size(), "RAM");
+ 	if (!ser.rollback())
+ 		mem_b.serialize(ser);
++	vf4state::mark(ser.size(), "after RAM");
+ 
+ 	interrupts_serialize(ser);
+ 
+diff --git a/core/hw/sh4/sh4_sched.cpp b/core/hw/sh4/sh4_sched.cpp
+index 8842810..e0016f3 100755
+--- a/core/hw/sh4/sh4_sched.cpp
++++ b/core/hw/sh4/sh4_sched.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include <algorithm>
+ #include <vector>
++#include <dlfcn.h>
++#include "hw/sh4/interpr/vf4log.h"
+ 
+ //sh4 scheduler
+ 
+@@ -36,6 +38,27 @@ static int sh4_sched_next_id = -1;
+ 
+ static u32 sh4_sched_now();
+ 
++// VF4 lockstep oracle: names of the callbacks, and the event list once, at the first logged instruction
++static const char *cbName(sh4_sched_callback *cb)
++{
++	Dl_info info;
++	if (cb && dladdr((void *)cb, &info) && info.dli_sname)
++		return info.dli_sname;
++	return "?";
++}
++static void vf4schedList(FILE *f)
++{
++	static bool done = false;
++	if (done)
++		return;
++	done = true;
++	fprintf(f, "list now=%u next=%d ffb=%llu\n", (u32)(sh4_sched_ffb - Sh4cntx.sh4_sched_next), Sh4cntx.sh4_sched_next,
++			(unsigned long long)sh4_sched_ffb);
++	for (size_t i = 0; i < sch_list.size(); i++)
++		fprintf(f, "  id %zu tag %d start %d end %d cb %s\n", i, sch_list[i].tag, sch_list[i].start, sch_list[i].end,
++				cbName(sch_list[i].cb));
++}
++
+ static u32 sh4_sched_remaining(const sched_list& sched, u32 reference)
+ {
+ 	if (sched.end != -1)
+@@ -135,6 +158,12 @@ void sh4_sched_request(int id, int cycles)
+ 			sched.end++;
+ 	}
+ 
++	if (FILE *f = vf4state::schedFile())
++	{
++		vf4schedList(f);
++		fprintf(f, "req instr %llu id %d cycles %d now %u end %d cb %s\n", (unsigned long long)vf4state::instr(), id,
++				cycles, sh4_sched_now(), sched.end, cbName(sched.cb));
++	}
+ 	sh4_sched_ffts();
+ }
+ 
+@@ -163,7 +192,15 @@ static void handle_cb(sched_list& sched)
+ 	int jitter = elapsd - remain;
+ 
+ 	sched.end = -1;
++	if (FILE *f = vf4state::schedFile())
++	{
++		vf4schedList(f);
++		fprintf(f, "fire instr %llu id %d now %u remain %d jitter %d cb %s\n", (unsigned long long)vf4state::instr(),
++				(int)(&sched - &sch_list[0]), sh4_sched_now(), remain, jitter, cbName(sched.cb));
++	}
+ 	int re_sch = sched.cb(sched.tag, remain, jitter, sched.arg);
++	if (FILE *f = vf4state::schedFile())
++		fprintf(f, "  returned %d\n", re_sch);
+ 
+ 	if (re_sch > 0)
+ 		sh4_sched_request(&sched - &sch_list[0], std::max(0, re_sch - jitter));
+diff --git a/core/serialize.cpp b/core/serialize.cpp
+index 1cc25f2..0ddf8a3 100644
+--- a/core/serialize.cpp
++++ b/core/serialize.cpp
+@@ -1,4 +1,5 @@
+ // serialize.cpp : save states
++#include "hw/sh4/interpr/vf4log.h"
+ #include "serialize.h"
+ #include "types.h"
+ #include "hw/aica/aica_if.h"
+@@ -20,38 +21,53 @@
+ 
+ void dc_serialize(Serializer& ser)
+ {
++	vf4state::mark(0, "start");
++	vf4state::mark(ser.size(), "aica::serialize");
+ 	aica::serialize(ser);
+ 
++	vf4state::mark(ser.size(), "sb_serialize");
+ 	sb_serialize(ser);
+ 
++	vf4state::mark(ser.size(), "nvmem::serialize");
+ 	nvmem::serialize(ser);
+ 
++	vf4state::mark(ser.size(), "gdrom::serialize");
+ 	gdrom::serialize(ser);
+ 
++	vf4state::mark(ser.size(), "mcfg_SerializeDevices");
+ 	mcfg_SerializeDevices(ser);
+ 
++	vf4state::mark(ser.size(), "pvr::serialize");
+ 	pvr::serialize(ser);
+ 
++	vf4state::mark(ser.size(), "sh4::serialize");
+ 	sh4::serialize(ser);
+ 
++	vf4state::mark(ser.size(), "EmulateBBA.get");
+ 	ser << config::EmulateBBA.get();
+ 	if (config::EmulateBBA)
+ 		bba_Serialize(ser);
+ 	ModemSerialize(ser);
+ 
++	vf4state::mark(ser.size(), "sh4::serialize2");
+ 	sh4::serialize2(ser);
+ 
++	vf4state::mark(ser.size(), "libGDR_serialize");
+ 	libGDR_serialize(ser);
+ 
++	vf4state::mark(ser.size(), "naomi_Serialize");
+ 	naomi_Serialize(ser);
+ 
++	vf4state::mark(ser.size(), "Broadcast.get");
+ 	ser << config::Broadcast.get();
+ 	ser << config::Cable.get();
+ 	ser << config::Region.get();
+ 
++	vf4state::mark(ser.size(), "naomi_cart_serialize");
+ 	naomi_cart_serialize(ser);
+ 	reios_serialize(ser);
+ 	achievements::serialize(ser);
++	vf4state::mark(ser.size(), "end");
+ 
+ 	DEBUG_LOG(SAVESTATE, "Saved %d bytes", (u32)ser.size());
+ }

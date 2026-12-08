@@ -1,0 +1,429 @@
+// A netplay match between two boards in one process, over a simulated wire (src/net's SimWire: latency, jitter,
+// loss), each player's input random (the stick and buttons held a few frames each, Start now and then), on a clock
+// the test moves on. The sessions' own desync check runs every 30 frames: a desync ends the run. At the end, how
+// far it got, the rollbacks and what each side's steps cost.
+//
+//   vf4net --game ~/Downloads/vf4evoct.zip [--frames 3000] [--delay 2] [--ping 60] [--jitter 8] [--loss 0.01]
+//          [--seed 1]
+//   vf4net --game ZIP --stress [--looks] [--frames 2000]: the rollback check without a wire; with --looks the two
+//   sides dressed differently (each fighter's look at random, its items from the game's lists, change moves on Final
+//   Tuned), A the host and B the
+//   guest, the looks passed as the handshake's extra does
+#include "../src/naomi2/board.h"
+#include "../src/naomi2/romset.h"
+#include "../src/host/vf4_netplay.h"
+#include "../src/net/link.h"
+#include "../src/net/session.h"
+#include "../src/rec/sh4_rec.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <string>
+
+using namespace naomi2;
+
+namespace {
+
+struct Side
+{
+	RomSet roms;
+	std::unique_ptr<Board> board;
+	std::unique_ptr<sh4rec::Rec> rec;
+	std::unique_ptr<vf4net::Adapter> adapter;
+	const sh4rec::Map *map = nullptr;
+	bool load(const std::string &game)
+	{
+		if (!roms.load(game)) { fprintf(stderr, "vf4net: %s\n", roms.error.c_str()); return false; }
+		board = std::make_unique<Board>(roms.bios, roms.serial, roms.eeprom);
+		if (!board->cart.load(game)) { fprintf(stderr, "vf4net: %s\n", board->cart.error.c_str()); return false; }
+		if (roms.fit_region(board->cart.rom)) board->bios = roms.bios;
+		board->reset();
+		const std::string set = game.substr(game.find_last_of('/') + 1, game.size() - game.find_last_of('/') - 5);
+		map = sh4rec::disc_map(set);
+		if (!map) map = &sh4rec::vf4_map;
+		adapter = std::make_unique<vf4net::Adapter>(*board);
+		adapter->fresh_rec = [this] {
+			rec = std::make_unique<sh4rec::Rec>(*map);
+			if (board->cart.rom.size() >= 0x424) { uint32_t e; memcpy(&e, &board->cart.rom[0x420], 4); rec->game_entry = e; }
+			board->cpu.rec = rec.get();
+		};
+		return true;
+	}
+};
+
+// A player's random input: a held stick direction and buttons, changed every 4-20 frames; Start pressed for 5
+// frames every so often
+struct Player
+{
+	std::mt19937 rng;
+	uint32_t held = 0;
+	int left = 0;
+	explicit Player(uint32_t seed) : rng(seed) {}
+	uint16_t next(uint32_t frame)
+	{
+		if (--left <= 0)
+		{
+			static const uint32_t DIRS[] = {0, NAOMI_UP, NAOMI_DOWN, NAOMI_LEFT, NAOMI_RIGHT, NAOMI_DOWN | NAOMI_LEFT,
+			                                NAOMI_DOWN | NAOMI_RIGHT, NAOMI_UP | NAOMI_RIGHT};
+			held = DIRS[rng() % 8];
+			const uint32_t b = rng() % 8;
+			if (b & 1) held |= NAOMI_BTN0;
+			if (b & 2) held |= NAOMI_BTN1;
+			if ((b & 4) && rng() % 3 == 0) held |= NAOMI_BTN2;
+			left = 4 + int(rng() % 17);
+		}
+		uint32_t in = held;
+		if (frame % 240 < 5) in |= NAOMI_START;
+		return vf4net::pack(in);
+	}
+};
+
+}
+
+int main(int argc, char **argv)
+{
+	std::string game;
+	long frames = 3000;
+	int delay = 2;
+	double ping = 60, jitter = 8, loss = 0.01;
+	uint32_t seed = 1;
+	bool stress = false, two_looks = false;
+	long warm = 0;
+	bool red_face = true;   // --no-red-face: the host's Game > Shun's red face off
+	int guest_shape = -1;   // --guest-shape N
+	bool dural = false;   // --dural: the host's Cheats > Dural on, both players (whatever they pick, Dural)   // --warm N: board A runs N fields of its own first (a player playing alone before a match)
+	for (int i = 1; i < argc; i++)
+	{
+		const std::string a = argv[i];
+		auto next = [&] { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+		if (a == "--game") game = next();
+		else if (a == "--frames") frames = atol(next().c_str());
+		else if (a == "--delay") delay = atoi(next().c_str());
+		else if (a == "--ping") ping = atof(next().c_str());
+		else if (a == "--jitter") jitter = atof(next().c_str());
+		else if (a == "--loss") loss = atof(next().c_str());
+		else if (a == "--seed") seed = (uint32_t)atoi(next().c_str());
+		else if (a == "--stress") stress = true;
+		else if (a == "--looks") two_looks = true;
+		else if (a == "--warm") warm = atol(next().c_str());
+		else if (a == "--dural") dural = true;
+		else if (a == "--no-red-face") red_face = false;
+		else if (a == "--guest-shape") guest_shape = atoi(next().c_str());   // (the guest's picture shape, shapes.h; the host's 16:9)
+	}
+	if (game.empty()) { fprintf(stderr, "usage: vf4net --game ZIP [--frames N] [--delay D] [--ping MS] [--jitter MS] [--loss F]\n"); return 2; }
+	if (const char *t = getenv("VF4_FSCA")) sh4::load_fsca_table(t);
+
+	Side A, B;
+	if (!A.load(game) || !B.load(game)) return 3;
+	const std::vector<uint8_t> blob = vf4net::Adapter::make_blob(*A.board, SHAPE_16_9, dural ? 3 : 0, red_face, -1, getenv("VF4NET_CARD_TEXT") != nullptr,
+	                                                                  vf4_card_text_lang(getenv("VF4NET_CARD_LANG")));   // (VF4NET_CARD_LANG=pl ...: its language)
+
+	// --stress: no wire. Board A runs the inputs straight; board B, every few frames, runs on 1-6 frames with the
+	// other player's input wrong, loads the state from before them and runs the frame again with it right, as a
+	// rollback does. After every frame the two states must be the same: the first byte that isn't is named.
+	for (long f = 0; f < warm; f++)
+	{
+		A.board->maple.buttons[0] = f % 240 < 5 ? NAOMI_START : 0;
+		A.board->on_field = [&] { A.board->cpu.stop(); };
+		A.board->cpu.run();
+	}
+	if (stress)
+	{
+		A.adapter->begin(blob);
+		B.adapter->begin(blob);
+		if (two_looks)
+		{
+			// each side's own looks at random (items from the game's lists, now they're loaded), then each told the
+			// other's through the extra's text, as the handshake does
+			std::mt19937 lr(seed * 11 + 5);
+			auto random_looks = [&](std::array<Vf4Look, VF4_FIGHTERS> &out) {
+				const int colours = vf4_custom_colours(*A.board);
+				for (int f = 0; f < VF4_FIGHTERS; f++)
+				{
+					Vf4Look &l = out[size_t(f)];
+					for (int k = 0; k < 4; k++)
+					{
+						const std::vector<uint8_t> it = vf4_custom_items(*A.board, f, k);
+						l.item[k] = it.empty() || lr() % 3 == 0 ? 0 : it[lr() % it.size()];
+						l.colour[k] = uint8_t(lr() % unsigned(colours));
+					}
+					l.hair = uint8_t(lr() % 3);
+					l.eye = uint8_t(lr() % 4);
+					l.vf1 = vf4_custom_vf1(*A.board) && lr() % 2 == 0;
+					l.moves = vf4_custom_moves(*A.board) ? uint8_t(lr() % 4) : 0;
+					if (const char *o = getenv("VF4NET_OFF"))   // (finding which part of the looks: items, colours, hair, vf1, moves, b)
+					{
+						const std::string off = o;
+						if (off.find("items") != std::string::npos) for (auto &x : l.item) x = 0;
+						if (off.find("colours") != std::string::npos) for (auto &x : l.colour) x = 0;
+						if (off.find("hair") != std::string::npos) l.hair = 0, l.eye = 0;
+						if (off.find("vf1") != std::string::npos) l.vf1 = false;
+						if (off.find("moves") != std::string::npos) l.moves = 0;
+					}
+					if (lr() % 2)   // (costume B's own, half the fighters)
+					{
+						l.b_own = true;
+						for (int k = 0; k < 4; k++)
+						{
+							const std::vector<uint8_t> it = vf4_custom_items(*A.board, f, k);
+							l.b.item[k] = it.empty() || lr() % 3 == 0 ? 0 : it[lr() % it.size()];
+							l.b.colour[k] = uint8_t(lr() % unsigned(colours));
+						}
+						l.b.hair = uint8_t(lr() % 3), l.b.eye = uint8_t(lr() % 4);
+						if (getenv("VF4NET_OFF") && std::string(getenv("VF4NET_OFF")).find("b") != std::string::npos) l.b_own = false, l.b = {};
+					}
+				}
+			};
+			A.adapter->is_host = true;
+			B.adapter->is_host = false;
+			random_looks(A.adapter->own_looks);
+			random_looks(B.adapter->own_looks);
+			A.adapter->own_profile = "HOST";
+			B.adapter->own_profile = "GUEST";
+			const std::string ea = A.adapter->own_extra(), eb = B.adapter->own_extra();
+			A.adapter->peer_extra(eb);
+			B.adapter->peer_extra(ea);
+			printf("looks: host's extra %zu letters, guest's %zu (%s / %s)\n", ea.size(), eb.size(), B.adapter->peer_profile.c_str(), A.adapter->peer_profile.c_str());
+			if (ea.size() > size_t(vfnet::MAX_EXTRA) || eb.size() > size_t(vfnet::MAX_EXTRA)) { printf("looks: an extra too long\n"); return 1; }
+			if (!(A.adapter->looks_of[0] == B.adapter->looks_of[0]) || !(A.adapter->looks_of[1] == B.adapter->looks_of[1])) { printf("looks: the two sides read them differently\n"); return 1; }
+		}
+		{
+			std::vector<uint8_t> a0, b0;
+			A.board->save_state(a0);
+			B.board->save_state(b0);
+			const size_t hdr = Board::STATE_HEADER, mem = A.board->fixed_state_size();
+			size_t at = hdr, diffs = 0;
+			for (size_t i = hdr; i < std::min(a0.size(), b0.size()); i++)
+				if (a0[i] != b0[i]) { if (!diffs) at = i; diffs++; }
+			if (diffs || a0.size() != b0.size())
+			{
+				printf("begin: the states differ at %zu bytes, the first at %zu (%s %zu); sizes %zu / %zu\n", diffs, at,
+				       at < mem ? "memory" : "devices, offset", at < mem ? at - hdr : at - mem, a0.size(), b0.size());
+				for (size_t i = mem, n = 0; i < std::min(a0.size(), b0.size()) && n < 40; i++)
+					if (a0[i] != b0[i]) { printf("  device byte %zu: %02x / %02x\n", i - mem, a0[i], b0[i]); n++; }
+			}
+			else
+				printf("begin: the states are the same\n");
+		}
+		Player pa(seed * 2 + 1), pb(seed * 2 + 2), wrong(seed * 7 + 3);
+		std::mt19937 rng(seed);
+		std::vector<uint8_t> sa_, sb_, saved;
+		for (long f = 0; f < frames; f++)
+		{
+			const uint16_t in[2] = {pa.next(uint32_t(f)), pb.next(uint32_t(f))};
+			A.adapter->advance(in, false);
+			B.adapter->save(saved);
+			if (rng() % 4 == 0)
+			{
+				const int k = 1 + int(rng() % 6);
+				for (int i = 0; i < k; i++)
+				{
+					const uint16_t bad[2] = {in[0], wrong.next(uint32_t(f + i))};
+					B.adapter->advance(bad, true);
+				}
+				if (!B.adapter->load(saved)) { printf("stress: the load failed at frame %ld\n", f); return 1; }
+			}
+			B.adapter->advance(in, false);
+			A.board->save_state(sa_);
+			B.board->save_state(sb_);
+			// (each save against its board's own RAM: a page the patches wrote without marking it (ram_set) is stale in a
+			// save, and a rollback that loads it puts the old bytes back, the two sides apart: found 7 Dec, the looks)
+			for (auto [sv, bd, nm] : {std::tuple{&sa_, &A, "A"}, std::tuple{&sb_, &B, "B"}})
+			{
+				const uint8_t *m = bd->board->ram.data(), *q = sv->data() + Board::STATE_HEADER;
+				for (size_t i = 0; i < bd->board->ram.size(); i++)
+					if (m[i] != q[i]) { printf("stress: frame %ld: %s's save stale at RAM %06zX (%02x saved, %02x now): a write not marked\n", f, nm, i, q[i], m[i]); return 1; }
+			}
+			const size_t hdr = Board::STATE_HEADER;
+			if (sa_.size() != sb_.size() || memcmp(sa_.data() + hdr, sb_.data() + hdr, sa_.size() - hdr) != 0)
+			{
+				size_t at = hdr;
+				while (at < std::min(sa_.size(), sb_.size()) && sa_[at] == sb_[at]) at++;
+				const size_t mem = A.board->fixed_state_size();
+				const char *where = at < hdr + A.board->ram.size() ? "main RAM"
+				                  : at < hdr + A.board->ram.size() + A.board->aram.size() ? "sound RAM"
+				                  : at < hdr + A.board->ram.size() + A.board->aram.size() + A.board->vram.size() ? "video RAM"
+				                  : at < mem ? "Elan RAM" : "the devices";
+				printf("stress: frame %ld differs: first at state byte %zu (%s, offset %zu), sizes %zu / %zu\n", f, at, where,
+				       at < mem ? (at - hdr) : (at - mem), sa_.size(), sb_.size());
+				{
+					size_t n = 0;   // (the bytes that differ near it: where and what, A / B)
+					for (size_t i = at; i < std::min(sa_.size(), at + 4096) && n < 24; i++)
+						if (sa_[i] != sb_[i]) { printf("  +%06zX: %02x / %02x\n", i - hdr, sa_[i], sb_[i]); n++; }
+					size_t total = 0;
+					for (size_t i = hdr; i < std::min(sa_.size(), sb_.size()); i++) total += sa_[i] != sb_[i];
+					printf("  %zu bytes differ in all\n", total);
+				}
+				return 1;
+			}
+			if (f % 300 == 299) { printf("stress: %ld frames the same\n", f + 1); fflush(stdout); }
+		}
+		printf("stress: all %ld frames the same\n", frames);
+		return 0;
+	}
+
+	const vfnet::SimWire::Params p{ping / 2, jitter, loss};
+	vfnet::SimWire wire(p, p, seed);
+	vfnet::Config cfg;
+	cfg.delay = delay;
+	cfg.frame_ms = vf4net::FRAME_MS;
+	cfg.handshake_ms = 120000;   // (both boots run here one after the other, on the one clock)
+	vfnet::Identity ia{"vf4", vf4net::NET_VERSION, 1, "HOST", ""}, ib{"vf4", vf4net::NET_VERSION, 1, "GUEST", ""};
+	if (two_looks)   // (over the wire: colours, hair, eyes and the VF1 model, the items' lists not loaded before the handshake)
+	{
+		std::mt19937 lr(seed * 13 + 1);
+		for (Side *sd : {&A, &B})
+			for (Vf4Look &l : sd->adapter->own_looks)
+			{
+				for (uint8_t &c : l.colour) c = uint8_t(1 + lr() % 15);
+				l.hair = uint8_t(lr() % 3);
+				l.eye = uint8_t(lr() % 4);
+				l.vf1 = lr() % 4 == 0;
+				l.moves = uint8_t(lr() % 4);
+				if (getenv("VF4NET_COLOURS"))   // (own colours too: hair, eyes, the parts)
+				{
+					l.hair_rgb = 0x01000000u | (lr() & 0xFFFFFF), l.eye_rgb = 0x01000000u | (lr() & 0xFFFFFF);
+					for (uint32_t &c : l.rgb) c = lr() % 2 ? 0x01000000u | (lr() & 0xFFFFFF) : 0;
+				}
+				if (lr() % 2)   // (costume B's own, its colours and own colours too)
+				{
+					l.b_own = true;
+					for (uint8_t &c : l.b.colour) c = uint8_t(1 + lr() % 15);
+					l.b.hair = uint8_t(lr() % 3), l.b.eye = uint8_t(lr() % 4);
+					if (getenv("VF4NET_COLOURS")) for (uint32_t &c : l.b.rgb) c = lr() % 2 ? 0x01000000u | (lr() & 0xFFFFFF) : 0;
+				}
+			}
+		A.adapter->is_host = true;
+		B.adapter->is_host = false;
+		A.adapter->own_profile = "HOST";
+		B.adapter->own_profile = "GUEST";
+		ia.extra = A.adapter->own_extra();
+		ib.extra = B.adapter->own_extra();
+	}
+	for (Side *sd : {&A, &B})   // (Display > Card text and its language: the host's for both)
+		sd->adapter->own_card_text = getenv("VF4NET_CARD_TEXT") != nullptr, sd->adapter->own_card_lang = vf4_card_text_lang(getenv("VF4NET_CARD_LANG"));
+	if (getenv("VF4NET_CARDS"))   // (each side's Final Tuned card in its extra: both insert the two)
+	{
+		A.adapter->is_host = true;
+		B.adapter->is_host = false;
+		int k = 0;
+		for (Side *sd : {&A, &B})
+		{
+			Vf4Card &c = sd->adapter->own_card;
+			c.on = true;
+			c.name = k ? "GUEST, 2|%" : "HOST ONE";
+			c.team = k ? "TEAM B" : "BIG PUNCH";
+			c.comment = k ? "hi, there | 100%" : "Hi Shang";
+			c.emblem = k ? 29 : 12;
+			c.follow = true;
+			c.titles[0].level[0] = 3;
+			for (int f = 0; f < VF4_FIGHTERS; f++) sd->adapter->own_records[size_t(f)] = {k ? 4 : 12, 10 + f, 3};
+			k++;
+		}
+		ia.extra = A.adapter->own_extra();
+		ib.extra = B.adapter->own_extra();
+		printf("cards: extras %zu / %zu letters\n", ia.extra.size(), ib.extra.size());
+	}
+	if (guest_shape >= 0)   // (each side's shape in its extra: both play the host's only if the guest chose it too)
+	{
+		A.adapter->is_host = true;
+		B.adapter->is_host = false;
+		A.adapter->own_shape = SHAPE_16_9;
+		B.adapter->own_shape = guest_shape;
+		ia.extra = A.adapter->own_extra();
+		ib.extra = B.adapter->own_extra();
+	}
+	vfnet::Session sa(wire.a(), *A.adapter, ia, cfg, true, blob);
+	vfnet::Session sb(wire.b(), *B.adapter, ib, cfg, false);
+	Player pa(seed * 2 + 1), pb(seed * 2 + 2);
+
+	using Clock = std::chrono::steady_clock;
+	const auto t0 = Clock::now();
+	double t = 0, next_a = 0, next_b = 0;
+	const double fa = cfg.frame_ms, fb = cfg.frame_ms * 1.002;   // (the guest's clock a little slow, as two machines' are)
+	double ms_a = 0, max_a = 0, ms_b = 0, max_b = 0;
+	long steps_a = 0, steps_b = 0;
+	bool connected = false;
+	uint32_t said = 0;
+	while (sa.state() != vfnet::Session::State::ended && sb.state() != vfnet::Session::State::ended &&
+	       (long(sa.frame()) < frames || long(sb.frame()) < frames))
+	{
+		wire.now = t;
+		sa.poll(t);
+		sb.poll(t);
+		if (!connected && sa.state() == vfnet::Session::State::running && sb.state() == vfnet::Session::State::running)
+		{
+			connected = true;
+			printf("connected (both boots run) after %.1f s\n", std::chrono::duration<double>(Clock::now() - t0).count());
+			if (two_looks && getenv("VF4NET_SHOW"))
+				printf("A: [%s] [%s]\nB: [%s] [%s]\n", A.adapter->extras[0].c_str(), A.adapter->extras[1].c_str(), B.adapter->extras[0].c_str(), B.adapter->extras[1].c_str());
+			if (two_looks)
+				printf("looks: the host read \"%s\"'s (%s), the guest \"%s\"'s (%s)\n", A.adapter->peer_profile.c_str(),
+				       A.adapter->looks_of[1] == B.adapter->looks_of[1] ? "as sent" : "NOT as sent", B.adapter->peer_profile.c_str(),
+				       B.adapter->looks_of[0] == A.adapter->looks_of[0] ? "as sent" : "NOT as sent");
+		}
+		if (t >= next_a)
+		{
+			const auto s0 = Clock::now();
+			if (sa.step(pa.next(sa.frame()))) steps_a++;
+			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+			if (connected) { ms_a += ms; max_a = std::max(max_a, ms); }
+			next_a += fa;
+		}
+		if (t >= next_b)
+		{
+			const auto s0 = Clock::now();
+			if (sb.step(pb.next(sb.frame()))) steps_b++;
+			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+			if (connected) { ms_b += ms; max_b = std::max(max_b, ms); }
+			next_b += fb;
+		}
+		t += 1.0;
+		if (sa.frame() && sa.frame() % 600 == 0 && said != sa.frame())
+		{
+			said = sa.frame();
+			const auto &s = sa.stats();
+			printf("frame %u: rollbacks %llu, frames run again %llu, rollback most of late %d, stalls %llu\n", sa.frame(),
+			       (unsigned long long)s.rollbacks, (unsigned long long)s.resim_frames, s.rollback_max, (unsigned long long)s.stalls);
+			fflush(stdout);
+		}
+	}
+	auto why = [](vfnet::Session::End e) {
+		switch (e)
+		{
+		case vfnet::Session::End::none: return "running";
+		case vfnet::Session::End::desync: return "DESYNC";
+		case vfnet::Session::End::quit: return "quit";
+		case vfnet::Session::End::opponent_quit: return "opponent quit";
+		case vfnet::Session::End::disconnected: return "disconnected";
+		case vfnet::Session::End::rejected: return "rejected";
+		case vfnet::Session::End::timeout: return "timeout";
+		}
+		return "?";
+	};
+	const auto &s = sa.stats(), &g = sb.stats();
+	printf("host: frame %u, confirmed %u, %s; rollbacks %llu (%llu frames run again), stalls %llu; step %.2f ms on average, %.1f most\n",
+	       sa.frame(), sa.confirmed(), why(sa.end_reason()), (unsigned long long)s.rollbacks, (unsigned long long)s.resim_frames,
+	       (unsigned long long)s.stalls, steps_a ? ms_a / steps_a : 0.0, max_a);
+	printf("guest: frame %u, confirmed %u, %s; rollbacks %llu (%llu frames run again), stalls %llu; step %.2f ms on average, %.1f most\n",
+	       sb.frame(), sb.confirmed(), why(sb.end_reason()), (unsigned long long)g.rollbacks, (unsigned long long)g.resim_frames,
+	       (unsigned long long)g.stalls, steps_b ? ms_b / steps_b : 0.0, max_b);
+	printf("host's steps: save %.0f ms, run %.0f ms, run again %.0f ms, hashes %.0f ms; wire: %llu sent, %llu lost; %.1f s\n",
+	       s.save_ms, s.run_ms, s.resim_ms, s.hash_ms, (unsigned long long)wire.sent, (unsigned long long)wire.lost,
+	       std::chrono::duration<double>(Clock::now() - t0).count());
+	if (getenv("VF4NET_CARDS"))
+		printf("card text: host msgs %d labels %zu, guest msgs %d labels %zu\n", A.adapter->text_state.msgs, A.adapter->text_state.atlas_en.size(),
+		       B.adapter->text_state.msgs, B.adapter->text_state.atlas_en.size());
+	if (getenv("VF4NET_CARDS"))
+		printf("cards in: host %d %d (locked %d %d), guest %d %d\n", A.board->maple.card[0].inserted, A.board->maple.card[1].inserted,
+		       A.board->maple.card[0].locked, A.board->maple.card[1].locked, B.board->maple.card[0].inserted, B.board->maple.card[1].inserted);
+	if (getenv("VF4NET_CARDS"))
+		printf("cards: on %d / %d; player 1 %s (%s), player 2 %s (%s)\n", A.adapter->cards_on, B.adapter->cards_on, A.adapter->cards[0].name.c_str(),
+		       A.adapter->cards[0].comment.c_str(), B.adapter->cards[1].name.c_str(), B.adapter->cards[1].comment.c_str());
+		if (guest_shape >= 0) printf("shape played: host %d, guest %d (shapes.h)\n", A.adapter->shape, B.adapter->shape);
+	return sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
+}

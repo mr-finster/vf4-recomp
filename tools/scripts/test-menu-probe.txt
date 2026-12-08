@@ -1,0 +1,19 @@
+# the arcade's test menu walked (tools/mac/test-menu-probe.sh): TEST into the BIOS's menu, TEST on its first item,
+# then SERVICE down the game's test menu one item at a time to its end, TEST there, then SERVICE down the BIOS's
+# menu and TEST at its end; pictures every 50 fields show which screen each step reached
+3000 3005 TEST -
+3500 3505 TEST -
+4100 4105 SERVICE -
+4250 4255 SERVICE -
+4400 4405 SERVICE -
+4550 4555 SERVICE -
+4700 4705 SERVICE -
+4850 4855 SERVICE -
+5000 5005 SERVICE -
+5150 5155 SERVICE -
+5300 5305 TEST -
+5900 5905 SERVICE -
+6050 6055 SERVICE -
+6200 6205 SERVICE -
+6350 6355 SERVICE -
+6500 6505 TEST -

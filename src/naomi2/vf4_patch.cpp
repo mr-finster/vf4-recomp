@@ -1,0 +1,2307 @@
+#include "vf4_patch.h"
+#include "naomi_eeprom.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+namespace naomi2 {
+namespace { void ram_set(Board &board, uint32_t off, const void *v, uint32_t n); }   // (below: a write to main RAM, its page marked)
+namespace {
+// The ASCII letters whose font cells a language's own letters borrow while it's on (the game's text draws nothing
+// past 0x7E, and nothing below 0x20): never in the messages, always kept out of comments (so both sides of a match write the same, whatever language is on)
+constexpr char BORROWED[] = "`{}|~";
+} // namespace
+
+namespace {
+// main RAM offsets (vf4evoct) of 4:3 constants: the projection's and view culling's aspect, the one the light-ray
+// effect uses (left at 4:3 its rays shift against the widened 3D), and the stage camera's that maps the water's
+// reflection and culls stage objects (left at 4:3 the harbour's water samples past its reflection at the sides,
+// a white smear, its reflections sit in the wrong place, and boats pop in at the edges). Each is the aspect passed
+// to the game's one projection function, by a different caller (the stage camera's is the one just before the
+// light rays'). Evolution and Final Tuned have a fourth, in a function laid out as the light rays' (its 0x0000FFFF
+// just before the aspect), that places effects: Final Tuned's forest pond's water, Evolution's falling petals. Left
+// at 4:3 they came stretched sideways by the widening: the pond's surface past its banks, leaving holes of the dark
+// background at its ends (the attract's overhead shots, worse the wider the shape). VF4 has no such function.
+constexpr uint32_t ASPECT_OFFS[] = {0x029894, 0x092160, 0x090810, 0x0AC4C0};
+constexpr uint32_t ASPECT_4_3 = 0x3FAAAAAB;    // 1.3333334f
+
+// The same constants in the disc sets' programs, by game ID (header 0x134)
+struct GameAspect { char id[4]; uint32_t offs[4]; };
+const GameAspect DISC_ASPECTS[] = {
+	{{'B', 'F', 'B', 0}, {0x029A34, 0x0946E0, 0x092D90, 0x0AEA20}},   // Evo (disc)
+	{{'B', 'H', 'X', 0}, {0x02B834, 0x0B1530, 0x0AFB90, 0x0CB620}},   // Final Tuned
+	{{'B', 'D', 'M', 0}, {0x020D84, 0x069E88, 0x0624DC}},   // VF4 (disc)
+};
+
+std::vector<uint32_t> aspect_offsets(const Board &board)
+{
+	if (const char *e = getenv("VF4_WS_OFFS"))       // for finding them: hex offsets, comma-separated
+	{
+		std::vector<uint32_t> v;
+		for (const char *q = e; *q;)
+		{
+			char *end;
+			v.push_back((uint32_t)strtoul(q, &end, 16) & 0x1FFFFFC);
+			if (end == q) break;
+			q = *end == ',' ? end + 1 : end;
+		}
+		return v;
+	}
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom)   // the carts: Evolution's (BFB), VF4's (BDM, the same ID as its disc, other offsets)
+	{
+		if (rom.size() >= 0x138 && memcmp(&rom[0x134], "BDM", 4) == 0) return {0x020D84, 0x0693A8, 0x0619FC};
+		return {std::begin(ASPECT_OFFS), std::end(ASPECT_OFFS)};
+	}
+	if (rom.size() >= 0x138)
+		for (const GameAspect &g : DISC_ASPECTS)
+			if (memcmp(&rom[0x134], g.id, 4) == 0)
+			{
+				std::vector<uint32_t> v;
+				for (uint32_t o : g.offs)
+					if (o) v.push_back(o);
+				return v;
+			}
+	return {};
+}
+}
+
+bool vf4_shape_patch(Board &board, int shape)
+{
+	// the game's 4:3 and the wider shapes' values (only these are taken for the game's: anything else there isn't it)
+	auto bits = [](int s) { const float f = shape_aspect(s); uint32_t u; memcpy(&u, &f, 4); return u; };
+	// (Fit's values as written: the window's shape changes, so the one there may be an earlier one of ours)
+	static std::atomic<uint32_t> fit_written{0};
+	std::vector<uint32_t> offs = aspect_offsets(board);
+	bool patched = !offs.empty();
+	// (the value wanted, once for all the places: Fit's follows the window, which the main thread may resize meanwhile;
+	// and Fit's value before it still ours in every place, not only the first: marked as the new one after the first
+	// place was written, the other three of Final Tuned's four were left at the old one for good after a resize, the
+	// 3D drawn with two aspects at once and not widened)
+	const uint32_t want = (shape > SHAPE_4_3 && shape < SHAPE_COUNT) || shape == SHAPE_FIT ? bits(shape) : ASPECT_4_3;
+	const uint32_t fit_was = fit_written;
+	if (shape == SHAPE_FIT) fit_written = want;
+	for (uint32_t off : offs)
+	{
+		uint32_t v;
+		memcpy(&v, board.ram.data() + off, 4);
+		bool ours = v == ASPECT_4_3 || v == want || (fit_was != 0 && v == fit_was);
+		for (int s = 0; s < SHAPE_COUNT && !ours; s++) ours = v == bits(s);
+		if (!ours)
+		{
+			patched = false;   // not the game program (the BIOS, or a test program)
+			continue;
+		}
+		if (v != want)
+		{
+			memcpy(board.ram.data() + off, &want, 4);
+			if (board.cpu.rec)
+				board.cpu.rec->code_written(off, 4);
+		}
+		patched = patched && want != ASPECT_4_3;
+	}
+	return patched;
+}
+
+namespace {
+// 16-bit words in main RAM: where, the game's own, the patched one
+struct Word { uint32_t off; uint16_t was, now; };
+struct GamePatch { char id[4]; Word words[3]; };
+constexpr uint16_t WAIT_1800 = 0x0708;
+const GamePatch NETWORK_PATCHES[] = {
+	// Final Tuned: the network library's init saves its "network on" argument (mov r4,r9); make it mov #0,r9.
+	// The result screen's 1,800-frame count is a mov.w constant.
+	{{'B', 'H', 'X', 0}, {{0x07F42A, 0x6943, 0xE900}, {0x0206AC, WAIT_1800, 1}, {0, 0, 0}}},
+	// Evo (disc): the same library (mov r4,r8 -> mov #0,r8) and the same result screen
+	{{'B', 'F', 'B', 0}, {{0x074F68, 0x6843, 0xE800}, {0x02066A, WAIT_1800, 1}, {0, 0, 0}}},
+	// VF4 (disc): an older library; the game checks its network byte for 1 twice (cmp/eq #1,r0), before the count
+	// and after it. Compare with 127 instead, which it never holds.
+	{{'B', 'D', 'M', 0}, {{0x02CC92, 0x8801, 0x887F}, {0x02CD1C, 0x8801, 0x887F}, {0x02CD98, WAIT_1800, 1}}},
+};
+} // namespace
+
+bool vf4_network_patch(Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138)      // the Evo cart shares Evo's game ID ("BFB") but not its code
+		return false;
+	for (const GamePatch &g : NETWORK_PATCHES)
+	{
+		if (memcmp(&rom[0x134], g.id, 4) != 0)
+			continue;
+		bool done = true;
+		for (const Word &w : g.words)
+		{
+			if (!w.off)
+				continue;
+			uint16_t v;
+			memcpy(&v, board.ram.data() + w.off, 2);
+			if (v == w.was)
+			{
+				memcpy(board.ram.data() + w.off, &w.now, 2);
+				if (board.cpu.rec)
+					board.cpu.rec->code_written(w.off, 2);
+			}
+			else if (v != w.now)
+				done = false;      // not loaded yet (the BIOS is still running)
+		}
+		return done;
+	}
+	return false;
+}
+
+bool vf4_card_patch(Board &board)
+{
+	// Each version's switches: Network, Advertise Connect, Card 1P, Card 2P (battery RAM offsets of the record's first
+	// copy; found by changing each and reading the test menu), and its record's size (which tells the Evo cart from
+	// the disc, both "BFB"). The Evo cart has three, and only in the Japan region (Game > Region): the third is
+	// given twice.
+	struct Switches { char id[4]; uint32_t size, at[4]; bool cart; };
+	static const Switches SWITCHES[] = {
+		{{'B', 'H', 'X', 0}, 0x32D4, {0x1830, 0x1831, 0x1842, 0x18CC}, false},   // Final Tuned
+		{{'B', 'F', 'B', 0}, 0x23C0, {0x1830, 0x1831, 0x1842, 0x18CC}, false},   // Evo (disc): Final Tuned's places
+		{{'B', 'D', 'M', 0}, 0x3450, {0x2FD6, 0x3104, 0x2FC4, 0x2FC5}, false},   // VF4 (disc)
+		{{'B', 'F', 'B', 0}, 0x23A4, {0x1768, 0x1769, 0x177A, 0x177A}, true},   // Evo (cart), Japan region
+	};
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138)
+		return false;
+	constexpr uint32_t RECORD = 0x218;
+	uint8_t *sram = board.sram;
+	uint32_t record;
+	memcpy(&record, sram + 0x1FC, 4);
+	const Switches *sw = nullptr;
+	for (const Switches &s : SWITCHES)
+		if (memcmp(&rom[0x134], s.id, 4) == 0 && s.size == record && s.cart == !board.cart.gdrom) sw = &s;
+	if (!sw)
+		return false;
+	bool on = false;
+	for (uint32_t o : sw->at)
+		on = on || sram[o] != 0;
+	uint32_t size;
+	memcpy(&size, sram + 0x1FC, 4);
+	if (!on || size != sw->size)
+		return false;
+	uint16_t crc;
+	memcpy(&crc, sram + 0x1F8, 2);
+	if (crc != naomi_eeprom_crc(sram + RECORD, (int)size))
+		return false;   // (the game in the middle of writing it, or not its record: left alone)
+	for (uint32_t o : sw->at)
+		sram[o] = sram[o + size] = 0;
+	crc = naomi_eeprom_crc(sram + RECORD, (int)size);
+	memcpy(sram + 0x1F8, &crc, 2);
+	memcpy(sram + 0x208, &crc, 2);
+	return true;
+}
+
+namespace {
+// The select's slot list and the players' cursors (a byte each: the slot), in main RAM
+struct Select { uint32_t slots, cursors; };
+bool select_of(const Board &board, Select &s)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return false;
+	const bool vf4 = memcmp(&rom[0x134], "BDM", 4) == 0, evo = memcmp(&rom[0x134], "BFB", 4) == 0;
+	if (!board.cart.gdrom)
+	{
+		if (vf4) s = {0x170FD8, 0x33FCB0};        // VF4 (cart)
+		else s = {0x247B84, 0x31475C};             // Evo (cart)
+		return true;
+	}
+	if (evo) { s = {0x252AC4, 0x314794}; return true; }   // Evo (disc)
+	if (vf4) { s = {0x175BD8, 0x33FCB8}; return true; }   // VF4 (disc)
+	return false;
+}
+constexpr int SLOTS_MOST = 18;
+constexpr uint8_t DURAL = 13;
+constexpr uint32_t ALL_THREE = NAOMI_BTN0 | NAOMI_BTN1 | NAOMI_BTN2;
+
+// Final Tuned: its list (0x2997C0) has no slot of Dural's (Akira's first). Each player's fighter is a word
+// (0x2926E0 + 4 x player) the select writes as the cursor moves, and the pick takes it; and as the select ends (its
+// screen number, at 0x243148, going from 3 to 4) the game works each player's fighter out from the list again. So on
+// the select only (screen 3 and the select's own flag at 0x29928C 1: both other everywhere else, the attract, the
+// mode screen after it, a fight), a player of Cheats > Dural's pressing a button that picks has their word made
+// Dural's, and the slot under their cursor too, its own fighter kept, plus one, in the record's third byte (always
+// 0 otherwise). Once the game is past the select's end (any screen but 3 and 4) the slot is put back.
+bool dural_final_tuned(Board &board, int players)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138 || memcmp(&rom[0x134], "BHX", 4) != 0) return false;
+	constexpr uint32_t SLOTS = 0x2997C0, CURSORS = 0x3778DC, FIGHTER = 0x2926E0, SCREEN = 0x243148, ON_SELECT = 0x29928C;
+	uint8_t *r = board.ram.data();
+	auto slot = [&](int k) { return r + SLOTS + 12 * k; };
+	uint32_t name;   // (the list in place: its first slot's name "AKIRA")
+	memcpy(&name, slot(0) + 4, 4);
+	name &= 0x1FFFFFF;
+	if (name + 6 > board.ram.size() || memcmp(r + name, "AKIRA", 6) != 0) return false;
+	auto written = [&](uint32_t at) { if (board.cpu.rec) board.cpu.rec->code_written(at & ~3u, 4); };
+	const int screen = r[SCREEN];
+	if (screen != 3 && screen != 4)   // (past the select: any slot made Dural's put back)
+	{
+		for (int k = 0; k < SLOTS_MOST; k++)
+			if (slot(k)[0] == 1 && slot(k)[2] != 0)
+			{
+				slot(k)[1] = uint8_t(slot(k)[2] - 1);
+				slot(k)[2] = slot(k)[3] = 0;
+				written(SLOTS + 12 * k);
+			}
+		return true;
+	}
+	// A slot made Dural's keeps, in its byte 3, which players asked (bit 0, bit 1): a player who leaves it is taken
+	// off, and a slot nobody's asking for any more is put back. A player on it who didn't ask keeps the slot's own
+	// fighter, so the other player picking the same fighter normally doesn't get Dural too.
+	if (screen == 3 && r[ON_SELECT] == 1)
+	{
+		if (players)
+			for (int p = 0; p < 2; p++)
+			{
+				if (!(players >> p & 1) || !(board.maple.buttons[p] & (ALL_THREE | NAOMI_START))) continue;   // (as they pick)
+				const int c = r[CURSORS + p];
+				if (c >= SLOTS_MOST || slot(c)[0] != 1) continue;
+				int32_t f;
+				memcpy(&f, r + FIGHTER + 4 * p, 4);
+				if (slot(c)[1] != DURAL)
+				{
+					if (f != slot(c)[1]) continue;   // (the word isn't the slot's: not the select's own state)
+					slot(c)[2] = uint8_t(slot(c)[1] + 1);
+					slot(c)[1] = DURAL;
+				}
+				else if (slot(c)[2] == 0)
+					continue;   // (a slot that's Dural's own)
+				slot(c)[3] |= uint8_t(1 << p);
+				written(SLOTS + 12 * c);
+				if (f != DURAL)
+				{
+					const int32_t d = DURAL;
+					ram_set(board, uint32_t(FIGHTER + 4 * p), &d, uint32_t(4));
+					written(FIGHTER + 4 * p);
+				}
+			}
+		for (int k = 0; k < SLOTS_MOST; k++)
+		{
+			if (slot(k)[0] != 1 || slot(k)[2] == 0) continue;
+			uint8_t asked = slot(k)[3];
+			for (int p = 0; p < 2; p++)
+				if (r[CURSORS + p] != k) asked &= uint8_t(~(1 << p));
+			if (asked == slot(k)[3] && asked) continue;
+			slot(k)[3] = asked;
+			if (!asked)
+			{
+				slot(k)[1] = uint8_t(slot(k)[2] - 1);
+				slot(k)[2] = 0;
+			}
+			written(SLOTS + 12 * k);
+		}
+	}
+	for (int p = 0; p < 2; p++)   // (on the select and as it ends: a player on a slot made Dural's who didn't ask)
+	{
+		const int c = r[CURSORS + p];
+		if (c >= SLOTS_MOST || slot(c)[0] != 1 || slot(c)[2] == 0 || (slot(c)[3] & (1 << p))) continue;
+		int32_t f;
+		memcpy(&f, r + FIGHTER + 4 * p, 4);
+		if (f != DURAL) continue;
+		const int32_t own = slot(c)[2] - 1;
+		ram_set(board, uint32_t(FIGHTER + 4 * p), &own, uint32_t(4));
+		written(FIGHTER + 4 * p);
+	}
+	return true;
+}
+} // namespace
+
+bool vf4_dural_patch(Board &board, int players)
+{
+	Select s;
+	if (!select_of(board, s)) return dural_final_tuned(board, players);
+	uint8_t *r = board.ram.data();
+	auto slot = [&](int k) { return r + s.slots + 12 * k; };
+	// the list in place: slot 0 not pickable, its name "DURAL"
+	uint32_t name;
+	memcpy(&name, slot(0) + 4, 4);
+	name &= 0x1FFFFFF;
+	if (slot(0)[0] != 0 || name + 6 > board.ram.size() || memcmp(r + name, "DURAL", 6) != 0) return false;
+	// the slot with Dural's number now (0: none swapped), and the one wanted (the first of Cheats > Dural's players
+	// pressing a button that picks)
+	int now = 0;
+	for (int k = 1; k < SLOTS_MOST && !now; k++)
+		if (slot(k)[0] == 1 && slot(k)[1] == DURAL) now = k;
+	int want = 0;
+	for (int p = 0; p < 2 && !want; p++)
+		if ((players >> p & 1) && (board.maple.buttons[p] & (ALL_THREE | NAOMI_START)))
+		{
+			const int c = r[s.cursors + p];
+			if (c >= 1 && c < SLOTS_MOST && slot(c)[0] == 1) want = c;
+		}
+	if (want == now) return true;
+	auto swap = [&](int k) {
+		std::swap(slot(0)[1], slot(k)[1]);
+		if (board.cpu.rec)
+		{
+			board.cpu.rec->code_written((s.slots + 1) & ~3u, 4);
+			board.cpu.rec->code_written((s.slots + 12 * k + 1) & ~3u, 4);
+		}
+	};
+	if (now) swap(now);
+	if (want) swap(want);
+	return true;
+}
+
+uint32_t vf4_music_base(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return 0;
+	if (memcmp(&rom[0x134], "BDM", 4) == 0) return 0x560000;   // VF4
+	if (memcmp(&rom[0x134], "BFB", 4) == 0) return 0x5A0000;   // Evolution
+	if (memcmp(&rom[0x134], "BHX", 4) == 0) return 0x5C0000;   // Final Tuned
+	return 0;
+}
+
+bool vf4_red_face_patch(Board &board, bool on)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return false;
+	uint32_t at;   // the region test, right after the call that gets the region
+	if (memcmp(&rom[0x134], "BFB", 4) == 0) at = board.cart.gdrom ? 0xBBC04 : 0xB9864;   // Evo (disc, cart)
+	else if (memcmp(&rom[0x134], "BHX", 4) == 0 && board.cart.gdrom) at = 0xDAD04;      // Final Tuned
+	else return false;
+	uint8_t *r = board.ram.data();
+	// in place: "jsr @r0; nop" before it, and after it "bf; mov.w; mov.b @(r0,r10),r1; neg r1,r6; add #40,r6"
+	static const uint8_t BEFORE[4] = {0x0B, 0x40, 0x09, 0x00}, AFTER[7] = {0x90, 0xAC, 0x01, 0x1B, 0x66, 0x28, 0x76};
+	if (memcmp(r + at - 4, BEFORE, 4) != 0 || r[at + 3] != 0x8B || memcmp(r + at + 5, AFTER, 7) != 0) return false;
+	uint16_t op;
+	memcpy(&op, r + at, 2);
+	const uint16_t want = on ? 0x0018 : 0x2008;   // (sett; tst r0,r0)
+	if (op != 0x0018 && op != 0x2008) return false;
+	if (op != want)
+	{
+		ram_set(board, uint32_t(at), &want, uint32_t(2));
+		if (board.cpu.rec) board.cpu.rec->code_written(at & ~3u, 4);
+	}
+	return true;
+}
+
+// Display > Quality > Background detail, Low (Final Tuned's disc, Evolution's disc and cart): the routines that only
+// draw a stage's audience and its falling leaves return at once (rts; mov #0,r0), as the other VF4 recomp's Low does
+// (its section 132: what the game works out about them goes on in other routines). Evolution's are Final Tuned's
+// (found by their code; the first VF4 has none of them). Checked by each routine's first four instructions, every
+// field: the discs swap their programs in and out of RAM, and one brought back is the disc's again. Online always
+// Full (both machines must run the same code).
+bool vf4_detail_patch(Board &board, bool low)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return false;
+	struct Routine { uint32_t at; uint16_t head[4]; };
+	// the audience; the leaves; the leaves on the ground; the leaves in the air
+	static const Routine tuned[] = {
+		{0xB95E0, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+		{0xCB060, {0x2F86, 0x2FE6, 0x4F22, 0x7FFC}},
+		{0xCB100, {0x2FE6, 0x4F22, 0x6EF3, 0xD106}},
+		{0xCB260, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+	};
+	static const Routine evo_disc[] = {
+		{0x9D280, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+		{0xAE480, {0x2F86, 0x2FE6, 0x4F22, 0x7FFC}},
+		{0xAE520, {0x2FE6, 0x4F22, 0x6EF3, 0xD106}},
+		{0xAE680, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+	};
+	static const Routine evo_cart[] = {
+		{0x9AD60, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+		{0xABF20, {0x2F86, 0x2FE6, 0x4F22, 0x7FFC}},
+		{0xABFC0, {0x2FE6, 0x4F22, 0x6EF3, 0xD106}},
+		{0xAC120, {0x2F86, 0x2F96, 0x2FA6, 0x2FB6}},
+	};
+	const Routine *routines;
+	if (memcmp(&rom[0x134], "BHX", 4) == 0 && board.cart.gdrom) routines = tuned;
+	else if (memcmp(&rom[0x134], "BFB", 4) == 0) routines = board.cart.gdrom ? evo_disc : evo_cart;
+	else return false;
+	static const uint16_t gone[4] = {0x000B, 0xE000, 0x0009, 0x0009};   // rts; mov #0,r0 (and two nops)
+	uint8_t *r = board.ram.data();
+	bool any = false;
+	for (int i = 0; i < 4; i++)
+	{
+		const Routine &x = routines[i];
+		uint16_t now[4];
+		memcpy(now, r + x.at, 8);
+		const bool is_game = memcmp(now, x.head, 8) == 0, is_gone = memcmp(now, gone, 8) == 0;
+		if (!is_game && !is_gone) continue;   // (another program there now)
+		any = true;
+		if (low == is_gone) continue;
+		ram_set(board, uint32_t(x.at), low ? gone : x.head, uint32_t(8));
+		if (board.cpu.rec) board.cpu.rec->code_written(x.at, 8);
+	}
+	return any;
+}
+
+bool vf4_region_patch(Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138 || memcmp(&rom[0x134], "BFB", 4) != 0 || !board.cart.gdrom) return false;
+	// the costume caller's constant (one of the ten that hold the region getter), pointed at "rts; mov #0,r0"
+	constexpr uint32_t AT = 0x041D50, GETTER = 0x0C021180, RET0 = 0x0C019D38;
+	uint8_t *r = board.ram.data();
+	uint32_t v, ret0;
+	memcpy(&v, r + AT, 4);
+	memcpy(&ret0, r + (RET0 & 0xFFFFFF), 4);
+	if (ret0 != 0xE000000B) return false;   // (rts; mov #0,r0: the game's code in place)
+	if (v == GETTER)
+	{
+		ram_set(board, uint32_t(AT), &RET0, uint32_t(4));
+		if (board.cpu.rec) board.cpu.rec->code_written(AT, 4);
+		return true;
+	}
+	return v == RET0;
+}
+
+// Customise: Evolution's cart and disc, Final Tuned's disc, and the first VF4's cart and disc. The cart's dressing code's region tests (items at 0xAF782 and 0xAF790, colours at 0xAD620)
+// take the region getter from a constant; each is pointed at another constant (one only the debug menu's own way
+// read) holding a function that returns 0, Japan (0x19D38: rts; mov #0,r0). Its card tests (0xAF758, 0xAD638) become
+// always taken branches (the instruction after them, their delay slot then, only sets a register written again).
+namespace {
+struct Patch16 { uint32_t at; uint16_t was, now; };
+struct Patch32 { uint32_t at, was, now; };
+struct CustomAt
+{
+	std::vector<Patch16> code;
+	std::vector<Patch32> consts;
+	uint32_t ret0;   // (a function returning 0 the constants point at; 0: none needed)
+	uint32_t records, rec_size;
+	// a human player's: (a word at human_mask) & (one at human_bits + 16 x player), or with human_bits 0, bit 2 of
+	// the byte at human_mask + player
+	uint32_t human_mask, human_bits;
+	uint32_t items, items_other, other_fighter, region;   // (items_other: 0 none)
+	// the record's layout: the two copies of the colours (4 bits each in a 16-bit word, Evolution; 5 in a 32-bit one,
+	// Final Tuned), of the items (4 bytes), and the hair and eyes' byte; and the item table's first word: the list's
+	// bytes (Evolution) or its count of items (Final Tuned)
+	uint32_t colours_at[2] = {0x22, 0x24};
+	int colour_bits = 4;
+	uint32_t items_at[2] = {0x26, 0x2A}, hair_eyes_at = 0x44;
+	bool items_counted = false;
+	// Final Tuned's select's words: each player's fighter, then each one's costume (0 A, 1 B, 2 and 3 the VF1 model in
+	// A's and B's colours; the VF1 model itself is asked for with rob_obj_alt_req, the costume left 0 or 1); 0 none
+	uint32_t select_words = 0;
+	// Final Tuned's change moves: the look record's word at +0x1A, bits 5 (A) and 6 (B), where a card's choices go
+	// (VF.NET's "tec_1p"); the fight's setup (0x0C063A60) copies them into its own word (fight work +0x1C0, bits 7 and
+	// 8, the move scripts' test, 0x0C069960) only for a card, a test the code patch takes out; 0 none
+	uint32_t moves_at = 0;
+	// The item table's shape: a fighter's entry every item_stride bytes, its list's entries item_entry bytes each (the
+	// place at +0, costume A's slot byte at +1, 0xFF none, the model at +4), and the number the record holds for the
+	// list's first entry. A look's numbers (Vf4Look::item) are the list's place plus one, plus look_base: the first VF4's
+	// items, a set of their own, are numbered from 193 so that a look made on another version never puts one of
+	// theirs on (or the other way round). hair_eyes_at 0: no hair or eye colours. fighters: each player's fighter, a
+	// byte every 4 (0: the record's +3).
+	uint32_t item_stride = 16, item_entry = 12, item_first = 1, look_base = 0, fighters = 0;
+};
+constexpr uint32_t VF4_LOOK_BASE = 192;
+const CustomAt *custom_at(const Board &board)
+{
+	static const CustomAt EVO_CART = {
+		{{0xAF758, 0x8B04, 0xA004}, {0xAF782, 0xD01A, 0xD021}, {0xAF790, 0xD016, 0xD01D}, {0xAD620, 0xD059, 0xD061},
+		 {0xAD638, 0x8B07, 0xA007}},
+		{{0xAF808, 0x0C2711A4, 0x0C019D38}, {0xAD7A8, 0x0C334118, 0x0C019D38}},
+		0x19D38, 0x31B0DC, 0xAC, 0x241BE8, 0x134218, 0x28A078, 0x28A1A8, 12, 0x3001CC};
+	// Evolution's disc: no region tests on the way (and it loads the items' models, which the cart has none of):
+	// only the card tests, items and colours
+	static const CustomAt EVO_DISC = {
+		{{0xB1D1E, 0x8B04, 0xA004}, {0xAFB6A, 0x8B07, 0xA007}}, {}, 0,
+		0x31B55C, 0xAC, 0x30EA9C, 0, 0x290BFC, 0, 0, 0};
+	// Final Tuned's disc: the Evo disc's shape (two card tests, a human's bit 2 of a byte), its records 0x68 apart (the
+	// colours 5 bits each, at +0x24 and +0x28; the items at +0x30 and +0x34; hair and eyes at +0x4E), its item table's
+	// first word a count. Its lists keep every Evo item at the same number, with about 35 new ones in the gaps.
+	static const CustomAt FINAL_TUNED = [] {
+		CustomAt c{{{0xCEA40, 0x8B02, 0xA002}, {0xCC766, 0x8B06, 0xA006}, {0x63AAA, 0x8917, 0x0009}}, {}, 0, 0x37E8B4, 0x68, 0x370C84, 0, 0x2DD3D8, 0, 0, 0};
+		c.colours_at[0] = 0x24;
+		c.colours_at[1] = 0x28;
+		c.colour_bits = 5;
+		c.items_at[0] = 0x30;
+		c.items_at[1] = 0x34;
+		c.hair_eyes_at = 0x4E;
+		c.items_counted = true;
+		c.select_words = 0x2926E0;
+		c.moves_at = 0x1A;
+		return c;
+	}();
+	// The first VF4 (cart, and the disc: Rev C, its code the cart's 0xEA0 on at the dressing, 0x2DA0 at the colours):
+	// VF.NET's card record itself, 0x138 bytes a player (the colour words at +0x26 and +0x28, the items at +0x2A and
+	// +0x2E, a bit for each item the card owns at +0xC); no region test, no hair or eyes. Its dressing (0x0C088C80) and
+	// colouring (0x0C09A160) test for a card (the byte at 0x0C4CC788 + 0x15C x player): the first is a branch made a
+	// nop, the second a branch always taken, each to the debug menu's way, which counts as a card; and the dressing
+	// tests the card owns the item (0x0C088E96): always taken too, to the debug way past it. Its item lists, 0x14 bytes
+	// a fighter, 28 an entry (the record holding the list's place + 33), name parts of the fighter's option model: the
+	// disc's has them, the cart's only a few (vf4_custom_items_work). Each player's fighter is the byte the fight's
+	// loading reads (0x0C16382C + 4 x player), as it reads the stage.
+	auto first_vf4 = [](bool disc) {
+		const uint32_t d = disc ? 0xEA0 : 0, k = disc ? 0x2DA0 : 0;
+		CustomAt c{{{0x88D0E + d, 0x8D02, 0x0009}, {0x88E96 + d, 0x8F21, 0xA021}, {0x9A1B8 + k, 0x8F06, 0xA006}}, {}, 0,
+		           disc ? 0x4BBF6Cu : 0x4CCA2Cu, 0x138, disc ? 0x1682CCu : 0x1636E4u, disc ? 0x10DD64u : 0x109D68u,
+		           disc ? 0x29C430u : 0x297250u, 0, 0, 0};
+		c.colours_at[0] = 0x26;
+		c.colours_at[1] = 0x28;
+		c.items_at[0] = 0x2A;
+		c.items_at[1] = 0x2E;
+		c.hair_eyes_at = 0;
+		c.items_counted = true;
+		c.item_stride = 0x14;
+		c.item_entry = 28;
+		c.item_first = 33;
+		c.look_base = VF4_LOOK_BASE;
+		c.fighters = disc ? 0x168414 : 0x16382C;
+		return c;
+	};
+	static const CustomAt VF4_CART = first_vf4(false), VF4_DISC = first_vf4(true);
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return nullptr;
+	if (memcmp(&rom[0x134], "BHX", 4) == 0) return board.cart.gdrom ? &FINAL_TUNED : nullptr;
+	if (memcmp(&rom[0x134], "BDM", 4) == 0) return board.cart.gdrom ? &VF4_DISC : &VF4_CART;
+	if (memcmp(&rom[0x134], "BFB", 4) != 0) return nullptr;
+	return board.cart.gdrom ? &EVO_DISC : &EVO_CART;
+}
+bool first_vf4(const Board &board) { return board.cart.rom.size() >= 0x138 && memcmp(&board.cart.rom[0x134], "BDM", 4) == 0; }
+struct ColourTab;
+const ColourTab *colour_tab(const Board &board);
+uint16_t rd16(const uint8_t *r, uint32_t a) { uint16_t v; memcpy(&v, r + a, 2); return v; }
+uint32_t rd32(const uint8_t *r, uint32_t a) { uint32_t v; memcpy(&v, r + a, 4); return v; }
+// the code as it was or as patched (and the function returning 0 there): false if anything else
+bool custom_in_place(const Board &board, const CustomAt &c)
+{
+	const uint8_t *r = board.ram.data();
+	if (c.ret0 && rd32(r, c.ret0) != 0xE000000Bu) return false;
+	for (const Patch16 &p : c.code)
+		if (rd16(r, p.at) != p.was && rd16(r, p.at) != p.now) return false;
+	for (const Patch32 &p : c.consts)
+		if (rd32(r, p.at) != p.was && rd32(r, p.at) != p.now) return false;
+	return true;
+}
+} // namespace
+
+bool vf4_custom_supported(const Board &board)
+{
+	return custom_at(board) != nullptr;   // (the version: its code's checked as it's patched, once it's loaded)
+}
+
+bool vf4_custom_vf1(const Board &board)
+{
+	const CustomAt *c = custom_at(board);
+	return c && c->select_words;
+}
+
+bool vf4_custom_moves(const Board &board)
+{
+	const CustomAt *c = custom_at(board);
+	return c && c->moves_at;
+}
+
+bool vf4_custom_hair_eyes(const Board &board)
+{
+	const CustomAt *c = custom_at(board);
+	return c && c->hair_eyes_at;
+}
+
+bool vf4_custom_own_colours(const Board &board) { return custom_at(board) && colour_tab(board); }
+
+bool vf4_custom_items_work(const Board &board)
+{
+	// (the carts haven't the items' models: Evolution's disc loads them, obj_itm_*, and the first VF4's disc has them
+	// in its fighters' option models, obj_opt_*, where its cart has only the costumes' own few, a headband off and so on)
+	return custom_at(board) && board.cart.gdrom;
+}
+
+int vf4_custom_colours(const Board &board)
+{
+	// (Final Tuned's 5 bits a color: 19 of them, each fighter's own, 20 and on drawn as made; seen in the preview)
+	const CustomAt *c = custom_at(board);
+	return c && c->colour_bits == 5 ? 20 : 16;
+}
+
+std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place)
+{
+	std::vector<uint8_t> out;
+	const CustomAt *c = custom_at(board);
+	if (!c || fighter < 0 || fighter >= VF4_FIGHTERS || place < 0 || place > 3) return out;
+	const uint8_t *r = board.ram.data();
+	// (outside Japan one fighter has a list of their own, as the dressing code picks it)
+	const uint32_t at = c->items_other && fighter == (int)c->other_fighter && r[c->region] != 0 ? c->items_other : c->items + c->item_stride * uint32_t(fighter);
+	const uint32_t n = c->items_counted ? rd32(r, at) : rd32(r, at) / c->item_entry, list = rd32(r, at + 4) & 0x1FFFFFF;
+	if (list == 0 || n > 255 - c->look_base || list + n * c->item_entry > board.ram.size()) return out;
+	for (uint32_t i = 0; i < n; i++)
+	{
+		const uint8_t *e = r + list + c->item_entry * i;
+		if (e[0] == place && e[1] != 0xFF && rd32(e, 4) != 0) out.push_back(uint8_t(c->look_base + i + 1));
+	}
+	return out;
+}
+
+bool vf4_fight_read(const Board &board, Vf4Fight &f)
+{
+	f = Vf4Fight{};
+	const CustomAt *c = custom_at(board);
+	if (!c || !vf4_fight_phase_known(board)) return false;
+	// the rounds each player's won this match: two bytes, then the last round's winner (0xFF none yet) and the match's
+	// (found as the bytes that count a match's rounds, in versus and against the computer, on all three; the first
+	// VF4's 0x14 after its human word, as Evolution's are)
+	const bool ft = memcmp(&board.cart.rom[0x134], "BHX", 4) == 0, vf4 = first_vf4(board);
+	const uint32_t rounds = vf4 ? c->human_mask + 0x14 : ft ? 0x2925D0 : board.cart.gdrom ? 0x24CB50 : 0x241BFC;
+	const uint8_t *r = board.ram.data();
+	f.phase = vf4_fight_phase(board);
+	for (int pl = 0; pl < 2; pl++)
+	{
+		f.human[pl] = c->human_bits ? (rd32(r, c->human_mask) & rd32(r, c->human_bits + 16u * pl)) != 0 : (r[c->human_mask + pl] & 4) != 0;
+		f.fighter[pl] = (c->fighters ? r[c->fighters + 4u * pl] : r[c->records + c->rec_size * pl + 3]) & 15;
+		f.rounds[pl] = r[rounds + pl];
+	}
+	return true;
+}
+
+bool vf4_screen_read(const Board &board, Vf4Screen &s)
+{
+	s = Vf4Screen{};
+	const uint32_t at = vf4_fight_phase_at(board);
+	Vf4Fight f;
+	if (!at || !vf4_fight_read(board, f)) return false;
+	const uint8_t *r = board.ram.data();
+	const uint32_t mode = rd32(r, at - 12), phase = f.phase;
+	if (mode == 2 || (mode == 3 && phase <= 4)) s.screen = 1;
+	else if (mode == 3 && phase >= 8 && phase <= 15) s.screen = 2;
+	s.round_start = s.screen == 2 && phase == 9 && f.rounds[0] == 0 && f.rounds[1] == 0;
+	uint32_t slots = 0, cursors = 0;
+	const bool sel = mode == 2 && vf4_select_at(board, slots, cursors);
+	for (int p = 0; p < 2; p++)
+	{
+		s.human[p] = f.human[p];
+		s.fighter[p] = sel ? r[slots + 12u * r[cursors + p] + 1] & 15 : f.fighter[p];
+	}
+	return true;
+}
+
+namespace {
+// The game's colour table: for each fighter and costume, for each colour value and part, blocks listing the costume's
+// materials, each with a lit and a shaded colour (bytes flag, R, G, B) the loading copies into its materials in Elan
+// RAM, and a shift its textures are recoloured by. Final Tuned: a table of {count, items, record} 12 bytes a fighter
+// and costume, the record's 5 words each a section's rows (16 bytes a value: 4 parts' blocks), the blocks' entries 16
+// bytes (a 16-bit id; the shift: brightness and saturation in percent, signed bytes at +2 and +3, the hue turned in
+// degrees, 16 bits at +4; the colours at +8 and +12; 0xFFFE ends). Evolution: {count, rows} 8 bytes, its two sections'
+// rows interleaved (value v's at 2(v-1) and 2(v-1)+1), entries 24 bytes (a 32-bit id; the same shift as 32-bit words
+// at +4 and +8 and 16 bits at +12: Sarah's boots' value 2 b20 s0 h-60 in both; the colours at +16 and +20).
+struct ColourTab { uint32_t table; uint32_t stride; int sections; bool interleaved; uint32_t entry; };
+const ColourTab *colour_tab(const Board &board)
+{
+	static const ColourTab FT = {0x1DF904, 12, 5, false, 16}, EVO_DISC = {0x1C3564, 8, 2, true, 24}, EVO_CART = {0x1B86C8, 8, 2, true, 24};
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return nullptr;
+	if (memcmp(&rom[0x134], "BHX", 4) == 0) return board.cart.gdrom ? &FT : nullptr;
+	if (memcmp(&rom[0x134], "BFB", 4) != 0) return nullptr;
+	return board.cart.gdrom ? &EVO_DISC : &EVO_CART;
+}
+// a pointer in main RAM to an offset (0: not one)
+uint32_t ram_at(const Board &board, uint32_t p)
+{
+	p &= 0x1FFFFFFF;
+	return p >= 0x0C000000 && p - 0x0C000000 + 64 < board.ram.size() ? p - 0x0C000000 : 0;
+}
+// The colour words (lit, shaded) of fighter f's costume c, part k, value v: their offsets in main RAM
+void colour_words(const Board &board, const ColourTab &t, int f, int c, int k, int v, std::vector<uint32_t> &out)
+{
+	const uint8_t *r = board.ram.data();
+	const uint32_t e = t.table + t.stride * uint32_t(2 * f + c);
+	for (int s = 0; s < t.sections; s++)
+	{
+		uint32_t rows;
+		if (t.interleaved) { rows = ram_at(board, rd32(r, e + 4)); if (rows) rows += 16u * uint32_t(2 * (v - 1) + s); }
+		else { const uint32_t rec = ram_at(board, rd32(r, e + 8)); rows = rec ? ram_at(board, rd32(r, rec + 4u * uint32_t(s))) : 0; if (rows) rows += 16u * uint32_t(v - 1); }
+		if (!rows) continue;
+		const uint32_t blk = ram_at(board, rd32(r, rows + 4u * uint32_t(k)));
+		if (!blk) continue;
+		for (uint32_t n = 0; n < 16; n++)
+		{
+			const uint32_t a = blk + t.entry * n;
+			if (a + t.entry > board.ram.size()) break;
+			const uint32_t id = t.entry == 16 ? rd16(r, a) : rd32(r, a);
+			if (id == (t.entry == 16 ? 0xFFFEu : 0xFFFFFFFEu) || id > 0x400) break;
+			out.push_back(a + t.entry - 8);   // (the lit colour; the shaded one 4 after it)
+			out.push_back(a + t.entry - 4);
+		}
+	}
+}
+// Each fighter, costume and part's colour as made on screen (vf4_custom_made: the swatches' value 0), -1 not known
+std::atomic<int32_t> made_on_screen[VF4_FIGHTERS][2][4];
+// Each fighter, costume and part's (0 hair, 1 eyes, 2-5 the colors' parts) textures to recolour (vf4_custom_masks)
+std::mutex masks_m;
+std::vector<std::shared_ptr<const TexMask>> masks_of[VF4_FIGHTERS][2][6];
+const bool made_cleared = [] { for (auto &f : made_on_screen) for (auto &c : f) for (auto &k : c) k = -1; return true; }();
+// Final Tuned's fighters whose costume A reads the table's second costume and B its first (Sarah, Jeffry, Pai, Wolf,
+// Aoi, Brad: the colour list each loads compared with the table's, costume by costume)
+constexpr uint32_t COSTUMES_CROSSED = 1u << 1 | 1u << 4 | 1u << 5 | 1u << 9 | 1u << 10 | 1u << 15;
+// The shift the game's texture recolouring (0x0EAA00: each texel's luma Y = 0.299 R + 0.587 G + 0.114 B, plus the
+// brightness / 100; its chroma (R - Y, B - Y) times 1 + the saturation / 100 and turned by the hue, R - Y its sine
+// and B - Y its cosine; G from what's left) takes a colour `from` to `to` with: from the texture's colour on screen as
+// made to the one wanted. A grey texture has no chroma to turn or stretch: only its brightness moves.
+void solve_shift(uint32_t from, uint32_t to, int &bright, int &sat, int &hue)
+{
+	auto split = [](uint32_t c, float &y, float &cr, float &cb) {
+		const float r = float(c >> 16 & 255) / 255, g = float(c >> 8 & 255) / 255, b = float(c & 255) / 255;
+		y = 0.299f * r + 0.587f * g + 0.114f * b;
+		cr = r - y, cb = b - y;
+	};
+	float y0, r0, b0, y1, r1, b1;
+	split(from, y0, r0, b0);
+	split(to, y1, r1, b1);
+	bright = std::clamp(int(std::lround(100 * (y1 - y0))), -128, 127);
+	sat = 0, hue = 0;
+	const float m0 = std::hypot(r0, b0), m1 = std::hypot(r1, b1);
+	if (m0 < 0.02f) return;
+	sat = std::clamp(int(std::lround(100 * (m1 / m0 - 1))), -128, 127);
+	if (m1 < 0.01f) return;
+	hue = int(std::lround((std::atan2(r1, b1) - std::atan2(r0, b0)) * 180 / 3.14159265f));
+	hue = (hue % 360 + 540) % 360 - 180;
+}
+// The players' own colours into the table (colour value 1's place, both costumes), and back as they were where
+// they're no longer wanted. A material with a colour of its own takes the one wanted, lit, and half of it shaded, its
+// texture shifted from the part's colour as made to a light grey (a dark belt's texture made as light as a white gi's:
+// the colour's own, not darkened); one that's only its texture (lit white) keeps that, its texture left as made (no
+// shift) and recoloured by the renderer to the one wanted (the part's textures known: the swatches' masks 2-5), else
+// shifted from the part's colour as made to it. The part's colour as made not known yet (its swatches being made):
+// the textures left as made. Both versions: Evolution's entries carry the same shift, its texture lit white too.
+constexpr uint32_t NEUTRAL = 0xCCCCCC;
+void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool same_everywhere)
+{
+	const ColourTab *t = colour_tab(board);
+	if (!t) return;
+	uint8_t *r = board.ram.data();
+	auto original = [&board, r](uint32_t a) { const auto it = board.colour_saved.find(a); return it != board.colour_saved.end() ? it->second : rd32(r, a); };
+	std::map<uint32_t, std::pair<uint32_t, uint32_t>> want;   // (a word's offset: its value, and the bits of it written)
+	for (int f = 0; looks && f < VF4_FIGHTERS; f++)
+		for (int k = 0; k < 4; k++)
+		{
+			for (int c = 0; c < 2; c++)
+			{
+				// (each costume's own: B's when it has its own dressing, 3 Dec)
+				const uint32_t mine_rgb = looks[f].as_costume(c).rgb[k];
+				const uint32_t rgb = mine_rgb ? mine_rgb : looks2 ? looks2[f].as_costume(c).rgb[k] : 0;
+				if (!rgb) continue;
+				const uint32_t R = rgb >> 16 & 255, G = rgb >> 8 & 255, B = rgb & 255;
+				std::vector<uint32_t> at;
+				colour_words(board, *t, f, c, k, 1, at);
+				const int seen = c ^ (COSTUMES_CROSSED >> f & 1);   // (the swatches' costume)
+				const int32_t made = same_everywhere ? -1 : made_on_screen[f][seen][k].load();   // (online: not this machine's measure)
+				bool masked = same_everywhere;   // (online: as if known, the game's side the same on both; the renderer's own)
+				if (!same_everywhere)
+				{
+					std::lock_guard<std::mutex> g(masks_m);
+					masked = !masks_of[f][seen][2 + k].empty();
+				}
+				for (size_t i = 0; i + 1 < at.size(); i += 2)
+				{
+					const bool texture = (original(at[i]) & 0xFFFFFF00u) == 0xFFFFFF00u;
+					if (!texture) want[at[i]] = {B << 24 | G << 16 | R << 8, 0xFFFFFF00u};   // (bytes flag, R, G, B; the flag kept)
+					// (the second colour, half the lit one; a texture's too, lit white: value 1's own tints its sheen,
+					// Sarah's boots' green, which showed on black ones)
+					want[at[i + 1]] = {(B / 2) << 24 | (G / 2) << 16 | (R / 2) << 8, 0xFFFFFF00u};
+					// (a texture lit white with its part's textures known: left as made, the renderer recolours it below,
+					// as near as the colour asked for as hair's; the game's shift can't make most from a dark one:
+					// saturation at most 2.27 times, Sarah's navy boots asked for red came out a mottled maroon)
+					int bright = 0, sat = 0, hue = 0;
+					if (made >= 0 && !(texture && masked)) solve_shift(uint32_t(made), texture ? rgb & 0xFFFFFF : NEUTRAL, bright, sat, hue);
+					if (t->entry == 16)
+					{
+						const uint32_t e = at[i] - 8;
+						want[e] = {uint32_t(uint8_t(bright)) << 16 | uint32_t(uint8_t(sat)) << 24, 0xFFFF0000u};
+						want[e + 4] = {uint32_t(uint16_t(hue)), 0x0000FFFFu};
+					}
+					else
+					{
+						const uint32_t e = at[i] - 16;
+						want[e + 4] = {uint32_t(bright), 0xFFFFFFFFu};
+						want[e + 8] = {uint32_t(sat), 0xFFFFFFFFu};
+						want[e + 12] = {uint32_t(uint16_t(hue)), 0x0000FFFFu};
+					}
+				}
+			}
+		}
+	// own hair and eye colours: value 1's textures recoloured where the game's own values differ (recolour.h); own
+	// colours, a part's textures as made (a texture with a colour of its own is shifted to light grey, so no longer as
+	// made: not matched)
+	{
+		auto list = std::make_shared<std::vector<TexRecolour>>();
+		std::lock_guard<std::mutex> g(masks_m);
+		for (int f = 0; looks && f < VF4_FIGHTERS; f++)
+			for (int part = 0; part < 6; part++)
+			{
+				auto own = [part](const Vf4Look &l) { return part >= 2 ? l.rgb[part - 2] : part ? l.eye_rgb : l.hair_rgb; };
+				for (int c = 0; c < 2; c++)   // (the swatches' costume c: the game's c ^ crossed, its own dressing)
+				{
+					const int g = c ^ int(COSTUMES_CROSSED >> f & 1);
+					const uint32_t rgb = own(looks[f].as_costume(g)) ? own(looks[f].as_costume(g)) : looks2 ? own(looks2[f].as_costume(g)) : 0;
+					if (!rgb) continue;
+					for (const auto &m : masks_of[f][c][part]) list->push_back({m, rgb & 0xFFFFFF});
+				}
+			}
+		auto same = [](const std::vector<TexRecolour> &a, const std::vector<TexRecolour> &b) {
+			if (a.size() != b.size()) return false;
+			for (size_t i = 0; i < a.size(); i++) if (a[i].mask != b[i].mask || a[i].want != b[i].want) return false;
+			return true;
+		};
+		if (list->empty()) board.recolours.reset();
+		else if (!board.recolours || !same(*board.recolours, *list)) board.recolours = list;
+	}
+	for (auto it = board.colour_saved.begin(); it != board.colour_saved.end();)
+		if (!want.count(it->first)) { ram_set(board, uint32_t(it->first), &it->second, 4); it = board.colour_saved.erase(it); }
+		else ++it;
+	for (const auto &[a, v] : want)
+	{
+		const uint32_t was = rd32(r, a);
+		if (!board.colour_saved.count(a)) board.colour_saved[a] = was;
+		const uint32_t now = (was & ~v.second) | (v.first & v.second);
+		if (now != was) ram_set(board, uint32_t(a), &now, 4);
+	}
+}
+} // namespace
+
+bool vf4_custom_own_eyes(const Board &board)
+{
+	// (the renderer recolours them, recolour.h: any version with hair and eye values and a colour table)
+	const ColourTab *t = colour_tab(board);
+	return t && vf4_custom_hair_eyes(board);
+}
+
+std::atomic<uint64_t> made_changes{0};
+
+void vf4_custom_masks(int fighter, int costume, int part, std::vector<TexMask> masks)
+{
+	if (fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1 || part < 0 || part > 5) return;
+	std::vector<std::shared_ptr<const TexMask>> v;
+	for (TexMask &m : masks) v.push_back(std::make_shared<const TexMask>(std::move(m)));
+	std::lock_guard<std::mutex> g(masks_m);
+	auto &dst = masks_of[fighter][costume][part];
+	bool same = dst.size() == v.size();
+	for (size_t i = 0; same && i < v.size(); i++) same = *dst[i] == *v[i];
+	if (same) return;
+	dst = std::move(v);
+	made_changes++;
+}
+
+void vf4_custom_made(int fighter, int costume, int part, int32_t rgb)
+{
+	if (fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1 || part < 0 || part > 3) return;
+	if (made_on_screen[fighter][costume][part].exchange(rgb < 0 ? -1 : rgb & 0xFFFFFF) != (rgb < 0 ? -1 : rgb & 0xFFFFFF)) made_changes++;
+}
+
+uint64_t vf4_custom_made_changes() { return made_changes.load(); }
+
+bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere)
+{
+	const CustomAt *c = custom_at(board);
+	if (!c || !custom_in_place(board, *c)) return false;
+	uint8_t *r = board.ram.data();
+	for (const Patch16 &p : c->code)
+		if (const uint16_t want = looks ? p.now : p.was; rd16(r, p.at) != want)
+		{
+			ram_set(board, uint32_t(p.at), &want, 2);
+			if (board.cpu.rec) board.cpu.rec->code_written(p.at & ~3u, 4);
+		}
+	for (const Patch32 &p : c->consts)
+		if (const uint32_t want = looks ? p.now : p.was; rd32(r, p.at) != want)
+		{
+			ram_set(board, uint32_t(p.at), &want, 4);
+			if (board.cpu.rec) board.cpu.rec->code_written(p.at, 4);
+		}
+	own_colours(board, looks, looks2, same_everywhere);
+	if (!looks) return true;
+	for (int pl = 0; pl < 2; pl++)
+	{
+		const bool human = c->human_bits ? (rd32(r, c->human_mask) & rd32(r, c->human_bits + 16u * pl)) != 0 : (r[c->human_mask + pl] & 4) != 0;
+		if (!human && !both) continue;   // (a human player's only, but for the preview's mirror)
+		const Vf4Look *mine = pl == 1 && looks2 ? looks2 : looks;   // (each player's own, a mirror match two looks)
+		bool vf1 = false;
+		if (c->select_words)
+		{
+			// the VF1 model: the costume the pick chose (A or B) moved on to the VF1 model's in the same colours, for
+			// the fighter the select has for this player (read again as the loading begins: written each field)
+			int32_t f, costume;
+			memcpy(&f, r + c->select_words + 4 * pl, 4);
+			memcpy(&costume, r + c->select_words + 8 + 4 * pl, 4);
+			// (as the game's own P+K at the pick does: the side's alternative model asked for, rob_obj_alt_req,
+			// 0x0C293D8C + side, taken by the model's loading; the costume left A or B, so the fighter's shadow
+			// table, fighter x 2 + costume, is still its own: 2 or 3 there read the next fighter's, no shadow). Only
+			// while the select is up (game mode 2): asked for while the cursor's fighter has it, else taken back (the
+			// cursor passed one that had), unless the card's own P+K asked (rob_alt_model_card, 0x0C299258 + side)
+			constexpr uint32_t ALT_REQ = 0x293D8C, ALT_CARD = 0x299258;
+			const uint32_t ph = vf4_fight_phase_at(board);
+			uint32_t mode = 0;
+			if (ph >= 12 && ph + 4 <= board.ram.size()) memcpy(&mode, r + ph - 12, 4);
+			if (mode == 2 && f >= 0 && f < VF4_FIGHTERS && (costume == 0 || costume == 1))
+			{
+				const uint8_t want = mine[f].vf1 ? 1 : r[ALT_CARD + pl] ? r[ALT_REQ + pl] : 0;
+				ram_set(board, ALT_REQ + uint32_t(pl), &want, 1);   // (ram_set: its page marked for the rollback's saves)
+			}
+			// (the VF1 model asked for, by this or the game's own pick: no items or colours on it)
+			vf1 = r[ALT_REQ + pl] || r[ALT_CARD + pl] || costume == 2 || costume == 3;
+		}
+		uint8_t *rec = r + c->records + c->rec_size * pl;
+		const int f = (c->fighters ? r[c->fighters + 4u * pl] : rec[3]) & 15;
+		if (f >= VF4_FIGHTERS) continue;
+		// (each costume's group its own dressing: A's at the first place, B's at the second, 3 Dec; the hair and eyes'
+		// byte A's low half, B's high)
+		uint8_t he_of[2] = {};
+		for (int g = 0; g < 2; g++)
+		{
+			const Vf4Look l = mine[f].as_costume(g);
+			// (no items or colours on the VF1 model: an item's entry has models for A and B only, and with colours its
+			// loading never ends; and only this version's items: the first VF4's numbered from 193, the others' up to 192)
+			// (and none on a cart: it hasn't the items' models (vf4_custom_items_work), so a look made on a disc version
+			// with, say, a head item put a number the cart's own list has otherwise)
+			uint8_t items[4] = {};
+			// (and only an item this version's list has in that place: another version's number would put whatever this
+			// list has there, or past its end)
+			for (int k = 0; k < 4 && !vf1 && board.cart.gdrom; k++)
+				if (l.item[k] > c->look_base && (c->look_base || l.item[k] <= VF4_LOOK_BASE))
+				{
+					const std::vector<uint8_t> here = vf4_custom_items(board, f, k);
+					if (here.empty() || std::find(here.begin(), here.end(), l.item[k]) != here.end())   // (no list read: as before)
+						items[k] = uint8_t(l.item[k] - c->look_base - 1 + c->item_first);
+				}
+			ram_set(board, uint32_t(rec - r) + c->items_at[g], items, 4);   // (ram_set: the page marked for the rollback's saves)
+			uint32_t colours = 0;
+			for (int k = 0; k < 4 && !vf1; k++) colours |= uint32_t((l.rgb[k] ? 1 : l.colour[k]) & ((1u << c->colour_bits) - 1)) << (c->colour_bits * k);   // (an own colour: value 1's place)
+			ram_set(board, uint32_t(rec - r) + c->colours_at[g], &colours, c->colour_bits == 4 ? 2 : 4);
+			he_of[g] = uint8_t(((l.hair_rgb ? 1 : l.hair) & 3) << 2 | ((l.eye_rgb ? 1 : l.eye) & 3));   // (own hair and eye colours: value 1's place)
+		}
+		const Vf4Look &l = mine[f];
+		if (c->hair_eyes_at) { const uint8_t he = uint8_t(he_of[1] << 4 | he_of[0]); ram_set(board, uint32_t(rec - r) + c->hair_eyes_at, &he, 1); }
+		if (c->moves_at)   // (the change moves)
+		{
+			uint16_t w;
+			memcpy(&w, rec + c->moves_at, 2);
+			w = uint16_t((w & ~0x60u) | (l.moves & 3u) << 5);
+			ram_set(board, uint32_t(rec - r) + c->moves_at, &w, 2);
+		}
+	}
+	return true;
+}
+
+bool vf4_select_at(const Board &board, uint32_t &slots, uint32_t &cursors)
+{
+	Select s;
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (board.cart.gdrom && rom.size() >= 0x138 && memcmp(&rom[0x134], "BHX", 4) == 0)
+		s = {0x2997C0, 0x3778DC};   // (Final Tuned's: dural_final_tuned's, not select_of's, whose Dural swap it hasn't)
+	else if (!select_of(board, s)) return false;
+	slots = s.slots;
+	cursors = s.cursors;
+	return true;
+}
+
+uint32_t vf4_fight_phase_at(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (board.cart.gdrom && rom.size() >= 0x138 && memcmp(&rom[0x134], "BHX", 4) == 0) return 0x243148;   // (Final Tuned)
+	if (rom.size() < 0x138 || memcmp(&rom[0x134], "BFB", 4) != 0) return 0;
+	return board.cart.gdrom ? 0x1FE184 : 0x1F3184;   // (Evolution: the getter at 0x23400 the cart, 0x23480 the disc)
+}
+
+// The first VF4's fight mode and phase: bytes, the mode at 0x0C16365E and its phase after it (the disc's 0x4BE8 on,
+// as the rest of its fight's block: the Ready count, the human word, the stage word), the dispatcher (0x0C02E000)
+// calling the phase's function from the mode's table (0x0C162E80, 0x88 bytes a mode: GAME MODE the fourth). Its
+// phases are Evolution's but for GAME_APPOSE_INIT, which it hasn't: from the entrances (6) on, one less. The phase
+// byte is every mode's (the select's own reaches 8 as it ends): a fight's only while the mode is the fight's, 3.
+static uint32_t first_vf4_fight(const Board &board) { return board.cart.gdrom ? 0x168246 : 0x16365E; }
+constexpr uint8_t FIRST_VF4_GAME_MODE = 3;
+constexpr uint32_t NOT_A_FIGHT = 0xFF;
+
+bool vf4_fight_phase_known(const Board &board) { return vf4_fight_phase_at(board) || first_vf4(board); }
+
+uint32_t vf4_fight_phase(const Board &board)
+{
+	if (first_vf4(board))
+	{
+		if (board.ram[first_vf4_fight(board)] != FIRST_VF4_GAME_MODE) return NOT_A_FIGHT;
+		const uint32_t v = board.ram[first_vf4_fight(board) + 1];
+		return v >= 6 && v < 0xFF ? v + 1 : v;
+	}
+	const uint32_t at = vf4_fight_phase_at(board);
+	return at ? rd32(board.ram.data(), at) : 0;
+}
+
+void vf4_fight_phase_set(Board &board, uint32_t phase)
+{
+	if (first_vf4(board))
+	{
+		if (board.ram[first_vf4_fight(board)] == FIRST_VF4_GAME_MODE)
+			board.ram[first_vf4_fight(board) + 1] = uint8_t(phase >= 7 ? phase - 1 : phase);   // (6, the entrances' start: their own)
+		return;
+	}
+	if (const uint32_t at = vf4_fight_phase_at(board)) memcpy(&board.ram[at], &phase, 4);
+}
+
+uint32_t vf4_ready_count_at(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (first_vf4(board)) return first_vf4_fight(board) + 0x16;
+	if (board.cart.gdrom && rom.size() >= 0x138 && memcmp(&rom[0x134], "BHX", 4) == 0) return 0x292550;   // (Final Tuned)
+	if (rom.size() < 0x138 || memcmp(&rom[0x134], "BFB", 4) != 0) return 0;
+	return board.cart.gdrom ? 0x24CAD0 : 0x241B78;   // (found as the one count down a field at a time that ends Ready)
+}
+
+uint32_t vf4_stage_at(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (first_vf4(board)) return first_vf4_fight(board) + 0x1CA;   // (the first VF4: its GAME_LOAD's, beside each player's fighter)
+	if (board.cart.gdrom && rom.size() >= 0x138 && memcmp(&rom[0x134], "BHX", 4) == 0) return 0x2926DC;   // (Final Tuned)
+	if (rom.size() < 0x138 || memcmp(&rom[0x134], "BFB", 4) != 0) return 0;
+	return board.cart.gdrom ? 0x24CC80 : 0x241D2C;   // (Evolution: the word the loading's call to the stage's load reads)
+}
+
+const std::vector<Vf4Stage> &vf4_stages()
+{
+	static const std::vector<Vf4Stage> v = {
+		{16, "djo"}, {5, "umi"}, {4, "yam"}, {3, "sui"}, {2, "cas"}, {0, "rom"}, {1, "nyc"}, {17, "gdn"},
+		{19, "hbr"}, {20, "cav"}, {21, "noh"}, {22, "are"}, {23, "ban"}, {18, "vip"}, {11, "dur"},
+	};
+	return v;
+}
+
+bool vf4_fighter_pos(const Board &board, int player, float pos[3])
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	uint32_t ptrs, at, w;
+	if (first_vf4(board))   // (the first VF4: each player's fight work in place, 0x7A8 bytes apart, the dressing's)
+		w = (board.cart.gdrom ? 0x0C442CFC : 0x0C4537C4) + 0x7A8u * uint32_t(player & 1), at = 0x78;
+	else
+	{
+		if (board.cart.gdrom && rom.size() >= 0x138 && memcmp(&rom[0x134], "BHX", 4) == 0) ptrs = 0x29F9F0, at = 0xA8;   // (Final Tuned)
+		else if (rom.size() >= 0x138 && memcmp(&rom[0x134], "BFB", 4) == 0) ptrs = board.cart.gdrom ? 0x267AB4 : 0x25CE18, at = 0xA4;
+		else return false;
+		memcpy(&w, &board.ram[ptrs + 4u * uint32_t(player & 1)], 4);
+	}
+	w &= 0x1FFFFFFF;
+	if (w < 0x0C000000 || w - 0x0C000000 + at + 12 > board.ram.size()) return false;
+	float p[3];
+	memcpy(p, &board.ram[w - 0x0C000000 + at], 12);
+	for (float v : p) if (!(std::fabs(v) < 1000)) return false;   // (not a fight's yet: NaN or far off)
+	memcpy(pos, p, 12);
+	return true;
+}
+
+bool vf4_camera_hold(Board &board, bool on)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return false;
+	const bool tuned = board.cart.gdrom && memcmp(&rom[0x134], "BHX", 4) == 0;
+	if (!tuned && memcmp(&rom[0x134], "BFB", 4) != 0) return false;
+	// (the camera routine's call of the turn: mov r9,r6 / fmov fr12,fr4 / mov.l @(disp),r1 / jsr @r1 / nop /
+	// fldi1 fr1 / fmov fr13,fr0 / fsub fr1,fr0; the disc's at 0x0C02A0E4; Final Tuned's, at 0x0C02BEA4, mov r8,r6)
+	static const uint16_t before[2] = {0x6693, 0xF4CC}, after[4] = {0x0009, 0xF19D, 0xF0DC, 0xF011};
+	constexpr uint16_t JSR = 0x410B, NOP = 0x0009;
+	uint8_t *r = board.ram.data();
+	auto h = [&](uint32_t a) { uint16_t v; memcpy(&v, r + a, 2); return v; };
+	auto here = [&](uint32_t a) {   // (a: the jsr's address)
+		return a >= 6 && a + 10 <= board.ram.size() && (h(a - 6) & 0xFF0F) == (before[0] & 0xFF0F) && h(a - 4) == before[1] && (h(a - 2) & 0xFF00) == 0xD100 &&
+		       (h(a) == JSR || h(a) == NOP) && h(a + 2) == after[0] && h(a + 4) == after[1] && h(a + 6) == after[2] && h(a + 8) == after[3];
+	};
+	static uint32_t at[3] = {0, 0, 0};   // (the Evo cart, its disc, Final Tuned: found once)
+	static int tries[3] = {0, 0, 0};
+	const int which = tuned ? 2 : board.cart.gdrom ? 1 : 0;
+	uint32_t &a = at[which];
+	if (!a || !here(a))
+	{
+		a = 0;
+		if (tries[which]++ % 600) return false;   // (the code not loaded yet: looked for now and then)
+		for (uint32_t i = 6; i + 10 <= 0x400000 && i + 10 <= board.ram.size(); i += 2)
+			if (here(i)) { a = i; break; }
+		if (!a) return false;
+	}
+	const uint16_t want = on ? NOP : JSR;
+	if (h(a) != want)
+	{
+		ram_set(board, uint32_t(a), &want, uint32_t(2));
+		if (board.cpu.rec) board.cpu.rec->code_written(a & ~3u, 4);
+	}
+	return true;
+}
+
+// (the fight camera's place in RAM: Final Tuned's, Evolution's disc's or cart's; 0 for another version)
+static uint32_t fight_camera(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return 0;
+	if (first_vf4(board)) return board.cart.gdrom ? 0x40B924 : 0x41C4E4;   // (the first VF4's: no sweep at a round's start to hold)
+	const bool tuned = board.cart.gdrom && memcmp(&rom[0x134], "BHX", 4) == 0;
+	if (!tuned && memcmp(&rom[0x134], "BFB", 4) != 0) return 0;
+	return tuned ? 0x370CE0 : board.cart.gdrom ? 0x30EAFC : 0x30EAF8;
+}
+
+bool vf4_camera_get(const Board &board, float eye[3], float at[3], float *to, float *fov)
+{
+	const uint32_t cam = fight_camera(board);
+	if (!cam) return false;
+	memcpy(eye, board.ram.data() + cam, 12);
+	memcpy(at, board.ram.data() + cam + 24, 12);
+	if (to) memcpy(to, board.ram.data() + cam + 12, 12);
+	if (fov) memcpy(fov, board.ram.data() + cam + 0x4C, 4);
+	return true;
+}
+
+bool vf4_camera_set(Board &board, const float eye[3], const float at[3], float fov, const float *eased)
+{
+	// the eye twice (where it's going, and where it is on its way: eased, else the same), the point looked at, and
+	// that point a unit lower (as the game keeps them); the view's height at +0x4C and again at +0x54 (Final Tuned's
+	// laid out the same)
+	const uint32_t cam = fight_camera(board);
+	if (!cam) return false;
+	const float *e2 = eased ? eased : eye;
+	const float v[12] = {eye[0], eye[1], eye[2], e2[0], e2[1], e2[2], at[0], at[1], at[2], at[0], at[1] - 1, at[2]};
+	uint8_t *r = board.ram.data();
+	ram_set(board, uint32_t(cam), v, uint32_t(sizeof v));
+	ram_set(board, uint32_t(cam + 0x4C), &fov, uint32_t(4));
+	ram_set(board, uint32_t(cam + 0x54), &fov, uint32_t(4));
+	return true;
+}
+
+namespace {
+// Each version's card: its format (Final Tuned's 4: the CRCs' polynomial 0x8005, the header's 22 bytes after its CRC,
+// the body's 58 after its, the header's copy 24 from +84; the experience at +28, the emblem +43, the name +44.
+// Evolution's 2, as it formats a blank card and Final Tuned reads one: polynomial 0x1021, 24, 54 from +28 and the copy
+// from +82 with its CRC; the experience +30, the emblem +45, the name +46), and the game's RAM it's read into. 0: not
+// found on that version (what needs it left out).
+struct CardsAt
+{
+	int format;
+	uint32_t card_use;                                 // (the Card 1P/2P Use switches' copies, a byte a player)
+	uint32_t card_start, close_hour, close_weekday;    // (the card service's hours: Final Tuned's)
+	uint32_t region_at;                                // (Evolution: its card code's region test's constant)
+	uint32_t flags, records, record, images, image, teams, entry, thresholds;
+	int columns, rows;                                 // (the select's grid)
+	uint32_t titles;                                   // (Final Tuned's title records, 0xAC bytes a player)
+};
+const CardsAt FT_CARDS = {4, 0x375B00, 0x375B13, 0x375B2C, 0x375B60, 0, 0x37E40C, 0x37E4F4, 0x1E0, 0x37E8B4, 0x68, 0x41F2E0, 0x370C84, 0x188320, 5, 3, 0x4313C4};
+const CardsAt EVO_DISC_CARDS = {2, 0x31B24C, 0, 0, 0, 0x046520, 0x31B27C, 0x31B29C, 0x160, 0x31B55C, 0xAC, 0, 0x2D1124, 0x16F254, 8, 2, 0};
+const CardsAt *cards_at(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138) return nullptr;
+	if (memcmp(&rom[0x134], "BHX", 4) == 0) return &FT_CARDS;
+	if (memcmp(&rom[0x134], "BFB", 4) == 0) return &EVO_DISC_CARDS;
+	return nullptr;
+}
+} // namespace
+
+bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr; }
+int vf4_cards_format(const Board &board) { const CardsAt *a = cards_at(board); return a ? a->format : 0; }
+
+namespace {
+uint16_t card_crc(const uint8_t *p, int n, uint16_t poly)   // (CRC-16, from 0, the high bit first)
+{
+	uint16_t r = 0;
+	for (int i = 0; i < n; i++)
+	{
+		r ^= uint16_t(p[i] << 8);
+		for (int b = 0; b < 8; b++) r = r & 0x8000 ? uint16_t((r << 1) ^ poly) : uint16_t(r << 1);
+	}
+	return r;
+}
+void card_text(uint8_t *to, const std::string &s, size_t n)   // (the game's letters: upper case; others as spaces)
+{
+	memset(to, 0, n);
+	for (size_t i = 0; i < s.size() && i < n - 1; i++)
+	{
+		const unsigned char c = (unsigned char)toupper((unsigned char)s[i]);
+		to[i] = c >= 0x20 && c < 0x7F ? c : ' ';
+	}
+}
+// RAM bytes set where they differ (the recompiler told)
+void ram_set(Board &board, uint32_t off, const void *v, uint32_t n)
+{
+	if (memcmp(board.ram.data() + off, v, n) == 0) return;
+	memcpy(board.ram.data() + off, v, n);
+	if (board.cpu.rec) board.cpu.rec->code_written(off & ~3u, ((off & 3u) + n + 3u) & ~3u);
+}
+// A fighter's experience byte and points as the card holds them (below 1st dan the experience, 0-99, a level each
+// 100; from 1st dan the win and loss streaks, 4 bits each, and the points), set so the game's own rank rule moves it
+// on the same win this program's does: a match won against a person going up a rank (the game's own 「昇格戦」 under
+// the name through the match, and its 「...に昇格 / RANKING MATCH」 after it). Below 1st dan a win against another
+// card adds at least 6 (18 at the same level) and a loss at most 5: 94. From 1st dan the game moves only between two
+// cards of one rank, at its streak or points from its table (thresholds: 8 bytes a level from 1st dan, the streak and
+// points up, then down; -1 none): each one short. Else nothing that moves it.
+void card_progress(const Vf4CardFighter &d, int level, const uint8_t *ram, uint32_t thresholds, uint8_t &exp, uint8_t &point)
+{
+	exp = point = 0;
+	if (!d.promote) return;
+	if (level < 10) { exp = 94; return; }
+	if (!ram || !thresholds) return;
+	int16_t t[2];
+	memcpy(t, ram + thresholds + 8u * uint32_t(level - 10), 4);
+	if (t[0] > 0) exp = uint8_t(std::min(t[0] - 1, 15) << 4);
+	if (t[1] > 0) point = uint8_t(std::min<int>(t[1] - 1, 127));
+}
+void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const CardsAt &at)
+{
+	memset(out, 0, 128);
+	out[0] = 0x10, out[12] = 0x04, out[13] = 0x6C;   // (the reader's 20 bytes, as a card it's formatted)
+	uint8_t *p = out + 0x14;                          // (the record: 108 bytes)
+	const bool ft = at.format == 4;
+	const int f = std::clamp(c.fighter, 0, VF4_FIGHTERS - 1);
+	const Vf4CardFighter &d = c.fighters[size_t(f)];
+	const int wins = std::clamp(d.wins, 0, 0xFFFF), losses = std::clamp(d.losses, 0, 0xFFFF);
+	p[2] = ft ? 0xB3 : 0xA3;                          // (formatted)
+	p[3] = uint8_t(f);
+	p[4] = uint8_t(std::clamp(d.level, 0, 30));
+	p[5] = uint8_t(wins), p[6] = uint8_t(wins >> 8);
+	p[7] = uint8_t(losses), p[8] = uint8_t(losses >> 8);
+	// (its plays left, the low 9 bits (Final Tuned's 0x200 a mark it keeps; 0 the card refused), the game taking one
+	// as it's read: here the profile's games played, all fighters', counting up instead (2 Dec, the testers: a total
+	// played means something, plays left doesn't). One more than that written, so it shows the total; at most 510)
+	int games = 0;
+	for (const Vf4CardFighter &e : c.fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
+	const int left = std::clamp(games + 1, 1, 511);
+	p[17] = uint8_t(left), p[18] = uint8_t((left >> 8) | (ft ? 0x02 : 0x00));
+	const int body = ft ? 26 : 28;                    // (the body, after its CRC: its play id, experience, points, ... the emblem, the name)
+	p[body] = 0x60, p[body + 1] = 0x48;
+	card_progress(d, p[4], ram, at.thresholds, p[body + 2], p[body + 3]);
+	p[body + 17] = uint8_t(std::clamp(c.emblem, 0, 174));
+	if (ft)   // (the titles' marks: each kind's level's low 2 bits, 2 bits a kind, and the ninth's; as the game checks them)
+	{
+		const Vf4CardTitles &t = c.titles[size_t(f)];
+		uint16_t marks = 0;
+		for (int i = 0; i < 7; i++) marks |= uint16_t((t.level[i] & 3) << (2 * i));
+		if (t.god) marks |= 1u << 14;
+		p[22] = uint8_t(marks), p[23] = uint8_t(marks >> 8);
+	}
+	card_text(p + body + 18, c.name, 20);
+	const uint16_t poly = ft ? 0x8005 : 0x1021;
+	const int head = ft ? 22 : 24, copy = ft ? 84 : 82, body_n = ft ? 58 : 54;
+	const uint16_t h = card_crc(p + 2, head, poly);
+	p[0] = uint8_t(h), p[1] = uint8_t(h >> 8);
+	const uint16_t b = card_crc(p + body, body_n, poly);   // (the body's CRC just before it)
+	p[body - 2] = uint8_t(b), p[body - 1] = uint8_t(b >> 8);
+	memcpy(p + copy, p, size_t(108 - copy));          // (the header's copy)
+}
+} // namespace
+
+void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram)
+{
+	card_make(c, out, ram, FT_CARDS);
+}
+
+bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
+{
+	const CardsAt *at = cards_at(board);
+	if (!at || !vf4_network_patch(board)) return false;   // (the game not in place yet; the hosts make the same patch each field)
+	const CardsAt &a = *at;
+	const uint8_t *r = board.ram.data();
+	uint32_t mode = 0;
+	memcpy(&mode, r + vf4_fight_phase_at(board) - 12, 4);   // (2 the select)
+	bool any = false;
+	for (const Vf4Card &c : cards) any = any || c.on;
+	if (a.region_at)   // (Evolution's card code tests the region: answered Japan while there are cards, as made else)
+	{
+		constexpr uint32_t GETTER = 0x0C021180, RET0 = 0x0C019D38;
+		uint32_t v, ret0;
+		memcpy(&v, r + a.region_at, 4);
+		memcpy(&ret0, r + (RET0 & 0xFFFFFF), 4);
+		if (ret0 != 0xE000000B || (v != GETTER && v != RET0)) return false;   // (rts; mov #0,r0 and the test: in place)
+		ram_set(board, a.region_at, any ? &RET0 : &GETTER, 4);
+	}
+	// Final Tuned's card panel: its plays left (カード残 ... 回) shows the games played here (card_make), so never the
+	// arcade's warning colours (red up to 3, yellow up to 9: the routine's mov #3,r1 and mov #9,r1 at 0x0C03BACE and
+	// 0x0C03BAD6 made mov #-1,r1, white for every count)
+	if (a.format == 4)
+		for (uint32_t off : {0x3BACEu, 0x3BAD6u})
+		{
+			uint16_t w, next;
+			memcpy(&w, r + off, 2);
+			memcpy(&next, r + off + 2, 2);
+			if ((w == 0xE103 || w == 0xE109) && next == 0x3917) { const uint16_t all = 0xE1FF; ram_set(board, off, &all, 2); }
+		}
+	// The panel's plays (カード残): the games played, all of them, not the card's 9 bits (510 at most). The panel reads
+	// the card's copy, a 16-bit word (card_images +0x12), capped at 999 by its routine (the mov.w's word at
+	// 0x0C03BB52): that word made 32767 (the most a 16-bit word holds) and the copy written with the profile's games each field the card's read in
+	if (a.format == 4)
+	{
+		uint16_t cap;
+		memcpy(&cap, r + 0x3BB52, 2);
+		if (cap == 999 || cap == 9999) { const uint16_t more = 32767; ram_set(board, 0x3BB52, &more, 2); }
+		// (its label, カード残 / PLAYS, at x 148 (the float at 0x0C28F980), the digits ending at 215: moved 12 left, room
+		// for five digits)
+		float lx;
+		memcpy(&lx, r + 0x28F980, 4);
+		if (lx == 148.0f) { const float moved = 136.0f; ram_set(board, 0x28F980, &moved, 4); }
+		for (int p = 0; p < 2; p++)
+		{
+			if (!cards[p].on) continue;
+			const uint32_t at = a.images + a.image * uint32_t(p) + 0x12;
+			uint16_t now;
+			memcpy(&now, r + at, 2);
+			if (now == 0) continue;   // (no card read in yet)
+			int games = 0;
+			for (const Vf4CardFighter &e : cards[p].fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
+			const uint16_t want = uint16_t(std::clamp(games, 1, 32767));
+			if (now != want) ram_set(board, at, &want, 2);
+		}
+	}
+	// (and its card renewal, "Hold P+K+G 1s to renew card" in the bottom bar at the select: nothing to renew. The
+	// routine (0x0C084AA0: the hint, and the hold that renews) called a player at a time from the select's loop:
+	// that call (mov r8,r4; mov.l ...,r1; jsr @r1 at 0x0C082EC4) made a nop)
+	if (a.format == 4 && !getenv("VF4_RENEW_SHOWN"))
+	{
+		static const uint16_t was[] = {0x6483, 0xD118, 0x410B};
+		uint16_t now[3];
+		uint32_t to;
+		memcpy(now, r + 0x82EC0, sizeof now);
+		memcpy(&to, r + 0x82F24, 4);
+		if (memcmp(now, was, sizeof was) == 0 && to == 0x0C084AA0) { const uint16_t nop = 0x0009; ram_set(board, 0x82EC4, &nop, 2); }
+	}
+
+
+	for (int p = 0; p < 2; p++)
+	{
+		Vf4Card &c = cards[p];
+		const uint8_t use = c.on ? 1 : 0;
+		ram_set(board, a.card_use + p, &use, 1);
+		Maple::Card &k = board.maple.card[p];
+		if (!c.on)
+		{
+			if (k.inserted && !k.locked) k.inserted = false;
+			continue;
+		}
+		// Made again (as the profile has it now) only while the card is as last made: once the game's written to it (at
+		// the pick, before it locks it) it's the game's till it comes out, or the match's end can't read back what it
+		// wrote ("access failed") and saves nothing
+		if (c.out > 0)   // (out a moment: another profile's card next)
+		{
+			if (--c.out == 0) memset(c.made, 0, sizeof c.made);
+			continue;
+		}
+		if (!k.locked && k.inserted && !c.made_name.empty() && c.made_name != c.name && memcmp(k.data, c.made, sizeof c.made) == 0)
+		{
+			k.inserted = false;
+			c.out = 20;
+			c.made_name = c.name;
+			continue;
+		}
+		if (!k.locked && (!k.inserted || memcmp(k.data, c.made, sizeof c.made) == 0))
+		{
+			c.made_name = c.name;
+			card_make(c, k.data, r, a);
+			memcpy(c.made, k.data, sizeof c.made);
+			k.inserted = true;
+		}
+		if (a.titles)
+		{
+			// Each player's title record: cleared by the game at a fight's loading and marked a card's (bit 1); then
+			// given the player's, as VF.NET's reply would (received: bits 0 and 2; the ninth: 4). Watched while it's
+			// in a fight; once the game's cleared it again, after a versus between two cards (the only fights it counts),
+			// what it judged (its points this game, any level up) is added and handed back.
+			const uint32_t at = a.titles + 0xACu * p;
+			const uint8_t *tr = r + at;
+			uint32_t tf;
+			memcpy(&tf, tr + 0x64, 4);
+			auto hand_back = [&] {   // (the last fight's, if it was a versus: its points added, its levels as judged)
+				if (!c.title_seen) return;
+				c.title_seen = false;
+				if (!c.title_versus) return;
+				if (c.title_profile != c.profile) return;   // (the player took another profile since: its titles aren't this fight's to add to)
+				const uint8_t *o = c.title_rec;
+				Vf4CardTitles t = c.titles[size_t(c.title_fighter)];
+				t.games = uint8_t(std::min(255, t.games + 1));
+				memcpy(t.level, o + 3, 8);
+				// (a title shown before it was earned (below): its LV.1 the game was given, not kept, unless it went up)
+				if (c.title_faked >= 0 && c.title_faked < 8 && c.titles[size_t(c.title_fighter)].level[c.title_faked] == 0 && t.level[c.title_faked] == 1)
+					t.level[c.title_faked] = 0;
+				uint32_t of;
+				memcpy(&of, o + 0x64, 4);
+				t.god = t.god || (of & 0x10);
+				for (int i = 0; i < 8; i++)
+					for (int j = 0; j < 3; j++) t.pt[i][j] = uint16_t(std::min(0xFFFF, t.pt[i][j] + o[0x1B + 3 * i + j]));
+				c.titles[size_t(c.title_fighter)] = t;   // (and kept on for the next fight, till the host's share comes)
+				c.titles_new = true, c.titles_fighter = c.title_fighter, c.titles_out = t;
+			};
+			if ((tf & 6) == 2)
+			{
+				hand_back();   // (a player who plays on: the fight before's first)
+				const int f = std::clamp(int(r[a.images + a.image * p + 3] & 15), 0, VF4_FIGHTERS - 1);
+				const Vf4CardTitles &t = c.titles[size_t(f)];
+				uint8_t rec[0xAC];
+				memcpy(rec, tr, sizeof rec);
+				rec[0] = t.games, rec[1] = 1, rec[2] = 0xFF;
+				memcpy(rec + 3, t.level, 8);
+				for (int i = 0; i < 7; i++) rec[0x0B + i] = t.level[i] & 3;   // (its marks, as the card's)
+				memcpy(rec + 0x34, t.pt, sizeof t.pt);
+				int best = 0;   // (the highest level's, as the game picks it: its display type 1)
+				for (int i = 0; i < 8; i++) if (t.level[i] > best) best = t.level[i], rec[2] = uint8_t(i);
+				if (t.god) rec[2] = 8;
+				c.title_faked = -1;
+				if (c.title_show == -2) rec[1] = 0, rec[2] = 0xFF;   // (none: type 0)
+				else if (c.title_show >= 0 && c.title_show < 7)
+				{
+					// (the one chosen: type 2. Not earned yet, shown at LV.1 all the same, 2 Dec (oneframekill: pick a
+					// style and see it); that LV.1 isn't kept when the fight's titles come back)
+					if (!t.level[c.title_show]) { rec[3 + c.title_show] = 1, rec[0x0B + c.title_show] = 1; c.title_faked = c.title_show; }
+					rec[1] = 2, rec[2] = uint8_t(c.title_show);
+				}
+				tf |= 1 | 4 | (t.god ? 0x10 : 0);
+				memcpy(rec + 0x64, &tf, 4);
+				ram_set(board, at, rec, sizeof rec);
+				c.title_seen = true, c.title_fighter = f, c.title_versus = false, c.title_profile = c.profile;
+			}
+			else if (tf & 4)
+			{
+				memcpy(c.title_rec, tr, sizeof c.title_rec);
+				c.title_versus = c.title_versus || r[a.titles - 0x14];   // (nickname_active, 0x0C4313B0: two cards' players)
+			}
+			else if (!(tf & 2))
+				hand_back();   // (the fight's over and cleared)
+		}
+		if (a.teams)
+		{
+			uint8_t team[21];
+			card_text(team, c.team, sizeof team);
+			ram_set(board, a.teams + 21u * p, team, sizeof team);
+		}
+		// follow: on the select, before the pick, the card's fighter (which the cursor's held to) moved by the stick
+		// as the cursor would be, over the grid (Final Tuned's 5 columns and 3 rows, Evolution's 8 and 2), round at the edges
+		const uint32_t dirs = board.maple.buttons[p] & (NAOMI_UP | NAOMI_DOWN | NAOMI_LEFT | NAOMI_RIGHT);
+		const uint32_t was = c.held;
+		c.held = dirs;
+		uint32_t slots, cursors;
+		if (!c.follow || !a.images || mode != 2 || (r[a.entry + p] & 1) || !vf4_select_at(board, slots, cursors)) { c.repeat = 0; continue; }
+		const uint8_t *img = r + a.images + a.image * p;
+		const int cells = a.columns * a.rows;
+		if (img[2] == 0 || r[cursors + p] >= cells) continue;   // (no card read: its flags 0)
+		int slot = r[cursors + p];
+		uint32_t step = dirs & ~was;   // (pressed now; held, again after 16 fields, then each 6)
+		if (dirs && dirs == was && ++c.repeat >= 16) { step = dirs; c.repeat = 10; }
+		if (!dirs || dirs != was) c.repeat = 0;
+		for (int tries = 0; step && tries < cells; tries++)
+		{
+			int col = slot % a.columns, row = slot / a.columns;
+			if (step & NAOMI_RIGHT) col = (col + 1) % a.columns;
+			else if (step & NAOMI_LEFT) col = (col + a.columns - 1) % a.columns;
+			else if (step & NAOMI_DOWN) row = (row + 1) % a.rows;
+			else row = (row + a.rows - 1) % a.rows;
+			slot = row * a.columns + col;
+			if (r[slots + 12u * slot] & 1) break;   // (pickable)
+		}
+		const int f = step ? r[slots + 12u * slot + 1] & 15 : img[3] & 15;   // (still: the card's own, as read)
+		if (f == 13) continue;   // (Dural: none of hers)
+		const Vf4CardFighter &d = c.fighters[size_t(f)];
+		uint8_t h[8];   // (the header's fighter, level, wins and losses: +3 to +9)
+		memcpy(h, img + 2, 8);
+		h[1] = uint8_t(f), h[2] = uint8_t(std::clamp(d.level, 0, 30));
+		const uint16_t w = uint16_t(std::clamp(d.wins, 0, 0xFFFF)), l = uint16_t(std::clamp(d.losses, 0, 0xFFFF));
+		memcpy(h + 4, &w, 2), memcpy(h + 6, &l, 2);
+		ram_set(board, a.images + a.image * p + 2, h, 8);
+		uint8_t g[8];
+		memcpy(g, r + a.records + a.record * p + 2, 8);
+		g[1] = h[1], g[2] = h[2];
+		memcpy(g + 4, h + 4, 4);
+		ram_set(board, a.records + a.record * p + 2, g, 8);
+		uint8_t e[2];   // (and its experience and points: the body's +4 and +5, after the header's 28 bytes)
+		card_progress(d, h[2], r, a.thresholds, e[0], e[1]);
+		ram_set(board, a.images + a.image * p + 32, e, 2);
+		ram_set(board, a.records + a.record * p + 32, e, 2);
+	}
+	// The comment: the player's own line in the bottom bar as the fight's intro starts (where VF.NET's PR was
+	// said), in the game's half-width letters. Two of its messages never said offline hold them (31, Evolution's copy
+	// mode hint, and 32, the card service closed: it never closes here), each written over its own string (35 bytes);
+	// the intro's 「ゲーム中の抜き差しは禁止です。」 (25), or a ranking match's 「勝てば昇格」 (26), in a player's slot of the bar is swapped for theirs
+	// (Evolution's the same: its table, bar and the same two messages, never said offline there either)
+	{
+		const bool ft = a.format == 4;
+		const uint32_t MSG_TABLE = ft ? 0x187B74 : 0x16E4DC, BAR_SLOTS = ft ? 0x43137C : 0x40D810;
+		const uint32_t PLACE[2] = {ft ? 0x236ED8u : 0x16E494u, ft ? 0x236EFCu : 0x16E4B8u};
+		constexpr int ID[2] = {31, 32}, MAX = 24;
+		for (int p = 0; p < 2; p++)
+		{
+			const Vf4Card &c = cards[p];
+			if (!c.on || c.comment.empty() || !board.maple.card[p].inserted) continue;
+			uint32_t ptr;
+			memcpy(&ptr, r + MSG_TABLE + 20u * uint32_t(ID[p]) + 8, 4);
+			if (ptr != (0x0C000000u | PLACE[p])) continue;   // (not the table looked for)
+			uint8_t s[MAX + 1] = {};
+			for (size_t i = 0; i < c.comment.size() && i < size_t(MAX); i++)
+			{
+				const unsigned char ch = (unsigned char)c.comment[i];
+				s[i] = ch >= 0x20 && ch < 0x7F && !strchr(BORROWED, ch) ? ch : ' ';
+			}
+			ram_set(board, PLACE[p], s, sizeof s);
+			// (only in the fight's intro: the round's frames gone still 0 (Final Tuned 0x29256C, Evolution's disc
+			// 0x24CAEC; counted from the fight's start). A ranking match's bar says 26 again through the fight, the
+			// comment swapped in each time otherwise: stuck on screen. Evolution's cart, its counter not found: 25 only)
+			// Final Tuned: as VF.NET had it, each player's comment through their own entrance only (the match's start, the
+			// fight phase's 7 (0x0C243148), the fighter's record +6 at 1 while its entrance plays: player 1's, then
+			// player 2's), then gone: never in the stage's fly-by, a later round or the fight
+			if (ft)
+			{
+				uint32_t phase;
+				memcpy(&phase, r + 0x243148, 4);
+				const uint32_t slot = BAR_SLOTS + 8u * uint32_t(p);
+				if (phase == 7 && r[0x37BA30 + 0x86Cu * uint32_t(p) + 6] == 1 && r[0x37BA30 + 0x86Cu * uint32_t(1 - p) + 6] != 1)   // (both at 1: the Ready poses, no one's entrance)
+				{
+					const uint8_t id = uint8_t(ID[p]);
+					const uint16_t hold = 2;   // (held each field while it plays; out as soon as it ends)
+					ram_set(board, slot, &id, 1);
+					ram_set(board, slot + 2, &hold, 2);
+				}
+				else if (r[slot] == uint8_t(ID[p]))
+				{
+					uint16_t left;
+					memcpy(&left, r + slot + 2, 2);
+					if (left > 1) { const uint16_t gone = 1; ram_set(board, slot + 2, &gone, 2); }   // (the entrance over: out at once)
+				}
+				continue;
+			}
+			const uint32_t GONE = board.cart.gdrom ? 0x24CAEC : 0;
+			uint32_t gone = 0;
+			if (GONE) memcpy(&gone, r + GONE, 4);
+			if (const uint8_t was = r[BAR_SLOTS + 8u * uint32_t(p)]; gone == 0 && (was == 25 || (was == 26 && GONE)))   // (26, 勝てば昇格: a ranking match's, a room's; the banner says it too)
+			{
+				// (its countdown, the slot's +2: 60 fields for the game's own line, a second; the comment 3 s, long
+				// enough to read: the fight's intro is longer)
+				const uint8_t id = uint8_t(ID[p]);
+				ram_set(board, BAR_SLOTS + 8u * uint32_t(p), &id, 1);
+				uint16_t left;
+				memcpy(&left, r + BAR_SLOTS + 8u * uint32_t(p) + 2, 2);
+				// (a ranking match's 26 is held for good, 0xFFFF: the comment would stay up all match; 3 s it is)
+				if (left <= 60 || left > 180) { const uint16_t want = uint16_t(left <= 60 ? left + 120 : 180); ram_set(board, BAR_SLOTS + 8u * uint32_t(p) + 2, &want, 2); }
+			}
+		}
+	}
+	// Evolution's pre-fight 勝てば昇格: its ranking match flags (a byte a player: bit 0 "a win promotes"), which VF.NET's
+	// reply set (Final Tuned works it out from the card; offline nothing else sets it). Worked out here every field as
+	// Final Tuned would, set or cleared: two cards in and read, the same dan level, and the card's fighter a win from
+	// going up (as the select's cursor moves, so the fighter picked is the one it's for)
+	if (a.format == 2)
+	{
+		constexpr uint32_t EVO_RANK_FLAGS = 0x2681DC;
+		const uint8_t *img0 = r + a.images, *img1 = r + a.images + a.image;
+		const bool two = cards[0].on && cards[1].on && board.maple.card[0].inserted && board.maple.card[1].inserted && img0[2] && img1[2];
+		const bool same_dan = img0[4] >= 10 && img0[4] == img1[4];
+		for (int p = 0; p < 2; p++)
+		{
+			const uint8_t *img = p ? img1 : img0;
+			const bool win_promotes = two && same_dan && img[3] < VF4_FIGHTERS && cards[p].fighters[img[3]].promote;
+			const uint8_t f = uint8_t(win_promotes ? r[EVO_RANK_FLAGS + p] | 1 : r[EVO_RANK_FLAGS + p] & ~1);
+			ram_set(board, EVO_RANK_FLAGS + p, &f, 1);
+		}
+	}
+	if (any && a.close_hour)   // (Final Tuned's card service always open: 8 its "never closes")
+	{
+		const uint8_t start = 0, hour = 8, weekday = 0;
+		ram_set(board, a.card_start, &start, 1);
+		ram_set(board, a.close_hour, &hour, 1);
+		ram_set(board, a.close_weekday, &weekday, 1);
+	}
+	return true;
+}
+
+} // namespace naomi2
+
+// ---- the card screens' small text in English (Vf4CardText) ----
+namespace naomi2 {
+namespace {
+// Final Tuned's: the card messages' table entries (each a pointer to its EUC string, 0x236800-0x2370B0), the round 1
+// band's 「チーム」; the PERSONAL DATA labels' texture (spr_card's first) and the text font's half-width ASCII set
+// (spr_asc's 29th: 128 x 128, ARGB1555, VQ) are found in video RAM (their files are in RAM only while they load)
+constexpr uint32_t FT_STRINGS = 0x236800, FT_STRINGS_END = 0x2370B0, FT_TEAM = 0x21B898;
+struct CardMsg { uint32_t entry; const char *en; };
+// Evolution's: the same messages (its table 0x16E4DC, 20 bytes an entry, the string's pointer at +8: ids 8, 4, 3, 25,
+// 26, 27; no renewal hint), their strings 0x16E094 up to the table, 「チーム」 at 0x13B9BC; no PERSONAL DATA labels
+constexpr uint32_t EVO_STRINGS = 0x16E094, EVO_STRINGS_END = 0x16E4DC, EVO_TEAM = 0x13B9BC;
+const CardMsg EVO_MSGS[] = {
+	{0x16E4DC + 20 * 8 + 8, "Saving results."}, {0x16E4DC + 20 * 4 + 8, "Results saved."}, {0x16E4DC + 20 * 3 + 8, "Card read."},
+	{0x16E4DC + 20 * 25 + 8, "Don't remove card in play."}, {0x16E4DC + 20 * 26 + 8, "Win to rank up"}, {0x16E4DC + 20 * 27 + 8, "Ranking match"},
+};
+const CardMsg FT_MSGS[] = {
+	{0x187C1C, "Saving results."},       // 試合結果をセーブしています。
+	{0x187BCC, "Results saved."},        // 正しくセーブされました。
+	{0x187BB8, "Card read."},            // アクセスに成功しました。
+	{0x187D70, "Don't remove card in play."},   // ゲーム中の抜き差しは禁止です。
+	{0x187D84, "Win to rank up"},        // 勝てば昇格
+	{0x187D98, "Ranking match"},         // 昇格戦
+	{0x187E10, "Hold P+K+G 1s to renew card"},  // Ｐ+Ｋ+Ｇを１秒以上でカード更新
+};
+// The labels' boxes (x0, y0, x1, y1, as the texture is seen: y down from its top) and their English
+struct CardLabel { int x0, y0, x1, y1; const char *en; };
+const CardLabel FT_LABELS[] = {
+	{41, 0, 101, 14, "GAMES"}, {105, 0, 117, 14, ""}, {41, 16, 87, 30, "EXP"}, {93, 16, 123, 30, "AVG"},
+	{41, 32, 86, 46, "GAMES"}, {93, 32, 122, 46, "GM"}, {41, 48, 85, 62, "WINS"}, {89, 48, 103, 62, "W"},
+	{105, 48, 118, 62, "L"}, {69, 64, 108, 79, "PLAYS"},
+};
+// The card messages in each language (vf4_card_text's lang: 0 English, then German, Spanish, French, Italian, Polish,
+// Portuguese, Turkish), in FT_MSGS' order (Evolution's the first six), each at most 30 letters (the pool's places), and
+// TEAM's word (6 at most). Letters past ASCII drawn in the game's own font's 32 empty cells (lang_font)
+const char *const CARD_LANG_CODES[] = {"en", "de", "es", "fr", "it", "pl", "pt-BR", "tr"};
+struct CardLang { const char *msg[7]; const char *team; };
+const CardLang CARD_LANGS[] = {
+	{{"Saving results.", "Results saved.", "Card read.", "Don't remove card in play.", "Win to rank up", "Ranking match", "Hold P+K+G 1s to renew card"}, "TEAM"},
+	{{"Speichern...", "Gespeichert.", "Karte gelesen.", "Karte nicht entfernen.", "Sieg = Aufstieg", "Aufstiegskampf", "P+K+G 1s halten: neue Karte"}, "TEAM"},
+	{{"Guardando...", "Guardado.", "Tarjeta le\xC3\xAD" "da.", "No retires la tarjeta.", "Gana para subir", "Combate de ascenso", "P+K+G 1s: renovar tarjeta"}, "EQUIPO"},
+	{{"Sauvegarde...", "Sauvegard\xC3\xA9.", "Carte lue.", "Ne retirez pas la carte.", "Gagnez pour monter", "Combat de promotion", "P+K+G 1s : nouvelle carte"}, "\xC3\x89QUIPE"},
+	{{"Salvataggio...", "Salvato.", "Carta letta.", "Non togliere la carta.", "Vinci per salire", "Incontro promozione", "P+K+G 1s: rinnova carta"}, "TEAM"},
+	{{"Zapisywanie...", "Zapisano.", "Karta odczytana.", "Nie wyjmuj karty.", "Wygraj, by awansowa\xC4\x87", "Walka o awans", "P+K+G 1s: nowa karta"}, "ZESP\xC3\x93\xC5\x81"},
+	{{"Salvando...", "Salvo.", "Cart\xC3\xA3o lido.", "N\xC3\xA3o retire o cart\xC3\xA3o.", "Ven\xC3\xA7" "a para subir", "Luta de promo\xC3\xA7\xC3\xA3o", "P+K+G 1s: renovar cart\xC3\xA3o"}, "EQUIPE"},
+	{{"Sonu\xC3\xA7lar kaydediliyor.", "Sonu\xC3\xA7lar kaydedildi.", "Kart okundu.", "Oyunda kart\xC4\xB1 \xC3\xA7\xC4\xB1karma.", "Kazan, terfi et", "Terfi ma\xC3\xA7\xC4\xB1", "P+K+G 1sn: kart\xC4\xB1 yenile"}, "TAKIM"},
+};
+// A letter past ASCII made from a base letter of the game's font and a mark (above for a small letter, the capital
+// squeezed 3 rows to make room; or below; or drawn whole), as its own 2-px strokes
+enum Mark { ACUTE, GRAVE, CIRC, DIAER, TILDE, RING, CARON, BREVE, DOT, CEDILLA, OGONEK, STROKE, DOTLESS, SHARP_S, FLIP };
+struct LetterRecipe { uint32_t cp; char base; Mark mark; };
+const LetterRecipe LETTERS[] = {
+	{0xE1, 'a', ACUTE}, {0xE9, 'e', ACUTE}, {0xED, 'i', ACUTE}, {0xF3, 'o', ACUTE}, {0xFA, 'u', ACUTE},
+	{0xE0, 'a', GRAVE}, {0xE8, 'e', GRAVE}, {0xEC, 'i', GRAVE}, {0xF2, 'o', GRAVE}, {0xF9, 'u', GRAVE},
+	{0xE2, 'a', CIRC}, {0xEA, 'e', CIRC}, {0xEE, 'i', CIRC}, {0xF4, 'o', CIRC}, {0xFB, 'u', CIRC},
+	{0xE4, 'a', DIAER}, {0xEB, 'e', DIAER}, {0xEF, 'i', DIAER}, {0xF6, 'o', DIAER}, {0xFC, 'u', DIAER},
+	{0xE3, 'a', TILDE}, {0xF5, 'o', TILDE}, {0xF1, 'n', TILDE}, {0xE5, 'a', RING},
+	{0xE7, 'c', CEDILLA}, {0x15F, 's', CEDILLA}, {0x105, 'a', OGONEK}, {0x119, 'e', OGONEK}, {0x142, 'l', STROKE},
+	{0x107, 'c', ACUTE}, {0x144, 'n', ACUTE}, {0x15B, 's', ACUTE}, {0x17A, 'z', ACUTE}, {0x17C, 'z', DOT},
+	{0x11F, 'g', BREVE}, {0x131, 'i', DOTLESS}, {0xDF, 's', SHARP_S}, {0xBF, '?', FLIP}, {0xA1, '!', FLIP},
+	{0xC1, 'A', ACUTE}, {0xC9, 'E', ACUTE}, {0xCD, 'I', ACUTE}, {0xD3, 'O', ACUTE}, {0xDA, 'U', ACUTE},
+	{0xC0, 'A', GRAVE}, {0xC8, 'E', GRAVE}, {0xC2, 'A', CIRC}, {0xCA, 'E', CIRC}, {0xD4, 'O', CIRC},
+	{0xC4, 'A', DIAER}, {0xD6, 'O', DIAER}, {0xDC, 'U', DIAER}, {0xC3, 'A', TILDE}, {0xD5, 'O', TILDE}, {0xD1, 'N', TILDE},
+	{0xC7, 'C', CEDILLA}, {0x15E, 'S', CEDILLA}, {0x141, 'L', STROKE}, {0x15A, 'S', ACUTE}, {0x17B, 'Z', DOT},
+	{0x11E, 'G', BREVE}, {0x130, 'I', DOT},
+};
+// (the marks, 8 px wide: '#' ink; ring three rows)
+const char *const MARK_ROWS[][3] = {
+	{"....##..", "...##...", nullptr}, {"..##....", "...##...", nullptr}, {"..###...", ".##.##..", nullptr},
+	{".##.##..", ".##.##..", nullptr}, {".###.##.", "##.###..", nullptr}, {"..###...", "..#.#...", "..###..."},
+	{".##.##..", "..###...", nullptr}, {".#...#..", "..###...", nullptr}, {"...##...", "...##...", nullptr},
+};
+// One letter's 8 x 16 cell from the font (as seen, y down): ink
+using Cell = std::array<std::array<bool, 8>, 16>;
+std::vector<uint32_t> utf8_cps(const char *s)
+{
+	std::vector<uint32_t> out;
+	for (const uint8_t *p = (const uint8_t *)s; *p;)
+	{
+		uint32_t c = *p++;
+		if (c >= 0xC0 && *p) { const int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1; c &= 0x3F >> n; for (int i = 0; i < n && *p; i++) c = c << 6 | (*p++ & 0x3F); }
+		out.push_back(c);
+	}
+	return out;
+}
+uint32_t twiddle(uint32_t x, uint32_t y, uint32_t m)   // (x on the odd bits, y the even, as the PVR's)
+{
+	uint32_t r = 0;
+	for (uint32_t k = 0; (1u << k) < m; k++) r |= ((x >> k) & 1) << (2 * k + 1) | ((y >> k) & 1) << (2 * k);
+	return r;
+}
+// The video RAM's copies of a texture (the renderer takes them by content): FROM's swapped for TO's
+void vram_swap(Board &board, const std::vector<uint8_t> &from, const std::vector<uint8_t> &to)
+{
+	const uint8_t *v = board.vram.data();
+	const size_t n = from.size();
+	for (size_t at = 0; at + n <= board.vram.size(); at += 32)
+		if (memcmp(v + at + 608, from.data() + 608, 8) == 0 && memcmp(v + at, from.data(), n) == 0)
+			board.poke_vram(uint32_t(at), to.data(), n), at += n - 32;
+}
+// The labels in English: the game's texture, each box cleared and its English set in the font's glyphs (their ink
+// columns 1 px apart, the caps on the box's foot)
+void labels_english(const uint8_t *f, const std::vector<uint8_t> &atlas, std::vector<uint8_t> &out)
+{
+	auto ink = [&](int x, int y) {   // (the font as seen, y down)
+		const int ty = 127 - y;
+		const uint8_t code = f[2048 + twiddle(uint32_t(x / 2), uint32_t(ty / 2), 64)];
+		uint16_t v;
+		memcpy(&v, f + (code * 4 + (x & 1) * 2 + (ty & 1)) * 2, 2);
+		return (v & 0x8000) != 0;
+	};
+	out = atlas;
+	auto set = [&](int x, int y, uint16_t v) {
+		if (x < 0 || x > 127 || y < 0 || y > 127) return;
+		memcpy(&out[twiddle(uint32_t(x), uint32_t(127 - y), 128) * 2], &v, 2);
+	};
+	for (const CardLabel &l : FT_LABELS)
+	{
+		for (int y = l.y0; y <= l.y1; y++)
+			for (int x = l.x0; x <= l.x1; x++) set(x, y, 0x0FFF);
+		int x = l.x0;
+		for (const char *c = l.en; *c; c++)
+		{
+			const int k = *c - 0x20, cx = (k % 16) * 8, cy = (k / 16) * 16;
+			int a = 8, b = -1;
+			for (int xx = 0; xx < 8; xx++)
+				for (int yy = 0; yy < 16; yy++)
+					if (ink(cx + xx, cy + yy)) a = std::min(a, xx), b = std::max(b, xx);
+			if (b < 0) a = 0, b = 3;   // (a space)
+			for (int yy = 0; yy < 16; yy++)
+				for (int xx = a; xx <= b; xx++)
+					if (ink(cx + xx, cy + yy) && x + xx - a <= l.x1 + 2) set(x + xx - a, l.y1 - 14 + yy, 0xFFFF);
+			x += b - a + 2;
+		}
+	}
+}
+// This language's letters past ASCII and the borrowed ASCII letter each is written as (BORROWED, in the order the
+// messages and TEAM first use them): its cell in the font lang_font makes
+void lang_slots(int lang, std::map<uint32_t, uint8_t> &bytes)
+{
+	bytes.clear();
+	if (lang <= 0 || lang >= int(std::size(CARD_LANGS))) return;
+	const CardLang &L = CARD_LANGS[lang];
+	size_t slot = 0;
+	auto add = [&](const char *m) {
+		for (uint32_t c : utf8_cps(m))
+			if (c >= 0x80 && !bytes.count(c) && BORROWED[slot]) bytes[c] = uint8_t(BORROWED[slot++]);
+	};
+	for (const char *m : L.msg) add(m);
+	add(L.team);
+}
+// The font with this language's letters past ASCII drawn in their borrowed letters' cells, and each one's letter; false if a letter has no recipe. Every 2 x 2 block of the font is one of its codebook's 16 one-bit
+// patterns (all there): a cell's blocks pointed at them, the codebook untouched
+bool lang_font(const uint8_t *f, int lang, std::vector<uint8_t> &out, std::map<uint32_t, uint8_t> &bytes)
+{
+	out.assign(f, f + 2048 + 64 * 64);
+	bytes.clear();
+	if (lang <= 0 || lang >= int(std::size(CARD_LANGS))) return true;
+	int code_of[16];
+	for (int &c : code_of) c = -1;
+	for (int c = 0; c < 256; c++)
+	{
+		int pat = 0;
+		for (int k = 0; k < 4; k++) { uint16_t v; memcpy(&v, f + (c * 4 + k) * 2, 2); pat |= (v & 0x8000 ? 1 : 0) << k; }
+		if (code_of[pat] < 0) code_of[pat] = c;
+	}
+	for (int c : code_of) if (c < 0) return false;
+	auto ink = [&](int x, int y) {
+		const int ty = 127 - y;
+		const uint8_t code = f[2048 + twiddle(uint32_t(x / 2), uint32_t(ty / 2), 64)];
+		uint16_t v;
+		memcpy(&v, f + (code * 4 + (x & 1) * 2 + (ty & 1)) * 2, 2);
+		return (v & 0x8000) != 0;
+	};
+	auto cell_of = [&](char ch) { Cell c{}; const int k = ch - 0x20, cx = (k % 16) * 8, cy = (k / 16) * 16; for (int y = 0; y < 16; y++) for (int x = 0; x < 8; x++) c[y][x] = ink(cx + x, cy + y); return c; };
+	auto put = [&](const Cell &c, int ch) {   // (the borrowed letter's cell: its texture's 2 x 2 blocks, the texture's y the seen one flipped)
+		const int k = ch - 0x20, cx = (k % 16) * 8, cy = (k / 16) * 16;
+		for (int ty0 = 127 - (cy + 15); ty0 <= 127 - cy; ty0 += 2)
+			for (int x0 = cx; x0 < cx + 8; x0 += 2)
+			{
+				int pat = 0;
+				for (int xo = 0; xo < 2; xo++)
+					for (int tyo = 0; tyo < 2; tyo++)
+						if (c[size_t(127 - (ty0 + tyo) - cy)][size_t(x0 + xo - cx)]) pat |= 1 << (xo * 2 + tyo);
+				out[2048 + twiddle(uint32_t(x0 / 2), uint32_t(ty0 / 2), 64)] = uint8_t(code_of[pat]);
+			}
+	};
+	std::map<uint32_t, uint8_t> slots;
+	lang_slots(lang, slots);
+	for (const auto &[cp, slot] : slots)
+	{
+		const LetterRecipe *r = nullptr;
+		for (const LetterRecipe &q : LETTERS) if (q.cp == cp) r = &q;
+		if (!r) return false;
+		Cell c = cell_of(r->base);
+		const bool cap = r->base >= 'A' && r->base <= 'Z';
+		auto mark_at = [&](int m, int top) { for (int i = 0; i < 3 && MARK_ROWS[m][i]; i++) for (int x = 0; x < 8; x++) if (MARK_ROWS[m][i][x] == '#') c[size_t(top + i)][size_t(x)] = true; };
+		if (r->mark <= DOT)
+		{
+			if (r->base == 'i') for (int y = 0; y < 8; y++) c[size_t(y)].fill(false);   // (the dot off: its mark in its place)
+			if (cap)   // (the capital squeezed: rows that repeat the one above taken out, from the middle, till it starts at row 4)
+			{
+				int drop = 3;
+				for (int pass = 0; pass < 2 && drop > 0; pass++)
+					for (int y = 7; y >= 2 && drop > 0; y--)
+						if (c[size_t(y)] == c[size_t(y - 1)] && (pass || y != 2)) { for (int k = y; k > 0; k--) c[size_t(k)] = c[size_t(k - 1)]; c[0].fill(false); drop--; }
+				for (int y = 0; y < 3; y++) c[size_t(y)].fill(false);
+				mark_at(r->mark, r->mark == RING ? 0 : 1);
+			}
+			else
+				mark_at(r->mark, r->mark == RING ? 1 : 2);
+		}
+		else if (r->mark == CEDILLA) { c[15] = {false, false, false, true, true, false, false, false}; }
+		else if (r->mark == OGONEK) { c[15] = {false, false, false, false, false, true, true, false}; }
+		else if (r->mark == STROKE)
+		{
+			const int y0 = cap ? 6 : 8;
+			const char *rows[2] = {"..####..", "####...."};
+			for (int i = 0; i < 2; i++) for (int x = 0; x < 8; x++) if (rows[i][x] == '#') c[size_t(y0 + i)][size_t(x + (cap ? 0 : 1) > 7 ? 7 : x)] = true;
+		}
+		else if (r->mark == DOTLESS) for (int y = 0; y < 8; y++) c[size_t(y)].fill(false);
+		else if (r->mark == SHARP_S)
+		{
+			const char *rows[16] = {"........", ".####...", "##..##..", "##..##..", "##.##...", "##.##...", "##..##..", "##...##.",
+			                        "##...##.", "##...##.", "##...##.", "##..##..", "##.##...", "##......", "##......", "........"};
+			for (int y = 0; y < 16; y++) for (int x = 0; x < 8; x++) c[size_t(y)][size_t(x)] = rows[y][x] == '#';
+		}
+		else if (r->mark == FLIP)
+		{
+			Cell f2{};
+			for (int y = 1; y < 15; y++) for (int x = 0; x < 8; x++) f2[size_t(y)][size_t(x)] = c[size_t(15 - y)][size_t(6 - x < 0 ? 0 : 6 - x)];
+			c = f2;
+		}
+		put(c, slot);
+		bytes[cp] = slot;
+	}
+	return true;
+}
+// A message as the game's bytes: ASCII as it is, the letters past it their cells' bytes (none known: '?')
+std::string lang_bytes(const char *s, const std::map<uint32_t, uint8_t> &bytes)
+{
+	std::string out;
+	for (uint32_t c : utf8_cps(s))
+		if (c < 0x80) out += char(c);
+		else { const auto it = bytes.find(c); out += it != bytes.end() ? char(it->second) : '?'; }
+	return out;
+}
+// A texture in video RAM by its fingerprint (FNV-1a of 32 of its bytes at part, then of all n; a mix of 8 of them
+// first, 1 in 4 billion passed on): no byte of the game's here. Its offset, or -1
+int64_t vram_find(const Board &board, size_t n, size_t part, uint32_t mix, uint64_t part_fnv, uint64_t all_fnv)
+{
+	auto fnv = [](const uint8_t *p, size_t k) { uint64_t h = 0xCBF29CE484222325ull; while (k--) h = (h ^ *p++) * 0x100000001B3ull; return h; };
+	const uint8_t *v = board.vram.data();
+	for (size_t at = 0; at + n <= board.vram.size(); at += 32)
+	{
+		uint64_t w;
+		memcpy(&w, v + at + part, 8);
+		if (uint32_t((w * 0x9E3779B97F4A7C15ull) >> 32) == mix && fnv(v + at + part, 32) == part_fnv && fnv(v + at, n) == all_fnv)
+			return int64_t(at);
+	}
+	return -1;
+}
+} // namespace
+
+void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick, int lang)
+{
+	const CardsAt *ca = cards_at(board);
+	if (!ca || (ca->format != 4 && ca->format != 2) || board.ram.size() < FT_STRINGS_END) return;   // (Final Tuned's and Evolution's)
+	const bool ft = ca->format == 4;
+	const uint32_t STR0 = ft ? FT_STRINGS : EVO_STRINGS, STR1 = ft ? FT_STRINGS_END : EVO_STRINGS_END, TEAM = ft ? FT_TEAM : EVO_TEAM;
+	const CardMsg *MSGS = ft ? FT_MSGS : EVO_MSGS;
+	const size_t NMSG = ft ? std::size(FT_MSGS) : std::size(EVO_MSGS);
+	if (!vf4_network_patch(board)) return;   // (the game not in place: booting, the test menu)
+	if (lang < 0 || lang >= int(std::size(CARD_LANGS))) lang = 0;
+	if (on && lang != t.lang && (t.msgs || t.team || !t.font_lang.empty() || !t.atlas_en.empty()))
+		vf4_card_text(board, t, false, -2, t.lang);   // (another language: the game's own put back first, this one's then)
+	t.lang = lang;
+	// the language's letters past ASCII: the borrowed letters they're written as, the font made with them once found
+	std::map<uint32_t, uint8_t> bytes;
+	lang_slots(lang, bytes);
+	const CardLang &L = CARD_LANGS[lang];
+	uint8_t *r = board.ram.data();
+	// What's in force checked against RAM first: the board reset (Reset, an online match's start and end, the first
+	// start's restart) has the game's own back, the English to be put in again
+	if (t.msgs)
+		for (auto [entry, ours] : t.ours)
+		{
+			uint32_t p;
+			memcpy(&p, r + entry, 4);
+			if (p != ours) { t.msgs = false, t.ptrs.clear(), t.ours.clear(), t.places.clear(); break; }
+		}
+	static const uint8_t TEAM_JA[7] = {0xA5, 0xC1, 0xA1, 0xBC, 0xA5, 0xE0, 0};
+	uint8_t TEAM_EN[7] = {};
+	{ const std::string w = lang_bytes(L.team, bytes); memcpy(TEAM_EN, w.data(), std::min<size_t>(w.size(), 6)); }
+	if (t.team && memcmp(r + TEAM, TEAM_EN, 7) != 0) t.team = false;
+	// The messages: the strings they point at taken as one pool, the English packed into it (longest first, each into
+	// the first place it fits)
+	if (on && !t.msgs)
+	{
+		std::vector<std::pair<uint32_t, uint32_t>> places;   // (where, room)
+		t.ptrs.clear(), t.ours.clear();
+		bool ok = true;
+		for (const CardMsg &m : std::vector<CardMsg>(MSGS, MSGS + NMSG))
+		{
+			uint32_t p;
+			memcpy(&p, r + m.entry, 4);
+			const uint32_t o = p & 0xFFFFFF;
+			if ((p >> 24) != 0x0C || o < STR0 || o >= STR1) { ok = false; break; }
+			const void *z = memchr(r + o, 0, STR1 - o);
+			if (!z) { ok = false; break; }
+			places.push_back({o, uint32_t((const uint8_t *)z - (r + o)) + 1});
+			t.ptrs.push_back({m.entry, p});
+		}
+		std::vector<std::string> text;   // (each message's bytes in this language)
+		for (int i = 0; i < int(NMSG); i++) text.push_back(lang_bytes(L.msg[i], bytes));
+		std::vector<int> order;
+		for (int i = 0; i < int(NMSG); i++) order.push_back(i);
+		std::sort(order.begin(), order.end(), [&text](int a, int b) { return text[size_t(a)].size() > text[size_t(b)].size(); });
+		std::vector<std::pair<uint32_t, int>> put;   // (where each goes: every way tried, longest first, till all fit)
+		auto room = places;
+		std::function<bool(size_t)> pack = [&](size_t k) -> bool {
+			if (k == order.size()) return true;
+			const int i = order[k];
+			const uint32_t n = uint32_t(text[size_t(i)].size()) + 1;
+			for (auto &pl : room)
+				if (pl.second >= n)
+				{
+					put.push_back({pl.first, i}), pl.first += n, pl.second -= n;
+					if (pack(k + 1)) return true;
+					put.pop_back(), pl.first -= n, pl.second += n;
+				}
+			return false;
+		};
+		if (ok && !pack(0)) ok = false;
+		if (ok)
+		{
+			t.places = places;
+			t.strings.clear();
+			for (auto [o, n] : places) t.strings.insert(t.strings.end(), r + o, r + o + n);   // (only the strings moved: the comments live between them)
+			for (auto [at, i] : put)
+			{
+				ram_set(board, at, text[size_t(i)].c_str(), uint32_t(text[size_t(i)].size()) + 1);
+				const uint32_t p = 0x0C000000 | at;
+				ram_set(board, MSGS[i].entry, &p, 4);
+				t.ours.push_back({MSGS[i].entry, p});
+			}
+			t.msgs = true;
+		}
+		else t.ptrs.clear();
+	}
+	else if (!on && t.msgs)
+	{
+		size_t k = 0;
+		for (auto [o, n] : t.places) ram_set(board, o, t.strings.data() + k, n), k += n;
+		for (auto [entry, p] : t.ptrs) ram_set(board, entry, &p, 4);
+		t.msgs = false, t.ptrs.clear(), t.ours.clear(), t.places.clear();
+	}
+	// 「チーム」 (EUC) as TEAM
+	if (on && !t.team && memcmp(r + TEAM, TEAM_JA, 7) == 0) ram_set(board, TEAM, TEAM_EN, 7), t.team = true;
+	else if (!on && t.team) ram_set(board, TEAM, TEAM_JA, 7), t.team = false;
+	// The labels (Final Tuned's) and the font with the language's letters: their textures' copies in video RAM, made
+	// again (found there by their fingerprints), swapped every 30 fields (the game's own uploaded again); looked for
+	// every 30 fields till they're there; put back at once when it's turned off
+	const bool now = !on && (!t.atlas_en.empty() || !t.font_lang.empty());
+	if (tick != -2 && (tick >= 0 ? uint32_t(tick) : ++t.tick) % 30 != 0 && !now) return;
+	constexpr size_t ATLAS = 128 * 128 * 2, FONT = 2048 + 64 * 64;
+	if (on && ((ft && t.atlas_en.empty()) || (!bytes.empty() && t.font_lang.empty())))
+	{
+		// (the game's font: its copy held once found (swapped for the language's since, not in video RAM to find
+		// again), else looked for)
+		const int64_t f = !t.font.empty() ? -2 : vram_find(board, FONT, 2944, 0x5267D102, 0x5A2AD38E5DF82F8Bull, 0x8E470361D7F97D45ull);
+		if (f == -1) return;
+		if (const char *fd = f >= 0 ? getenv("VF4_FONT_DUMP") : nullptr)   // (tests: the font's bytes, to look at, never kept)
+			if (FILE *ff = fopen(fd, "wb")) { fwrite(board.vram.data() + f, 1, FONT, ff); fclose(ff); }
+		if (!bytes.empty() && t.font_lang.empty() && f >= 0)
+		{
+			t.font.assign(board.vram.data() + f, board.vram.data() + f + FONT);
+			std::map<uint32_t, uint8_t> b2;
+			if (!lang_font(t.font.data(), lang, t.font_lang, b2)) t.font.clear(), t.font_lang.clear();
+		}
+		if (ft && t.atlas_en.empty())
+		{
+			const int64_t a = vram_find(board, ATLAS, 608, 0x18BCBAF8, 0xE25983EC4663E101ull, 0xDA033943594A4010ull);
+			if (a >= 0)
+			{
+				t.atlas.assign(board.vram.data() + a, board.vram.data() + a + ATLAS);
+				labels_english(t.font.empty() ? board.vram.data() + f : t.font.data(), t.atlas, t.atlas_en);
+			}
+		}
+	}
+	if (on)
+	{
+		if (!t.atlas_en.empty()) vram_swap(board, t.atlas, t.atlas_en);
+		if (!t.font_lang.empty()) vram_swap(board, t.font, t.font_lang);
+	}
+	else if (now)
+	{
+		if (!t.atlas_en.empty()) vram_swap(board, t.atlas_en, t.atlas);
+		if (!t.font_lang.empty()) vram_swap(board, t.font_lang, t.font);
+		t.atlas.clear(), t.atlas_en.clear(), t.font.clear(), t.font_lang.clear();
+	}
+}
+namespace {
+uint32_t training_timer_at(const Board &board)
+{
+	if (board.cart.rom.size() < 0x138 || first_vf4(board)) return 0;
+	if (memcmp(&board.cart.rom[0x134], "BHX", 4) == 0) return board.cart.gdrom ? 0x292558 : 0;   // (Final Tuned's disc; its cart's own addresses not known)
+	return board.cart.gdrom ? 0x24CAD8 : 0;   // (Evolution's disc; its cart's timer not found yet)
+}
+bool training_ft(const Board &board) { return board.cart.rom.size() >= 0x138 && memcmp(&board.cart.rom[0x134], "BHX", 4) == 0 && board.cart.gdrom; }   // (Final Tuned's disc)
+} // namespace
+
+// Final Tuned's ranking matches between two cards (段位認定戦): the game's per-side flags of what this match can do to
+// a rank (level_change_flags, 0x0C2A01FC + side: 1 a win takes it up, 2 a loss too (below 1st dan), 4 a loss takes it
+// down), which the banner and the bar's 勝てば昇格 read; worked out again by the game at the stage's start, so held
+// every field. mode 0: none (a plain versus), 1: only when a win would take someone up, 2: the game's own
+void vf4_ranking_patch(Board &board, int mode)
+{
+	if (mode >= 2 || !training_ft(board) || board.ram.size() < 0x2A0200) return;
+	constexpr uint32_t FLAGS = 0x2A01FC;
+	const uint8_t *r = board.ram.data();
+	if (!r[FLAGS] && !r[FLAGS + 1]) return;
+	if (mode == 1 && ((r[FLAGS] | r[FLAGS + 1]) & 3)) return;
+	const uint8_t none[2] = {0, 0};
+	ram_set(board, FLAGS, none, 2);
+}
+bool vf4_ranking_now(const Board &board)
+{
+	return training_ft(board) && board.ram.size() >= 0x2A0200 && (board.ram[0x2A01FC] | board.ram[0x2A01FD]) != 0;
+}
+
+bool vf4_training_time_supported(const Board &board) { return training_timer_at(board) != 0; }
+bool vf4_training_energy_supported(const Board &board) { return training_ft(board); }
+
+void vf4_training_patch(Board &board, Vf4Training &t, bool time, int energy)
+{
+	if (!vf4_network_patch(board)) return;   // (the game not in place)
+	const uint8_t *r = board.ram.data();
+	if (const uint32_t at = time ? training_timer_at(board) : 0)
+	{
+		// (the time left, frames, and its float copy at +0x1C, which the game counts down and the frames are made from:
+		// both held at the round's start, the largest seen; less than half of it seen again, the next round's start)
+		int16_t left;
+		float leftf;
+		memcpy(&left, r + at, 2);
+		memcpy(&leftf, r + at + 0x1C, 4);
+		// (a new round: more than held, none, or less than held by more than a field or two (the round's length changed:
+		// a test menu setting, another version) taken as it is)
+		if (left > t.held || left <= 0 || left < t.held - 2) t.held = left > 0 ? left : -1, t.heldf = leftf;
+		else if (t.held > 0) { const int16_t h = int16_t(t.held); ram_set(board, at, &h, 2); ram_set(board, at + 0x1C, &t.heldf, 4); }
+	}
+	else
+		t.held = -1;
+	if (!energy || !training_ft(board)) return;
+	for (int p = 0; p < 2; p++)
+	{
+		if (!(energy >> p & 1)) { t.calm[p] = 0; continue; }
+		const uint32_t rob = 0x37BA30 + 0x86Cu * uint32_t(p);
+		int16_t life, most;
+		memcpy(&life, r + rob + 0x10, 2);
+		memcpy(&most, r + rob + 0xF8, 2);
+		if (most <= 0 || most > 400 || life <= 0 || life >= most) { t.calm[p] = 0, t.last[p] = life; continue; }
+		t.calm[p] = life == t.last[p] ? t.calm[p] + 1 : 0;
+		t.last[p] = life;
+		if (t.calm[p] >= 60) { ram_set(board, rob + 0x10, &most, 2); t.calm[p] = 0; }
+	}
+}
+
+int vf4_card_text_lang(const char *code)
+{
+	for (int i = 0; code && i < int(std::size(CARD_LANG_CODES)); i++) if (strcmp(code, CARD_LANG_CODES[i]) == 0) return i;
+	return 0;
+}
+
+// Challenge mode's text (Final Tuned): EUC strings 0x238048-0x2398C0 behind pointer tables (0x19BA00, 0x99800,
+// 0x2A0E00: every pointer into them is in one, some into the middle of a string, as the compiler shares endings). The
+// English packed into the Japanese strings' own bytes (best fit, longest first; a line that's another's ending points
+// into it), the pointers moved; command lines with only buttons and arrows stay as they are, their notes in English.
+// The strings checked by a fingerprint first (no byte of the game's here): another version, nothing done
+namespace {
+struct ChlgLine { uint32_t at; const char *en; };
+const ChlgLine CHLG_EN[] = {
+	{0x238048, "Success!"},
+	{0x238058, "Failed!"},
+	{0x238068, "Win the match!"},
+	{0x238078, "Failed"},
+	{0x238088, "Success"},
+	{0x23809C, "     s"},
+	{0x2380A4, "s"},
+	{0x238224, "<COL_CUSTOM1>Only strikes do damage"},
+	{0x238250, "<COL_CUSTOM1>Only throws do damage"},
+	{0x23827C, "<COL_CUSTOM1>Moves can be cancelled"},
+	{0x2382A0, "<COL_CUSTOM1>Only air combos do damage"},
+	{0x2382D0, "<COL_CUSTOM1>Knocking them down fails"},
+	{0x2382F8, "<COL_CUSTOM1>Half gravity"},
+	{0x238314, "<COL_CUSTOM1>Using it twice fails"},
+	{0x23833C, "Land a guaranteed throw x<msn_num>!"},
+	{0x238364, "Win <msn_num> without backdashing!"},
+	{0x23838C, "Win <msn_num> in a row, no backdash!"},
+	{0x2383A0, "Win <msn_num> in a row!"},
+	{0x2383B4, "Win <msn_num> without evading!"},
+	{0x2383D0, "Win <msn_num> in a row, no evades!"},
+	{0x2383F0, "Escape a throw x<msn_num>!"},
+	{0x23840C, "Win <msn_num> by ring out!"},
+	{0x23842C, "Win <msn_num> without ring outs!"},
+	{0x238450, "Win <msn_num> without ring outs!"},
+	{0x238474, "Win <msn_num> in a row, no ring outs!"},
+	{0x23849C, "Land a guaranteed strike x<msn_num>!"},
+	{0x2384C4, "Stagger them x<msn_num>!"},
+	{0x2384E8, "Win <msn_num> without losing a round!"},
+	{0x238510, "Win <msn_num> in a row, no round lost!"},
+	{0x23853C, "Land a counter hit x<msn_num>!"},
+	{0x23855C, "Knock them down x<msn_num>!"},
+	{0x23857C, "Evade an attack!"},
+	{0x23858C, "Land an evade attack!"},
+	{0x2385A0, "Land a throw!"},
+	{0x2385B0, "Hit the wall x<msn_num>!"},
+	{0x2385C8, "Win <msn_num> without guarding!"},
+	{0x2385E8, "Win <msn_num> in a row, no guarding!"},
+	{0x23860C, "Dodge a down attack x<msn_num>!"},
+	{0x23862C, "Break a wall x<msn_num>!"},
+	{0x238640, "Win within <para> sec!"},
+	{0x238658, "First hit, <para>+ damage x<msn_num>!"},
+	{0x238690, "First hit, <para>+ dmg x<msn_num> in a row!"},
+	{0x2386CC, "Out-guard them by <msn_num>!"},
+	{0x2386F0, "Win <msn_num>, crouching every high attack!"},
+	{0x238724, "Land a <para>+ damage combo x<msn_num>!"},
+	{0x238754, "Land a <para>-hit combo!"},
+	{0x238770, "Win <msn_num> with under <para> strikes!"},
+	{0x238794, "Make them whiff <msn_num> in a row!"},
+	{0x2387BC, "Evade-escape a throw x<msn_num> (<para>)!"},
+	{0x2387F0, "Evade-escape-guard a throw x<msn_num> (<para>)!"},
+	{0x23882C, "Land a down attack x<msn_num>!"},
+	{0x23884C, "Win <msn_num>, health 10 or less!"},
+	{0x23886C, "Hit at exactly <para> sec left x<msn_num>!"},
+	{0x2388A0, "Land a strike!"},
+	{0x2388B0, "Win by KO!"},
+	{0x2388BC, "Don't get knocked down x<msn_num>!"},
+	{0x2388D8, "Recover x<msn_num>!"},
+	{0x2388F8, "Lose less than <msn_num> health!"},
+	{0x238918, "Win, <msn_num> throws max!"},
+	{0x238934, "Land <msn_num> different throws!"},
+	{0x23895C, "Land <waza>!"},
+	{0x238970, "Land <nage>!"},
+	{0x238984, "Stagger them, then win with a hit!"},
+	{0x2389A8, "KO a tough opponent!"},
+	{0x2389C0, "KO with <finish>!"},
+	{0x2389D8, "Put <kamae><hyper1>,<hyper2> in a combo!"},
+	{0x238A08, "Land <3throw>!"},
+	{0x238A1C, "Evade an attack x<msn_num>!"},
+	{0x238A38, "Land an evade attack x<msn_num>!"},
+	{0x238A58, "Land a throw x<msn_num>!"},
+	{0x238A74, "Land a <para>-hit combo x<msn_num>!"},
+	{0x238A98, "Land a strike x<msn_num>!"},
+	{0x238AB4, "Win when only strikes do damage!"},
+	{0x238AE0, "Win when only throws do damage!"},
+	{0x238B0C, "Win with cancellable moves!"},
+	{0x238B30, "Cancels on: <para>-hit combo x<msn_num>!"},
+	{0x238B74, "Win when only air combos do damage!"},
+	{0x238BA4, "Land <combo> x<msn_num>!"},
+	{0x238BC4, "Land <waza> x<msn_num>!"},
+	{0x238BE0, "Land <nage> x<msn_num>!"},
+	{0x238BFC, "Win without knocking them down!"},
+	{0x238C18, "Win with half gravity!"},
+	{0x238C34, "Half gravity: <para>-hit combo x<msn_num>!"},
+	{0x238C6C, "KO with <finish>! (twice fails)"},
+	{0x238CA0, "Cancels on: combo x<msn_num> using<BR><kamae><hyper1>,<hyper2>!"},
+	{0x238D00, "Beat a strong foe!"},
+	{0x238D04, "Beat your opponent!"},
+	{0x238D10, "Beat a strong foe: EXCELLENT!"},
+	{0x238D18, "Win with an EXCELLENT!"},
+	{0x238D2C, "Put <kamae><hyper1>,<hyper2>,<hyper3> in a combo!"},
+	{0x238D64, "Cancels on: combo x<msn_num> using<BR><kamae><hyper1>,<hyper2>,<hyper3>!"},
+	{0x238DC8, "Half gravity: land a <para>-hit combo!"},
+	{0x238EC8, "(Defensive)<CMD_66K>"},
+	{0x238EE4, "(Offensive)<CMD_66P>"},
+	{0x238EF4, "<CMD_66P>"},
+	{0x239050, "(Defensive)<IMG_ROLL8624><CMD_P+G> or <IMG_ROLL2684><CMD_P+G>"},
+	{0x239098, "(Defensive)<CMD_62P+G>"},
+	{0x2390B8, "(Defensive)<IMG_YOGA><CMD_P+G>"},
+	{0x2390E0, "(Offensive)<IMG_ROLL8426><CMD_P+G> or <IMG_ROLL2486><CMD_P+G>"},
+	{0x239124, "(Offensive)<CMD_33P+G>"},
+	{0x239134, "<CMD_33P+G>"},
+	{0x239140, "(Offensive)<CMD_3P+G>"},
+	{0x239150, "<CMD_3P+G>"},
+	{0x239184, "<CMD_33K>\xA2\xAA<CMD_3PK>\xA2\xAA(Flamingo)<CMD_8K>"},
+	{0x239200, "<CMD_66K+G>\xA2\xAA(behind)<CMD_K>"},
+	{0x2392BC, "(Defensive)<CMD_3P+K>\xA2\xAA<CMD_6PKK>"},
+	{0x2393D4, "(Slide Shuffle)<CMD_33P>\xA2\xAA<CMD_6PPK>"},
+	{0x239400, "(Cross stance)<CMD_K+G>\xA2\xAA<CMD_K+GPP>"},
+	{0x239428, "<CMD_44K>\xA2\xAA(behind)<CMD_P+K>(buffered)\xA2\xAA<CMD_46P+KPP>"},
+	{0x2394B4, "(Offensive)<CMD_6P+K>\xA2\xAA<CMD_3P+KK>"},
+	{0x239560, "<CMD_2P+KK>\xA2\xAA<CMD_1K+GK>\xA2\xAA(Flamingo)<CMD_8K>"},
+	{0x239588, "<CMD_8K>"},
+	{0x2395AC, "(8+ sake)<CMD_8K>or<CMD_8K+G>\xA2\xAA<CMD_3PPK>"},
+	{0x239724, "(Offensive)(rising)<CMD_K>\xA2\xAA<CMD_3KK>"},
+	{0x23979C, "(Offensive)"},
+	{0x2397B0, "(Defensive)"},
+	{0x2397D0, "(rising)<CMD_K>"},
+	{0x239814, "(Offensive)<CMD_66K>"},
+	{0x239824, "<CMD_66K>"},
+	{0x23983C, "<BR>Quit Challenge Mode\x3F<BR><BR><BR>      <COL_CUSTOM1>YES<COL_DEF>      <COL_CUSTOM2>NO<COL_DEF>"},
+};
+const uint32_t CHLG_A = 0x238048, CHLG_B = 0x2398C0, CHLG_FNV = 0xF36ABA85, CHLG_PTRS = 224;
+const std::pair<uint32_t, uint32_t> CHLG_TABLES[] = { {0x19BA00, 0x19BD40}, {0x99800, 0x99B00}, {0x2A0E00, 0x2A2000} };
+uint32_t chlg_fnv(const uint8_t *p, size_t n) { uint32_t h = 0x811C9DC5u; while (n--) h = (h ^ *p++) * 0x01000193u; return h; }
+} // namespace
+
+void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
+{
+	if (board.ram.size() < CHLG_TABLES[2].second) return;
+	uint8_t *r = board.ram.data();
+	if (t.on)
+		for (auto [at, ours] : t.ours)
+		{
+			uint32_t p;
+			memcpy(&p, r + at, 4);
+			if (p != ours) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: reset seen\n"); t = Vf4ChallengeText(); break; }   // (a reset: the game's own back)
+		}
+	if (on && !t.on)
+	{
+		if (chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A) != CHLG_FNV) { static int k; if (getenv("VF4_CHLG_DBG") && !(k++ % 300)) fprintf(stderr, "chlg: fp %08x\n", chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A)); return; }
+		std::map<uint32_t, std::string> en;
+		for (const ChlgLine &l : CHLG_EN) en[l.at] = l.en;
+		if (getenv("VF4_CHLG_DBG")) for (const ChlgLine &l : CHLG_EN) { const size_t jn = strlen((const char *)r + l.at), n = strlen(l.en); fprintf(stderr, "chlg: width %x %zu/%zu%s %s\n", l.at, n, jn, n > jn ? " WIDER" : "", l.en); }   // (the half-width font: a byte each, so more bytes than the Japanese is wider on screen)
+		auto start_of = [r](uint32_t a) { while (a > CHLG_A && r[a - 1]) a--; return a; };
+		std::vector<std::pair<uint32_t, uint32_t>> ptrs;   // (place, target)
+		std::set<uint32_t> starts;
+		for (auto [a, b] : CHLG_TABLES)
+			for (uint32_t i = a; i < b; i += 4)
+			{
+				uint32_t w;
+				memcpy(&w, r + i, 4);
+				const uint32_t o = w & 0xFFFFFF;
+				if ((w >> 24) != 0x0C || o < CHLG_A || o >= CHLG_B || !en.count(o)) continue;
+				ptrs.push_back({i, o});
+				starts.insert(start_of(o));
+			}
+		if (ptrs.size() != CHLG_PTRS) return;   // (all of them: the tables loaded whole, not part way)
+		std::vector<std::pair<uint32_t, uint32_t>> places;   // (where, room)
+		for (uint32_t s : starts) places.push_back({s, uint32_t(strlen((const char *)r + s)) + 1});
+		// (every pointer into a place written over must be to a line we have: else nothing)
+		for (auto [a, b] : CHLG_TABLES)
+			for (uint32_t i = a; i < b; i += 4)
+			{
+				uint32_t w;
+				memcpy(&w, r + i, 4);
+				const uint32_t o = w & 0xFFFFFF;
+				if ((w >> 24) != 0x0C || en.count(o)) continue;
+				for (auto [s, n] : places) if (o >= s && o < s + n) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: stray %x -> %x\n", i, o); return; }
+			}
+		std::vector<std::string> own;
+		for (auto &[a, s] : en)
+		{
+			bool ending = false;
+			for (auto &[b, s2] : en) if (s2.size() > s.size() && s2.compare(s2.size() - s.size(), s.size(), s) == 0) { ending = true; break; }
+			if (!ending) own.push_back(s);
+		}
+		std::sort(own.begin(), own.end()), own.erase(std::unique(own.begin(), own.end()), own.end());
+		std::stable_sort(own.begin(), own.end(), [](const std::string &a, const std::string &b) { return a.size() > b.size(); });
+		auto room = places;
+		std::map<std::string, uint32_t> put;
+		for (const std::string &s : own)
+		{
+			const uint32_t n = uint32_t(s.size()) + 1;
+			std::pair<uint32_t, uint32_t> *best = nullptr;
+			for (auto &pl : room) if (pl.second >= n && (!best || pl.second < best->second)) best = &pl;
+			if (!best) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: no room %s\n", s.c_str()); return; }
+			put[s] = best->first, best->first += n, best->second -= n;
+		}
+		auto where_of = [&](const std::string &s) -> uint32_t {
+			for (auto &[o, at] : put) if (o.size() >= s.size() && o.compare(o.size() - s.size(), s.size(), s) == 0) return at + uint32_t(o.size() - s.size());
+			return 0;
+		};
+		t.places = places;
+		t.saved.clear();
+		for (auto [o, n] : places) t.saved.insert(t.saved.end(), r + o, r + o + n);
+		for (auto [o, n] : places) { std::vector<uint8_t> z(n, 0); ram_set(board, o, z.data(), n); }
+		for (auto &[s, at] : put) ram_set(board, at, s.c_str(), uint32_t(s.size()) + 1);
+		t.ptrs.clear(), t.ours.clear();
+		for (auto [i, o] : ptrs)
+		{
+			const uint32_t to = where_of(en[o]);
+			if (!to) continue;
+			uint32_t was;
+			memcpy(&was, r + i, 4);
+			const uint32_t p = 0x0C000000 | to;
+			ram_set(board, i, &p, 4);
+			t.ptrs.push_back({i, was}), t.ours.push_back({i, p});
+		}
+		t.on = true;
+		if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: on, %zu pointers\n", t.ptrs.size());
+	}
+	else if (!on && t.on)
+	{
+		size_t k = 0;
+		for (auto [o, n] : t.places) ram_set(board, o, t.saved.data() + k, n), k += n;
+		for (auto [i, p] : t.ptrs) ram_set(board, i, &p, 4);
+		t = Vf4ChallengeText();
+	}
+}
+
+} // namespace naomi2

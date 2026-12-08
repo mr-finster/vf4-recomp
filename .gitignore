@@ -1,0 +1,9 @@
+build/
+.DS_Store
+.lobby-url
+roms/
+*.zip
+*.7z
+*.chd
+*.nv
+__pycache__/

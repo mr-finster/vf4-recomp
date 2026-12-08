@@ -1,0 +1,4 @@
+# the arcade's test menu opened and left at once (tools/mac/test-menu-probe.sh exit): TEST into the BIOS's menu, TEST
+# on EXIT (where its cursor starts), the reboot that follows logged field by field
+3000 3005 TEST -
+3500 3505 TEST -
