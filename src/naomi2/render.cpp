@@ -308,6 +308,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	rend::Scene &sc = st->scene;
 	const u32 sof1 = frame.pvr[0x60 / 4];
 	last_rtt = (sof1 & 0x1000000) != 0;
+	smear_sides = false;
 	last_async = false;
 	// (smooth motion: this frame's own scene already built, for its in-betweens)
 	const bool prebuilt = blend >= 1 && !last_rtt && st->pre_frame == &frame;
@@ -1313,6 +1314,28 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 							sc.verts.push_back(a);
 							sc.verts.push_back(b);
 						}
+						// (a detailed picture's edge, carried: its texels down the edge vary from one to the next (a photo, a
+						// stage's panorama), where a bar, a fill or a fade's barely change. Its sides would show smeared, so the
+						// picture is marked for the host's blurred sides: smear_sides. VF4_WS_NOSMEAR=1 leaves them carried)
+						if (!smear_sides && !(have_card && card_tile[pi]) && e[3] - e[2] >= 40.f && !getenv("VF4_WS_NOSMEAR"))
+							if (const rend::Texture *tx = st->tex.get(p.tcw, p.tsp, vram, frame.pvr); tx && !tx->texels.empty() && tx->lw[0] && tx->lh[0])
+							{
+								const rend::Vert &c0 = sc.verts[base], &c1 = sc.verts[base + 2];
+								auto lum = [&](float t) {
+									const float u = c0.u + (c1.u - c0.u) * t, v = c0.v + (c1.v - c0.v) * t;
+									const u32 x = (u32)std::clamp(int(u * tx->lw[0]), 0, int(tx->lw[0]) - 1), y = (u32)std::clamp(int(v * tx->lh[0]), 0, int(tx->lh[0]) - 1);
+									const u32 te = tx->texels[tx->offs[0] + y * tx->lw[0] + x];
+									return int(te & 255) * 3 + int((te >> 8) & 255) * 6 + int((te >> 16) & 255);   // (x10)
+								};
+								constexpr int N = 32;
+								int jumps = 0, prev = lum(0.5f / N);
+								for (int k = 1; k < N; k++) { const int l = lum((k + 0.5f) / N); if (std::abs(l - prev) >= 200) jumps++; prev = l; }
+								// (8 to 22 of the 31: a picture. More is a fine pattern, a dither or a checker (the first VF4's
+								// attract profiles' header band: 27), whose carried texels read as the band going on)
+								const bool picture = jumps >= 8 && jumps <= 22;
+								if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: carried edge of poly %u side %d: %d jumps of %d%s; x %.0f..%.0f y %.0f..%.0f tex %ux%u list %d\n", pi, side, jumps, N - 1, picture ? " (a picture: blurred sides)" : "", e[0], e[1], e[2], e[3], tx->w, tx->h, p.list);
+								if (picture) smear_sides = true;
+							}
 						// corners: base edge 0, base+1 wing 0, base+2 edge 1, base+3 wing 1; wound as the game's triangle
 						auto area = [&](u32 a, u32 b, u32 c) {
 							const rend::Vert &A = sc.verts[a], &B = sc.verts[b], &C = sc.verts[c];

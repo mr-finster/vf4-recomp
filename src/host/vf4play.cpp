@@ -1906,7 +1906,7 @@ int main(int argc, char **argv)
 	std::atomic<bool> a_test_left{false};   // (Tab held: as fast as it goes, as VF1-VF3's; its sound dropped)
 	// (gen: the game's run it's from, a_gen; a reset starts another, and what's left of the last one is never shown)
 	std::atomic<uint32_t> a_gen{0};
-	struct Job { uint32_t gen = 0; bool warm = false; bool redraw = false; bool jump = false; bool fv_on = false; float fv[16] = {}; int64_t field = 0; Ta::Frame frame; std::vector<u8> vram; u32 vram_epoch = 0; bool ws_patched = false; int ws_shape = 0; float ws_aspect = 0; TexRecolours recolours; };
+	struct Job { uint32_t gen = 0; bool warm = false; bool redraw = false; bool jump = false; bool fv_on = false; float fv[16] = {}; int64_t field = 0; Ta::Frame frame; std::vector<u8> vram; u32 vram_epoch = 0; bool ws_patched = false; int ws_shape = 0; float ws_aspect = 0; bool blur_sides = false; bool on_select = false; TexRecolours recolours; };
 	bool ws_patched = false;   // the game's aspect is patched to a wider shape (core thread): ws_shape
 	int ws_shape = SHAPE_4_3;
 	float ws_aspect = 4.f / 3.f;   // (the aspect the game's 3D was squeezed for: Fit's changes with the window, a frame keeps its own)
@@ -1957,7 +1957,7 @@ int main(int argc, char **argv)
 		}
 	};
 	// (gpu: the picture's in surf, px not used)
-	struct Img { std::vector<uint32_t> px; int w = 0, h = 0; uint32_t gen = 0; std::shared_ptr<Surf> surf; bool gpu = false; };
+	struct Img { std::vector<uint32_t> px; int w = 0, h = 0; uint32_t gen = 0; std::shared_ptr<Surf> surf; bool gpu = false; bool blur_sides = false; };
 	std::deque<Img> images;
 	std::vector<Img> spare_images;
 	double t_draw = 0, t_core = 0, t_show = 0, t_built = 0, t_raster = 0, t_lit = 0;
@@ -2185,6 +2185,7 @@ int main(int argc, char **argv)
 				img.w = renderer.width;
 				img.h = renderer.height;
 				img.gpu = renderer.last_target;
+				img.blur_sides = src.blur_sides || (src.ws_patched && renderer.smear_sides && !src.on_select);   // (its own stage select, or a detailed picture carried: smear_sides)
 				if (!img.gpu)
 				{
 					img.px.swap(renderer.image);   // (the picture handed over, not copied; the renderer draws next into the spare)
@@ -2328,6 +2329,8 @@ int main(int argc, char **argv)
 		job->ws_patched = ws_patched;
 		job->ws_shape = ws_shape;
 		job->ws_aspect = ws_aspect;
+		job->blur_sides = ws_patched && ws_shape != SHAPE_4_3 && vf4_stage_select_up(*board);   // (its picture blurred into the sides: vf4_stage_select_up)
+		job->on_select = vf4_select_up(*board);   // (a select's sides: the game's art, kept: never blurred for smear_sides)
 		// video RAM: only the pages written since this buffer was last filled (whole the first time)
 		{
 			VramPages &vp = board->vram_pages;
@@ -5910,6 +5913,35 @@ int main(int argc, char **argv)
 			(void)sw;
 			SDL_FRect dst{(ow - iw) / 2, (oh - sh) / 2, iw, sh};
 			upscaler.draw(ren, show, dst, tex_w, tex_h, cfg.upscale_sharp);
+			// Final Tuned's stage select in widescreen (vf4_stage_select_up): its picture's edges carried out came
+			// smeared, so the sides show the picture's 4:3 middle instead, stretched to the whole width, blurred (made
+			// small twice, then drawn large) and darker; the picture itself stays as drawn in the middle
+			if (img.blur_sides && tex_h > 0 && tex_w * 3 > tex_h * 4)
+			{
+				static SDL_Texture *small1 = nullptr, *small2 = nullptr;
+				if (!small1) small1 = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 128, 96);
+				if (!small2) small2 = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 24, 18);
+				if (small1 && small2)
+				{
+					SDL_SetTextureScaleMode(small1, SDL_SCALEMODE_LINEAR);
+					SDL_SetTextureScaleMode(small2, SDL_SCALEMODE_LINEAR);
+					SDL_Texture *was = SDL_GetRenderTarget(ren);
+					const float cw = tex_h * 4.f / 3.f;
+					const SDL_FRect mid{(tex_w - cw) / 2, 0, cw, (float)tex_h};
+					SDL_SetRenderTarget(ren, small1);
+					SDL_RenderTexture(ren, show, &mid, nullptr);
+					SDL_SetRenderTarget(ren, small2);
+					SDL_RenderTexture(ren, small1, nullptr, nullptr);
+					SDL_SetRenderTarget(ren, was);
+					SDL_SetTextureColorMod(small2, 170, 170, 170);
+					const float side = dst.w * (1.f - cw / tex_w) / 2;
+					const float sx = 24.f * side / dst.w;
+					const SDL_FRect ls{0, 0, sx, 18}, rs{24 - sx, 0, sx, 18};
+					const SDL_FRect ld{dst.x, dst.y, side, dst.h}, rd{dst.x + dst.w - side, dst.y, side, dst.h};
+					SDL_RenderTexture(ren, small2, &ls, &ld);
+					SDL_RenderTexture(ren, small2, &rs, &rd);
+				}
+			}
 			shown = dst;
 			if (shot_pending)
 			{

@@ -75,6 +75,9 @@ public:
 	// Smooth motion, a frame none of whose pictures is the frame itself (each drawn between it and the one before, or
 	// none drawn at all): taken as drawn whole, so the next frame's in-betweens start from it, nothing drawn
 	void advance(const Ta::Frame &frame, const uint8_t *eram);
+	// (set) widescreen: the last picture's sides carried a detailed picture's edge out (its texels varying down the
+	// edge: a photo, not a bar or a fade), which shows smeared; the host draws its sides blurred instead (vf4play)
+	bool smear_sides = false;
 	bool last_rtt = false;   // the last render went to a texture (FB_W_SOF1 bit 24): nothing to show, image unchanged
 	// On the GPU: a picture not waited for (render returns with `image` still being drawn: the caller keeps its
 	// buffer, and finish_one() copies the oldest in; in_flight() how many). The next picture is made meanwhile.

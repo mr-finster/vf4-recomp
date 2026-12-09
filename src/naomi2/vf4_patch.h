@@ -200,6 +200,14 @@ uint32_t vf4_fight_phase_at(const Board &board);   // (Evolution's and Final Tun
 // The phase as Evolution numbers it, whatever the version (the first VF4 has no GAME_APPOSE_INIT: from its 6 on, one
 // more), and set (the first VF4's 6, the entrances, for Evolution's 6 or 7); known: the version has one
 bool vf4_fight_phase_known(const Board &board);
+// Final Tuned's stage select is up (the select's game mode, 2, at phases 5-7: the stage grid over a picture of the
+// stage; with Stage select on Random the select goes from 4 to 11 without it). The host fills the widescreen sides
+// with that picture blurred, as its edges carried out came smeared.
+bool vf4_stage_select_up(const Board &board);
+// A character select is up, with a player at the keys (Evolution and Final Tuned: vf4_screen_read's select; the first
+// VF4: its fight phase 255 with a player in, its attract and coin-in having none). Its widescreen sides are the game's
+// own art carried out, covered as it should be: never blurred for a detailed edge (Renderer::smear_sides)
+bool vf4_select_up(const Board &board);
 uint32_t vf4_fight_phase(const Board &board);
 void vf4_fight_phase_set(Board &board, uint32_t phase);
 // Evolution's count of a round's "Ready" (fight phase 9): down a field at a time, the fight starting below 0 (101 left

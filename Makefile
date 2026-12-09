@@ -80,11 +80,16 @@ $(BIN)/vf4net: $(call objs,$(CORE) $(REC) $(NETPLAY) tools/vf4net.cpp) $(SLJIT_O
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) -lpthread -o $@
 
+# A room match's way when the relay answers first: forwarders standing in for both ways, no servers
+$(BIN)/relaytest: $(call objs,$(NET) tools/relaytest.cpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) -lpthread -o $@
+
 $(BIN)/vf4run: $(call objs,$(CORE) $(REC) tools/vf4run.cpp) $(SLJIT_OBJ) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) -o $@
 
-$(BIN)/vf4shot: $(call objs,$(CORE) $(REC) $(RENDER) tools/vf4shot.cpp) $(SLJIT_OBJ) $(METAL_OBJ) $(CHDR_OBJ)
+$(BIN)/vf4shot: $(call objs,$(CORE) $(REC) $(RENDER) src/host/unlocks.cpp src/host/i18n.cpp src/host/text.cpp tools/vf4shot.cpp) $(SLJIT_OBJ) $(METAL_OBJ) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) $(SDL_LIBS) $(METAL_LIBS) -lpthread -o $@
 

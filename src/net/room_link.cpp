@@ -230,6 +230,25 @@ struct RoomLink::Impl
 	Way last, way;
 	double punch_until = 0, punch_next = 0;
 
+	// A match locked onto a relay while a direct way may yet open (the relay's hello simply got there first, the
+	// routers' holes not made yet: rooms, 8 Dec, a direct datagram got through but the relay's won): for a while each
+	// side sends "VFNU" and a number of its own to the other's own addresses, and the other answers "VFNA" with it.
+	// The answer from an address is both ways working there, so that's this side's way from then on; what comes by
+	// the relay still counts, and so does what comes from an address this side has answered (the other side's moved)
+	uint8_t probe_id[12] = {};
+	double upgrade_until = 0, upgrade_next = 0, locked_at = 0, upgraded_after = -1;
+	bool have_prev = false;
+	// (and back: the direct way gone quiet for a second (a router's mapping dropped mid-match), the relay's way that
+	// worked is this side's again, for the rest of the match: never moved again, so never back and forth)
+	double got_way_at = 0, fell_back_after = -1;
+	Way prev;
+	std::vector<std::string> answered;   // (the other player's own addresses this side has answered from)
+	bool relayish(const Way &w) const { return w.relay || (!peer_relay.empty() && w.to == peer_relay); }
+	bool own_address(const Way &w) const   // (the other player's own, as given or learnt: not by or to a relay)
+	{
+		return !w.relay && w.to != peer_relay && std::find(peer.begin(), peer.end(), w.to) != peer.end();
+	}
+
 	~Impl()
 	{
 		if (s != NO_SOCKET) {
@@ -453,6 +472,18 @@ struct RoomLink::Impl
 			static const uint8_t knock[8] = { 'V', 'F', 'N', 'Q', 0, 0, 0, 0 };
 			for (const Way &w : ways()) send_way(w, knock, sizeof knock);
 			punch_next = t + 150;
+		}
+		if (is_locked && have_prev && fell_back_after < 0 && !relayish(way) && relayish(prev) && t - got_way_at > 1000) {
+			std::swap(way, prev);
+			fell_back_after = t - locked_at;
+			upgrade_until = 0;
+		}
+		if (is_locked && !relay_only && relayish(way) && t < upgrade_until && t >= upgrade_next) {
+			uint8_t probe[16] = { 'V', 'F', 'N', 'U' };
+			memcpy(probe + 4, probe_id, 12);
+			for (const std::string &a : peer)
+				if (a != peer_relay) send_counted(a, probe, sizeof probe);
+			upgrade_next = t + 100;
 		}
 	}
 };
@@ -733,9 +764,29 @@ bool RoomLink::recv(std::vector<uint8_t> &out)
 		if (m->relay_only && !came.relay) continue;   // (only the relay's way: anything straight to this socket, dropped)
 		if (len < 4 || memcmp(data, "VFN", 3) != 0) continue;
 		if (data[3] == 'Q') continue;   // (a knock: it made the hole, nothing more)
+		if (data[3] == 'U' || data[3] == 'A') {   // (a direct way's probe, or the answer to this side's)
+			if (len != 16 || !m->is_locked || m->relay_only || !m->own_address(came)) continue;
+			if (data[3] == 'U') {
+				uint8_t answer[16];
+				memcpy(answer, data, 16);
+				answer[3] = 'A';
+				m->send_counted(came.to, answer, sizeof answer);
+				if (std::find(m->answered.begin(), m->answered.end(), came.to) == m->answered.end() && m->answered.size() < 8) m->answered.push_back(came.to);
+			} else if (m->relayish(m->way) && memcmp(data + 4, m->probe_id, 12) == 0) {
+				m->prev = m->way, m->have_prev = true;
+				m->way = came;
+				m->upgrade_until = 0;
+				m->upgraded_after = now_ms() - m->locked_at;
+				m->got_way_at = now_ms();
+			}
+			continue;
+		}
 		if (data[3] != 'P') continue;
 		if (m->is_locked) {
-			if (!(came == m->way)) continue;   // (another way's, or a stranger's)
+			// (the way, the one before it, or the other side's own address once it's moved there)
+			const bool moved_here = !m->relay_only && m->own_address(came) && std::find(m->answered.begin(), m->answered.end(), came.to) != m->answered.end();
+			if (!(came == m->way) && !(m->have_prev && came == m->prev) && !moved_here) continue;
+			if (came == m->way) m->got_way_at = now_ms();
 		} else if (m->host) {
 			m->last = came;   // (the session locks onto it if its hello is good)
 			m->have_last = true;
@@ -757,6 +808,20 @@ void RoomLink::lock()
 	if (m->is_locked || !m->have_last) return;
 	m->way = m->last;
 	m->is_locked = true;
+	m->locked_at = now_ms();
+	m->have_prev = false;
+	m->answered.clear();
+	m->upgraded_after = -1;
+	m->fell_back_after = -1;
+	m->upgrade_until = 0;
+	if (!m->relay_only && m->relayish(m->way))   // (by a relay: its own addresses tried for 10 s)
+		for (const std::string &a : m->peer)
+			if (a != m->peer_relay) {
+				stun::random_tid(m->probe_id);
+				m->upgrade_until = m->locked_at + 10000;
+				m->upgrade_next = 0;
+				break;
+			}
 }
 
 bool RoomLink::locked() const { return m->is_locked; }
@@ -765,6 +830,16 @@ bool RoomLink::via_relay() const { return m->is_locked && (m->way.relay || (!m->
 std::string RoomLink::report(const std::function<std::string(const std::string &)> &mask) const
 {
 	std::string out = "relay " + std::string(m->turn == Impl::READY ? "ready" : m->turn == Impl::FAILED ? "failed" : m->turn == Impl::ASKING ? "still asking" : "none");
+	if (m->upgraded_after >= 0) {
+		char b[64];
+		snprintf(b, sizeof b, " after %.1f s", m->upgraded_after / 1000);
+		out += "; moved from the relay to " + mask(m->fell_back_after >= 0 ? m->prev.to : m->way.to) + b;
+	}
+	if (m->fell_back_after >= 0) {
+		char b[64];
+		snprintf(b, sizeof b, " after %.1f s", m->fell_back_after / 1000);
+		out += "; the direct way went quiet: back on the relay" + std::string(b);
+	}
 	for (const Impl::Said &w : m->said) out += "; " + w.text + (w.addr.empty() ? "" : mask(w.addr)) + w.after;
 	for (const auto &[k, c] : m->counts) {
 		out += "; " + std::string(k[0] == 'r' ? "through this side's relay to " : "to ") + mask(k.substr(2)) + ": sent " + std::to_string(c.sent);

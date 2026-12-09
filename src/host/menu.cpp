@@ -786,8 +786,8 @@ bool game_menu::init(SDL_Window *win, SDL_Renderer *ren, const std::string &asse
 
 void game_menu::open(menu_page root)
 {
-	// (a notice up: kept up beside the menu while it is open, its advice followed there, and the rest of its time
-	// counted from when the menu closes)
+	// (a notice up: kept up beside the menu while it is open, its advice followed there; its time left handed back to the
+	// wait, which render counts on at once while it's shown (8 Dec: a toast is counted whenever it can be seen))
 	if (m_toast_until) {
 		const uint64_t now = SDL_GetTicks();
 		if (m_toast_until > now) { m_toast_wait = double(m_toast_until - now) / 1000.0; m_toast_until = 0; }
@@ -1367,7 +1367,10 @@ void game_menu::render(bool fps)
 	// the versus screen or a notice's card is up: place_note)
 	const bool held = m_vs_until || m_notice != "\n\n";
 	if (held && m_toast_until) { const uint64_t now = SDL_GetTicks(); m_toast_wait = m_toast_until > now ? double(m_toast_until - now) / 1000.0 : 0.01; m_toast_until = 0; }
-	if (m_toast_wait > 0 && (!m_open || page_owns_note()) && !held) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; }
+	// (counted whenever it's shown: over the game, over an open page as well (place_note draws it there too), or in a
+	// page's own place for it; a toast made while a page that doesn't own notes stayed open was drawn but never counted,
+	// "Copied to look 3" over a room's character select till the match began, 8 Dec)
+	if (m_toast_wait > 0 && !held) { m_toast_until = SDL_GetTicks() + uint64_t(m_toast_wait * 1000); m_toast_wait = 0; }
 	if (m_toast_until && SDL_GetTicks() >= m_toast_until) toast("");
 	place_note();
 	update_cards();

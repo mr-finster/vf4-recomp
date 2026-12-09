@@ -1015,6 +1015,22 @@ static uint32_t first_vf4_fight(const Board &board) { return board.cart.gdrom ? 
 constexpr uint8_t FIRST_VF4_GAME_MODE = 3;
 constexpr uint32_t NOT_A_FIGHT = 0xFF;
 
+bool vf4_stage_select_up(const Board &board)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138 || memcmp(&rom[0x134], "BHX", 4) != 0) return false;
+	uint32_t mode, phase;
+	memcpy(&mode, &board.ram[0x243148 - 12], 4);
+	memcpy(&phase, &board.ram[0x243148], 4);
+	return mode == 2 && phase >= 5 && phase <= 7;
+}
+bool vf4_select_up(const Board &board)
+{
+	Vf4Fight f;
+	if (first_vf4(board)) return vf4_fight_read(board, f) && f.phase == 255 && (f.human[0] || f.human[1]);
+	Vf4Screen sc;
+	return vf4_screen_read(board, sc) && sc.screen == 1;
+}
 bool vf4_fight_phase_known(const Board &board) { return vf4_fight_phase_at(board) || first_vf4(board); }
 
 uint32_t vf4_fight_phase(const Board &board)
@@ -1348,6 +1364,17 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 	// (and its card renewal, "Hold P+K+G 1s to renew card" in the bottom bar at the select: nothing to renew. The
 	// routine (0x0C084AA0: the hint, and the hold that renews) called a player at a time from the select's loop:
 	// that call (mov r8,r4; mov.l ...,r1; jsr @r1 at 0x0C082EC4) made a nop)
+	// (and the select's cursor sound for a card's player: the select (0x0C04A930) takes a card's player's cursor from
+	// the card's fighter (0x0C04CFA0) and, when it's moved, returns at once (0x0C04AA28: bra 0x0C04ADF8), past the
+	// cursor sound (0x0C077FA0, the player's sound from 0x0C168310) and the rest that a move without a card runs. That
+	// bra made bra 0x0C04AC48, into the same code a move without a card takes, which a card's player runs anyway
+	// on every field its cursor stays put)
+	if (a.format == 4)
+	{
+		uint16_t w[2];
+		memcpy(w, r + 0x4AA28, 4);
+		if (w[0] == 0xA1E6 && w[1] == 0x0009) { const uint16_t to_sound = 0xA10E; ram_set(board, 0x4AA28, &to_sound, 2); }
+	}
 	if (a.format == 4 && !getenv("VF4_RENEW_SHOWN"))
 	{
 		static const uint16_t was[] = {0x6483, 0xD118, 0x410B};

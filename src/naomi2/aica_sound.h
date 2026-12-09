@@ -52,6 +52,9 @@ public:
 		io.bytes(&dsp, sizeof dsp);
 	}
 
+	// (tests: a channel's start address, and whether it plays: vf4shot's VF4_KEYON)
+	bool channel_on(int n, uint32_t &sa) const { sa = ch[n].sa; return ch[n].enabled; }
+
 private:
 	// One channel's working state. Some of it is copied from the registers when they are written and kept until
 	// the next write (rates, loop points, the stream format); the rest is read live from the register file.

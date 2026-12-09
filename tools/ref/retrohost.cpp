@@ -183,6 +183,7 @@ void usage() {
     fprintf(stderr,
         "usage: retrohost --core flycast_libretro.dylib --game vf4evoct.zip --data RUNDIR\n"
         "                 [--frames N] [--script FILE] [--shot-every N] [--state-test]\n"
+        "                 [--poke OFF=VALUE@FRAME]   (a main RAM word, hex offset, from that frame on)\n"
         "                 [--state-diff FILE]   (needs VF4STATE_MAP=FILE2 for the patched core)\n"
         "                 [--opt key=value]...\n"
         "RUNDIR gets system/, save/ and shots/. The BIOS zip must sit next to the game zip.\n");
@@ -196,6 +197,10 @@ int main(int argc, char **argv) {
     long frames = 600;
     bool state_test = false;
     std::string state_diff;
+    // --poke OFF=VALUE@FRAME: a 32-bit word of main RAM (hex offset) written before each retro_run from that frame on
+    // (a stage forced, as vf4shot's VF4_STAGE: the reference shown a stage the attract never reaches)
+    struct Poke { unsigned long off; uint32_t value; long from; };
+    std::vector<Poke> pokes;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { if (i + 1 >= argc) usage(); return argv[++i]; };
@@ -206,6 +211,7 @@ int main(int argc, char **argv) {
         else if (a == "--shot-every") g_shot_every = atol(next().c_str());
         else if (a == "--state-test") state_test = true;
         else if (a == "--state-diff") state_diff = next();
+        else if (a == "--poke") { Poke pk{}; if (sscanf(next().c_str(), "%lx=%u@%ld", &pk.off, &pk.value, &pk.from) != 3) usage(); pokes.push_back(pk); }
         else if (a == "--opt") { auto kv = next(); auto eq = kv.find('='); if (eq == std::string::npos) usage(); g_options[kv.substr(0, eq)] = kv.substr(eq + 1); }
         else if (a == "--script") {
             std::ifstream in(next());
@@ -254,7 +260,17 @@ int main(int argc, char **argv) {
     auto run = sym<void (*)()>(lib, "retro_run");
     auto t0 = std::chrono::steady_clock::now();
     if (state_diff.empty()) {
-        for (g_frame = 0; g_frame < frames; g_frame++) run();
+        auto ram_of = sym<void *(*)(unsigned)>(lib, "retro_get_memory_data");
+        auto ram_size = sym<size_t (*)(unsigned)>(lib, "retro_get_memory_size");
+        for (g_frame = 0; g_frame < frames; g_frame++) {
+            if (!pokes.empty()) {
+                uint8_t *ram = (uint8_t *)ram_of(2);   // (RETRO_MEMORY_SYSTEM_RAM: main RAM)
+                const size_t n = ram_size(2);
+                for (const Poke &pk : pokes)
+                    if (ram && g_frame >= pk.from && pk.off + 4 <= n) memcpy(ram + pk.off, &pk.value, 4);
+            }
+            run();
+        }
     } else {
         // Rollback sizing: save after every frame and count what changed since the frame before,
         // per 4 KB page of each big memory and per byte of everything else. The patched core

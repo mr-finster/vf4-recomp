@@ -11,8 +11,10 @@
 #include "../src/naomi2/render.h"
 #include "../src/naomi2/render_scene.h"
 #include "../src/naomi2/vf4_patch.h"
+#include "../src/naomi2/vf4_settings.h"
 #include "../src/naomi2/romset.h"
 #include "../src/rec/sh4_rec.h"
+#include "../src/host/unlocks.h"
 
 #include <cmath>
 #include <algorithm>
@@ -28,6 +30,44 @@
 using namespace naomi2;
 
 namespace {
+
+// The host's blurred widescreen sides (vf4play: Renderer::smear_sides, vf4_stage_select_up), as it draws them: the
+// picture's 4:3 middle made 24 x 18 and drawn over the whole width, darker (170/255), shown only in the sides
+std::vector<uint32_t> blurred_sides(const std::vector<uint32_t> &img, int w, int h)
+{
+	std::vector<uint32_t> out = img;
+	const int cw = h * 4 / 3, x0 = (w - cw) / 2;
+	if (x0 <= 0) return out;
+	constexpr int SW = 24, SH = 18;
+	float small[SH][SW][3] = {};
+	for (int sy = 0; sy < SH; sy++)
+		for (int sx = 0; sx < SW; sx++)
+		{
+			const int ya = sy * h / SH, yb = (sy + 1) * h / SH, xa = x0 + sx * cw / SW, xb = x0 + (sx + 1) * cw / SW;
+			double t[3] = {0, 0, 0};
+			for (int y = ya; y < yb; y++)
+				for (int x = xa; x < xb; x++)
+					for (int c = 0; c < 3; c++) t[c] += (img[size_t(y) * w + x] >> (8 * c)) & 255;
+			const double n = double(yb - ya) * (xb - xa);
+			for (int c = 0; c < 3; c++) small[sy][sx][c] = float(t[c] / n);
+		}
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+		{
+			if (x >= x0 && x < x0 + cw) continue;
+			const float fx = std::clamp((x + 0.5f) * SW / w - 0.5f, 0.f, SW - 1.f), fy = std::clamp((y + 0.5f) * SH / h - 0.5f, 0.f, SH - 1.f);
+			const int ix = std::min(int(fx), SW - 2), iy = std::min(int(fy), SH - 2);
+			const float ax = fx - ix, ay = fy - iy;
+			uint32_t px = 0xFF000000u;
+			for (int c = 0; c < 3; c++)
+			{
+				const float v = (small[iy][ix][c] * (1 - ax) + small[iy][ix + 1][c] * ax) * (1 - ay) + (small[iy + 1][ix][c] * (1 - ax) + small[iy + 1][ix + 1][c] * ax) * ay;
+				px |= uint32_t(std::clamp(v * 170.f / 255.f, 0.f, 255.f)) << (8 * c);
+			}
+			out[size_t(y) * w + x] = px;
+		}
+	return out;
+}
 
 bool write_ppm(const std::string &path, const std::vector<uint32_t> &img, int w, int h)
 {
@@ -510,6 +550,55 @@ int main(int argc, char **argv)
 				snprintf(b, sizeof b, "%d%s human %d%d fighters %d %d", sc.screen, sc.round_start ? " round start" : "", sc.human[0], sc.human[1], sc.fighter[0], sc.fighter[1]);
 			if (last != b) { last = b; fprintf(stderr, "screen %u %s\n", field, b); }
 		}
+		// VF4_SETTING=N,V[;N,V]: Arcade settings (vf4_settings.h's Setting N set to V) in the battery RAM, once it holds
+		// the record (with VF4_NVLOAD's saves, at the start)
+		if (const char *sv = getenv("VF4_SETTING"))
+		{
+			static bool done = false;
+			int v[SETTING_COUNT];
+			if (!done && vf4_settings_read(board, v))
+			{
+				for (const char *q = sv; *q;)
+				{
+					int n = 0, x = 0, used = 0;
+					if (sscanf(q, "%d,%d%n", &n, &x, &used) != 2) break;
+					if (n >= 0 && n < SETTING_COUNT) v[n] = x;
+					q += used;
+					if (*q == ';') q++;
+				}
+				vf4_settings_write(board, v);
+				done = true;
+			}
+		}
+		// VF4_KEYON=1: each channel that starts playing, or starts from another sample, that field ("keyon FIELD ch N sa X")
+		if (getenv("VF4_KEYON"))
+		{
+			static uint32_t last_sa[64];
+			static bool last_on[64];
+			for (int n = 0; n < 64; n++)
+			{
+				uint32_t sa;
+				const bool on = board.aica.sound.channel_on(n, sa);
+				if (on && (!last_on[n] || sa != last_sa[n])) fprintf(stderr, "keyon %u ch %d sa %06X\n", field, n, sa);
+				last_on[n] = on, last_sa[n] = sa;
+			}
+		}
+		// VF4_WATCH=1: Progress's own count of each match's end (unlocks::Watch, as vf4play runs it): "watch FIELD
+		// player P fighter F won|lost vs person|computer" for each player at the keys, and the running wins and losses
+		if (getenv("VF4_WATCH"))
+		{
+			static unlocks::Watch watch;
+			static std::vector<unlocks::Watch::Result> ended;
+			static int wins[2], losses[2];
+			Vf4Fight f;
+			if (vf4_fight_read(board, f) && watch.field(f, ended))
+				for (const unlocks::Watch::Result &r : ended)
+				{
+					(r.won ? wins : losses)[r.player]++;
+					fprintf(stderr, "watch %u player %d fighter %d %s vs %s (P1 %d-%d, P2 %d-%d)\n", field, r.player + 1, r.fighter,
+					        r.won ? "won" : "lost", r.vs_person ? "person" : "computer", wins[0], losses[0], wins[1], losses[1]);
+				}
+		}
 		// VF4_FIGHT=1: vf4_fight_read's phase, rounds, keys and fighters, each time they change ("fight FIELD ...": what
 		// unlocks::Watch counts a match's end from)
 		if (getenv("VF4_FIGHT"))
@@ -941,7 +1030,13 @@ int main(int argc, char **argv)
 			snprintf(name, sizeof name, "/f%06u.ppm", shot_off > every / 2 ? field + (every - shot_off) : field - shot_off);
 			if (drawn)
 			{
-				write_ppm(out + name, rend.image, rend.width, rend.height);
+				if (((rend.smear_sides && !vf4_select_up(board)) || vf4_stage_select_up(board)) && !getenv("VF4_NO_BLUR_SIDES"))
+				{
+					write_ppm(out + name, blurred_sides(rend.image, rend.width, rend.height), rend.width, rend.height);
+					fprintf(stderr, "blurred sides %s\n", name + 1);
+				}
+				else
+					write_ppm(out + name, rend.image, rend.width, rend.height);
 				if (!mid_img.empty())
 				{
 					std::string m = out + name;

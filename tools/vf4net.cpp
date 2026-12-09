@@ -155,6 +155,11 @@ int main(int argc, char **argv)
 					l.eye = uint8_t(lr() % 4);
 					l.vf1 = vf4_custom_vf1(*A.board) && lr() % 2 == 0;
 					l.moves = vf4_custom_moves(*A.board) ? uint8_t(lr() % 4) : 0;
+					if (getenv("VF4NET_RGB"))   // (colours of the player's own on every part: a long extra, as a player with many own colours sends)
+					{
+						for (uint32_t &c : l.rgb) c = 0x01000000u | (lr() & 0xFFFFFF);
+						l.hair_rgb = 0x01000000u | (lr() & 0xFFFFFF), l.eye_rgb = 0x01000000u | (lr() & 0xFFFFFF);
+					}
 					if (const char *o = getenv("VF4NET_OFF"))   // (finding which part of the looks: items, colours, hair, vf1, moves, b)
 					{
 						const std::string off = o;
@@ -304,8 +309,15 @@ int main(int argc, char **argv)
 		ia.extra = A.adapter->own_extra();
 		ib.extra = B.adapter->own_extra();
 	}
-	for (Side *sd : {&A, &B})   // (Display > Card text and its language: the host's for both)
-		sd->adapter->own_card_text = getenv("VF4NET_CARD_TEXT") != nullptr, sd->adapter->own_card_lang = vf4_card_text_lang(getenv("VF4NET_CARD_LANG"));
+	for (Side *sd : {&A, &B})   // (Display > Card text and its language; VF4NET_CARD_TEXT_B / VF4NET_CARD_LANG_B: the guest's own)
+	{
+		const bool b = sd == &B;
+		const char *t = b && getenv("VF4NET_CARD_TEXT_B") ? getenv("VF4NET_CARD_TEXT_B") : getenv("VF4NET_CARD_TEXT");
+		const char *l = b && getenv("VF4NET_CARD_LANG_B") ? getenv("VF4NET_CARD_LANG_B") : getenv("VF4NET_CARD_LANG");
+		sd->adapter->own_card_text = t && strcmp(t, "0") != 0, sd->adapter->own_card_lang = vf4_card_text_lang(l);
+	}
+	if (getenv("VF4NET_STALE_END"))   // (the host's adapter as a room's last match left it: its W/L watch at phase 15, the fighters who played; the next match must start alike on both)
+		A.adapter->end_phase = 15, A.adapter->end_in = true, A.adapter->end_who[0] = 3, A.adapter->end_who[1] = 7;
 	if (getenv("VF4NET_CARDS"))   // (each side's Final Tuned card in its extra: both insert the two)
 	{
 		A.adapter->is_host = true;
@@ -347,6 +359,7 @@ int main(int argc, char **argv)
 	const double fa = cfg.frame_ms, fb = cfg.frame_ms * 1.002;   // (the guest's clock a little slow, as two machines' are)
 	double ms_a = 0, max_a = 0, ms_b = 0, max_b = 0;
 	long steps_a = 0, steps_b = 0;
+	Vf4Card start_cards[2][2];
 	bool connected = false;
 	uint32_t said = 0;
 	while (sa.state() != vfnet::Session::State::ended && sb.state() != vfnet::Session::State::ended &&
@@ -359,6 +372,7 @@ int main(int argc, char **argv)
 		{
 			connected = true;
 			printf("connected (both boots run) after %.1f s\n", std::chrono::duration<double>(Clock::now() - t0).count());
+			start_cards[0][0] = A.adapter->cards[0], start_cards[0][1] = A.adapter->cards[1], start_cards[1][0] = B.adapter->cards[0], start_cards[1][1] = B.adapter->cards[1];
 			if (two_looks && getenv("VF4NET_SHOW"))
 				printf("A: [%s] [%s]\nB: [%s] [%s]\n", A.adapter->extras[0].c_str(), A.adapter->extras[1].c_str(), B.adapter->extras[0].c_str(), B.adapter->extras[1].c_str());
 			if (two_looks)
@@ -424,6 +438,17 @@ int main(int argc, char **argv)
 	if (getenv("VF4NET_CARDS"))
 		printf("cards: on %d / %d; player 1 %s (%s), player 2 %s (%s)\n", A.adapter->cards_on, B.adapter->cards_on, A.adapter->cards[0].name.c_str(),
 		       A.adapter->cards[0].comment.c_str(), B.adapter->cards[1].name.c_str(), B.adapter->cards[1].comment.c_str());
+	if (getenv("VF4NET_CARDS"))   // (each card's wins and losses gained over the run, as each side has them: both alike)
+		for (int sd = 0; sd < 2; sd++)
+			for (int p = 0; p < 2; p++)
+			{
+				const Vf4Card &now = (sd ? B : A).adapter->cards[p], &was = start_cards[sd][p];
+				printf("W/L %s player %d:", sd ? "guest" : "host", p + 1);
+				for (int f = 0; f < VF4_FIGHTERS; f++)
+					if (now.fighters[size_t(f)].wins != was.fighters[size_t(f)].wins || now.fighters[size_t(f)].losses != was.fighters[size_t(f)].losses)
+						printf(" fighter %d +%d won +%d lost", f, now.fighters[size_t(f)].wins - was.fighters[size_t(f)].wins, now.fighters[size_t(f)].losses - was.fighters[size_t(f)].losses);
+				printf("\n");
+			}
 		if (guest_shape >= 0) printf("shape played: host %d, guest %d (shapes.h)\n", A.adapter->shape, B.adapter->shape);
 	return sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
 }

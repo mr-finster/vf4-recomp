@@ -1,5 +1,6 @@
 #include "vf4_netplay.h"
 #include "looks.h"
+#include "unlocks.h"
 #include "../naomi2/naomi_eeprom.h"
 #include "../naomi2/vf4_patch.h"
 #include "../naomi2/vf4_settings.h"
@@ -123,6 +124,16 @@ bool select_cursor(const Board &board, int p, int &slot)
 	uint32_t slots = 0, cursors = 0;
 	if (!in_select(board) || naomi2::vf4_fight_phase(board) > 3 || !naomi2::vf4_select_at(board, slots, cursors)) return false;
 	slot = board.ram[cursors + uint32_t(p)];
+	// (Final Tuned: once picked, the cursor's byte stays where it was, so a picked player looked still to pick: the
+	// winner's pick pressed again and again, "couldn't be picked" logged though it was, and presses after the pick
+	// taken as the one picked with. Its select's word for each player, 1 while picking, 0 once picked, and 0 all
+	// through a play-on's select for its winner, who doesn't pick (the arcade keeps their fighter): found comparing a
+	// pick's RAM with none's, and a second select's, 9 Dec)
+	if (board.cart.rom.size() >= 0x138 && memcmp(&board.cart.rom[0x134], "BHX", 4) == 0) {
+		uint32_t picking;
+		memcpy(&picking, &board.ram[0x29928C + 4 * uint32_t(p)], 4);
+		if (picking == 0) return false;
+	}
 	return slot < 3 * select_width(board);
 }
 
@@ -222,7 +233,7 @@ std::string base36(int v)
 int digit36(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : -1; }
 bool read36(const std::string &s, int &v)
 {
-	if (s.empty() || s.size() > 6) return false;
+	if (s.empty() || s.size() > 5) return false;   // (base36 writes 5 at most; 6 could pass an int's top, from a made-up extra)
 	v = 0;
 	for (char c : s) { const int d = digit36(c); if (d < 0) return false; v = v * 36 + d; }
 	return true;
@@ -323,6 +334,14 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 	const size_t bar = extra.find('|');
 	if (bar == std::string::npos) return extra.empty();
 	profile = extra.substr(0, bar);
+	// (a name of 12 letters at most, as the menu makes them: 48 bytes holds any 12, cut at a whole UTF-8 letter; a
+	// made-up extra's longer one stretched the card panels)
+	if (profile.size() > looks::MAX_NAME * 4)
+	{
+		size_t n = looks::MAX_NAME * 4;
+		while (n > 0 && (static_cast<unsigned char>(profile[n]) & 0xC0) == 0x80) n--;
+		profile.resize(n);
+	}
 	bool ok = true;
 	for (size_t at = bar + 1; at < extra.size();)
 	{
@@ -384,7 +403,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			int f, r, w, l;
 			if (records && dot != std::string::npos && dot >= 4 && (f = digit36(item[1])) >= 0 && f < naomi2::VF4_FIGHTERS &&
 			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1), l))
-				(*records)[size_t(f)] = {r, w, l};
+				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), w, l};   // (a rank past the ladder's top: its top)
 			continue;
 		}
 		int f = -1;
@@ -597,6 +616,10 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	card_lang = int(head[1] >> 10 & 7);
 	ranking = std::max(0, 2 - int(head[1] >> 13 & 3));
 	text_state = {};
+	// (and the cards' W/L watch (count_match_end), part of each state the match hashes: from nothing, as on every side.
+	// Left as the last match ended it (phase 15, its fighters), a room's player who'd just played started the next match
+	// unlike a newcomer or a watcher, and the two went out of step at frame 0, 9 Dec)
+	end_phase = 0, end_in = false, end_who[0] = end_who[1] = -1;
 	board.colour_saved.clear();   // (nothing of an offline game's own colours carried in)
 	if (settle) settle();
 	if (on_begin) on_begin();

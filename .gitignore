@@ -7,3 +7,4 @@ roms/
 *.chd
 *.nv
 __pycache__/
+tools/site/strip/node_modules/

@@ -90,8 +90,9 @@ int cats_shown(const Host &h) { return h.moves ? CATS : h.hair_eyes ? CATS - 1 :
 // the item list's columns: two, or three for more than 28 (Final Tuned's longest lists, up to 45)
 int list_cols(int n) { return n > 28 ? 3 : 2; }
 
-// The picture's camera round the fighter (vf4_preview.h's camera()): turned with the right stick, J and L or the mouse
-// dragged over the picture, nearer and further with the triggers, I and K or the wheel (nearer than PICTURE_AT, enlarged:
+// The picture's camera round the fighter (vf4_preview.h's camera()): turned with the right stick, A and D (or J and L) or
+// the mouse dragged over the picture, nearer and further with the triggers, W and S (or I and K) or the wheel (W and S,
+// A and D as the free camera has them, asked for by a tester, 8 Dec; the arrows stay the menu's) (nearer than PICTURE_AT, enlarged:
 // the face, the hands), that close view moved up and down with the stick, U and M or a drag, back with R3 or Home.
 struct Cam
 {
@@ -158,6 +159,7 @@ void steered() { if (!easing_reset) easing = false; }   // (the player's own mov
 SDL_FRect cam_box{};            // (the picture's box, window pixels: where the mouse turns it)
 bool dragging = false;
 bool held_j = false, held_l = false, held_i = false, held_k = false, held_u = false, held_m = false;   // (from the screen's own key events)
+bool held_a = false, held_d = false, held_w = false, held_s = false;   // (the same as J, L, I and K)
 
 // Trying on: the tile under the cursor is shown on the fighter once the cursor has rested on it a moment (a sweep across
 // the grid starts nothing); A keeps it, leaving it goes back to the look kept
@@ -173,10 +175,10 @@ uint64_t cam_last = 0;          // (SDL_GetTicksNS at the last picture)
 void steer(float dt)
 {
 	float turn = 0, zoom = 0, rise = 0;
-	if (held_j) turn -= 1;
-	if (held_l) turn += 1;
-	if (held_i) zoom -= 1;
-	if (held_k) zoom += 1;
+	if (held_j || held_a) turn -= 1;
+	if (held_l || held_d) turn += 1;
+	if (held_i || held_w) zoom -= 1;
+	if (held_k || held_s) zoom += 1;
 	if (held_u) rise += 1;
 	if (held_m) rise -= 1;
 	int n = 0;
@@ -533,12 +535,15 @@ menu_page page(Host &h)
 		}
 		case SDL_EVENT_WINDOW_FOCUS_LOST:   // (a key let go in another window never comes here: none held now)
 			held_j = held_l = held_i = held_k = held_u = held_m = false;
+			held_a = held_d = held_w = held_s = false;
 			dragging = false;
 			return false;
 		case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {   // (J, L, I and K held: the camera, each picture)
 			bool *k = e.key.scancode == SDL_SCANCODE_J ? &held_j : e.key.scancode == SDL_SCANCODE_L ? &held_l
 			        : e.key.scancode == SDL_SCANCODE_I ? &held_i : e.key.scancode == SDL_SCANCODE_K ? &held_k
-			        : e.key.scancode == SDL_SCANCODE_U ? &held_u : e.key.scancode == SDL_SCANCODE_M ? &held_m : nullptr;
+			        : e.key.scancode == SDL_SCANCODE_U ? &held_u : e.key.scancode == SDL_SCANCODE_M ? &held_m
+			        : e.key.scancode == SDL_SCANCODE_A ? &held_a : e.key.scancode == SDL_SCANCODE_D ? &held_d
+			        : e.key.scancode == SDL_SCANCODE_W ? &held_w : e.key.scancode == SDL_SCANCODE_S ? &held_s : nullptr;
 			if (k) { *k = e.type == SDL_EVENT_KEY_DOWN; return true; }
 			break;
 		}
@@ -620,7 +625,7 @@ menu_page page(Host &h)
 			r += "<div " + menu_row(STAGE, sel, "cu-tab stage") + "><span class=\"tri back\"></span>" + E(stage_name(it == h.stages.end() ? -1 : h.stage)) + "<span class=\"tri\"></span></div></div>";
 		}
 		r += "<div class=\"cu-camhints\">" + (pad ? hint("RS", tr::HINT_ROTATE) + hint("LT/RT", tr::HINT_ZOOM) + hint("R3", tr::HINT_RESET)
-		                                       : hint("J/L", tr::HINT_ROTATE) + hint("I/K", tr::HINT_ZOOM) + hint("U/M", tr::HINT_PAN) + hint("Home", tr::HINT_RESET)) + "</div>";
+		                                       : hint("A/D", tr::HINT_ROTATE) + hint("W/S", tr::HINT_ZOOM) + hint("U/M", tr::HINT_PAN) + hint("Home", tr::HINT_RESET)) + "</div>";
 		// the title (how the picture's doing shows over it: a spinner while it loads, the words while there's none)
 		r += "<div class=\"cu-title\">" + E(tr::G_CUSTOMISE) + "</div>";
 		// the fighter: LB, an arrow, the name, an arrow, RB
@@ -841,6 +846,7 @@ menu_page page(Host &h)
 	cam_last = 0;
 	dragging = false;
 	held_j = held_l = held_i = held_k = held_u = held_m = false;
+	held_a = held_d = held_w = held_s = false;
 	return p;
 }
 

@@ -2280,6 +2280,8 @@ void Online::begin_match(const std::string &who)
 	// (on one network through the relay, only because this Mac may not reach it: slower than need be, said on the
 	// versus screen)
 	local_slow = rooms && room && room->via_relay() && room->local_blocked();
+	began_relayed = rooms && room && room->via_relay();
+	moved_direct = false;
 	score = {};
 	adelay = {};
 	round_ends_seen = 0;
@@ -2445,6 +2447,15 @@ void Online::poll(double t)
 			log_line("the ping to " + who + " " + std::to_string(int(ms + 0.5)) + " ms: within the " + std::to_string(started_with.max_ping) + " ms allowed");
 			begin_match(check_who);
 		}
+	}
+	if (began_relayed && ph == Phase::playing && room && !room->via_relay()) {
+		began_relayed = local_slow = false;
+		moved_direct = true;
+		log_line("now directly, " + mask(room->way()) + ": " + room->report(mask));
+	}
+	if (moved_direct && ph == Phase::playing && room && room->via_relay()) {   // (the direct way gone quiet: the relay's again)
+		moved_direct = false;
+		log_line("back on the relay, " + mask(room->way()) + ": " + room->report(mask));
 	}
 	// the connection in the log every 10 s of a match (what a report needs: the ping, the rollbacks, the waits)
 	if (session && ph == Phase::playing && now - logged_at >= 10000) {
@@ -2707,7 +2718,8 @@ bool Online::step(uint16_t input)
 					}
 				}
 				input = steer;
-			} else if (to && !(sel_playing && sel_fired)) input = 0;   // (not on the fighters yet: nothing of theirs)
+			} else if (to && !(sel_playing && sel_fired) && naomi2::vf4_fight_phase(board) <= 3) input = 0;   // (not on the fighters yet: nothing of theirs;
+			// past them (a stage select), theirs: a play-on's winner, who doesn't pick, is never on them, 9 Dec)
 			// (the winner's fighter picked for them: their own controls back for the rest of the select, 3 Dec. After a
 			// reset the game sometimes gives the winner the stage select, and they sat with no control till its timer ran
 			// out, oneframekill)

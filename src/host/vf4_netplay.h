@@ -17,7 +17,7 @@ namespace vf4net {
 
 // The online version: what the handshake compares. Two builds with the same one must run a match identically, so it
 // changes only with what a match depends on: the core, the recompiler, this adapter or src/net's protocol.
-inline constexpr const char *NET_VERSION = "vf4-online-24";
+inline constexpr const char *NET_VERSION = "vf4-online-26";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back
@@ -63,7 +63,8 @@ private:
 // The character select's grid: its slots a row at a time, this many a row (Final Tuned 5, three rows; Evolution 8 and
 // the first VF4 7, two rows, slot 0 Dural's: not pickable, the stick doesn't step onto it), the stick wrapping along a
 // row (found stepping the cursor on each version). select_cursor: player p's slot while they're on the select's
-// fighters (before the versus: the fight's phase before its loading), false otherwise (not in yet: 255)
+// fighters (before the versus: the fight's phase before its loading) and still to pick, false otherwise (not in yet:
+// 255; Final Tuned: picked, or not picking, as a play-on's winner, whose fighter the arcade keeps)
 int select_width(const naomi2::Board &board);
 bool select_cursor(const naomi2::Board &board, int p, int &slot);
 
