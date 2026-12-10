@@ -178,7 +178,14 @@ void game_menu::set_net(const net_cells &c)
 	}
 	if (c.interrupted) rml += cell("", tr::CELL_INTERRUPTED, 222, "lost");
 	else rml += cell(tr::CELL_PING.c_str(), std::to_string(std::min(c.ping, 9999)), 86) + cell(tr::CELL_DELAY.c_str(), std::to_string(c.delay), 76) + cell(tr::CELL_RB.c_str(), std::to_string(c.rollback), 50);
-	rml += cell("", c.relay ? tr::CELL_RELAY : tr::CELL_DIRECT, 78, c.relay ? "via relay" : "via direct") + watchers + next + "</div>";
+	rml += cell("", c.relay ? tr::CELL_RELAY : tr::CELL_DIRECT, 78, c.relay ? "via relay" : "via direct");
+	if (c.behind == 1 || c.behind == 2) {   // (the PC the match waits for: the other player's, or this one)
+		const std::string t = c.behind == 1 ? tr::CELL_THEM_BEHIND : tr::CELL_ME_BEHIND;
+		int letters = 0;
+		for (unsigned char ch : t) letters += (ch & 0xC0) != 0x80 ? ((ch >= 0xE3 && ch <= 0xED) ? 2 : 1) : 0;   // (CJK and Hangul as two)
+		rml += cell("", t, 18 + letters * 8, "slow");
+	}
+	rml += watchers + next + "</div>";
 	if (c.detailed && !c.interrupted)   // (above it: the first row stays where it is either way)
 		rml = "<div class=\"row two\">" + cell(tr::CELL_JITTER.c_str(), num("%.0f", c.jitter), 92) + cell(tr::CELL_RB_AVG.c_str(), num("%.1f", c.rb_avg), 92) +
 		      cell(tr::CELL_AHEAD.c_str(), num("%+.1f", c.ahead), 86) + cell(tr::CELL_FRAME.c_str(), num("%.1f", c.frame_ms), 92) + "</div>" + rml;

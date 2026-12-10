@@ -99,7 +99,8 @@ public:
 	                   bool watching = false;      // (a watched match's: the players and the score)
 	                   std::string score;
 	                   std::string next;           // (a Rooms 2 room's: who plays next, "" none; next_me: it's this player, in gold)
-	                   bool next_me = false; };
+	                   bool next_me = false;
+	                   int behind = 0; };          // (the match slowed by a PC: 1 the other player's, 2 this one's)
 	void set_net(const net_cells &c);
 	void toast(const std::string &text, double seconds = 4);
 	void set_notice(const std::string &title, const std::string &sub = "", const std::string &small = "");

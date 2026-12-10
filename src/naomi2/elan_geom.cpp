@@ -430,6 +430,43 @@ std::vector<SceneBuilder::Batch> &SceneBuilder::batch_list()
 	return v;
 }
 
+// The batches' lists, kept from frame to frame emptied (a fight's frame makes hundreds of batches: their lists were
+// allocated and freed every frame, about a sixth of the helpers' time)
+namespace {
+template <class B> struct BatchBufs
+{
+	decltype(B::verts) verts;
+	decltype(B::tris) tris;
+	decltype(B::jobs) jobs;
+	decltype(B::tween) tween;
+};
+template <class T> std::vector<T> &spare_buffers()   // (named from SceneBuilder's own: its Batch is private)
+{
+	static thread_local std::vector<T> v;
+	return v;
+}
+} // namespace
+
+void SceneBuilder::batch_buffers(Batch &b)
+{
+	auto &sp = spare_buffers<BatchBufs<Batch>>();
+	if (sp.empty()) return;
+	auto &f = sp.back();
+	b.verts = std::move(f.verts), b.tris = std::move(f.tris), b.jobs = std::move(f.jobs), b.tween = std::move(f.tween);
+	sp.pop_back();
+}
+
+void SceneBuilder::drop_batches()
+{
+	auto &sp = spare_buffers<BatchBufs<Batch>>();
+	for (Batch &b : batch_list())
+	{
+		b.verts.clear(), b.tris.clear(), b.jobs.clear(), b.tween.clear();
+		sp.push_back({std::move(b.verts), std::move(b.tris), std::move(b.jobs), std::move(b.tween)});
+	}
+	batch_list().clear();
+}
+
 // The stream's batches run (on the helpers when there are many) and joined: their vertices after the scene's, and
 // their triangles each in its place among the plain TA's in its list
 void SceneBuilder::run_batches()
@@ -492,12 +529,12 @@ void SceneBuilder::run_batches()
 	};
 	if (bs.size() < 16) copy(0, bs.size());
 	else pool_here().run(4, bs.size(), copy, (int)std::min<size_t>(64, bs.size() / 4));
-	bs.clear();
+	drop_batches();
 }
 
 void SceneBuilder::elan_stream(const u8 *data, size_t size)
 {
-	batch_list().clear();
+	drop_batches();
 	elan_reset();
 	size_t i = 0;
 	while (i + 5 <= size)
@@ -916,6 +953,7 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 	// the others on the helper threads at the stream's end (elan_stream: run_batches) into its own vertices and
 	// triangles, joined then in order: the triangles where they'd have been in each list, so the picture is the same
 	Batch &bt = batch_list().emplace_back();
+	batch_buffers(bt);
 	bt.vtx = vtx, bt.vsz = vsz, bt.count = count, bt.flags = flags;
 	bt.has_uv = has_uv, bt.has_rgb = has_rgb, bt.need_clip = need_clip, bt.bump = bump, bt.env_any = env_any;
 	bt.env[0] = env[0], bt.env[1] = env[1], bt.constant[0] = constant[0], bt.constant[1] = constant[1];
@@ -955,6 +993,7 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			if ((end && i + 1 - first >= PIECE) || i + 1 == count)
 			{
 				Batch &pc = bs.emplace_back(whole);
+				batch_buffers(pc);
 				pc.vtx = vtx + (size_t)first * vsz;
 				pc.count = i + 1 - first;
 				if (whole.from) pc.from = whole.from + 6 * (size_t)first;

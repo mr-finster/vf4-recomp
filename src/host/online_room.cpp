@@ -21,6 +21,8 @@ void log(const std::string &t);
 bool lobby_key(const std::string &s, size_t n);
 bool lobby_room_code(const std::string &s);
 void goodbye(const std::string &url, const std::string &body);
+void farewell_hold(int d);
+bool quitting_now();
 }
 
 namespace {
@@ -220,12 +222,12 @@ void Online::room2_joined(const vfnet::http::Reply &r)
 	if ((m.creating && (none_here || r.status == 400)) || (!m.creating && (none_here || (r.status == 412 && e == "room_version")))) {
 		const bool create = m.creating;
 		const std::string c = m.code;
+		const bool next = m.play_next;   // (read before r2.reset(): m is r2's, gone after it)
 		const OnlineSettings s = started_with;
 		log(create ? "Rooms 2: not at this lobby (" + std::to_string(r.status) + (e.empty() ? "" : " " + e) + "): a room as before"
 		           : "Rooms 2: " + room_code() + (e == "room_version" ? " is a room as before: joining it that way" : " not a Rooms 2 room here: as Enter code"));
 		r2.reset();
 		tr::line err;
-		const bool next = m.play_next;
 		const bool ok = create ? host_room(s, err) : next ? join_room(s, c, err) : enter_code(s, c, err);   // (Play next from a room as before's match: its line)
 		if (!ok) { failure = err; notices.push_back({ Notice::refused, err }); }
 		return;
@@ -397,6 +399,8 @@ void Online::room2_state(const Value &st)
 		m.seat.relay = seat["peer"]["relay"].str();
 		m.seat.n = num(seat["n"], 0, 1 << 30);
 	}
+	if (m.pos > 0) m.from_line = true;   // (waited in the line)
+	else if (m.pos == 0 && !m.seated) m.from_line = false;   // (alone at the table, waiting for a challenger: the room's creator)
 	if (m.in_seat && m.seated && m.seat.token == m.played_token) m.played_n = m.n;   // (6g: the session's own match, a play-on's too)
 	if (m.settling && (!m.seated || m.seat.token != m.failed_token)) m.settling = false;   // (the failed seat over: back in the line, or another)
 	const bool was_on = m.ready_on && m.ready_you;
@@ -1083,7 +1087,10 @@ void Online::room2_seat()
 	// foops' log, three in a room))
 	const std::string other = m.seat.side == "a" ? "b" : m.seat.side == "b" ? "a" : "";
 	if (challenger && !m.seat.side.empty()) m.stayer = m.seat.side;
-	else if (!stayed && !m.stayer.empty() && !other.empty()) m.stayer = other;
+	// (only for one come from the line, 10 Dec: the room's creator, alone at the table before its first challenger, is the
+	// holder without having been seated before; turned over, both sides took the other for the one who stays and the
+	// first match waited for player 1 to be pressed in. A holder whose game restarted keeps it too: never in the line)
+	else if (!stayed && m.from_line && !m.stayer.empty() && !other.empty()) m.stayer = other;
 	if (m.stayer != (m.holder == "a" || m.holder == "b" ? m.holder : "")) log("Rooms 2: the one who stays is side " + m.stayer + " (the holder as last heard: " + m.holder + ")");
 	if (!use_terms(m.seat.as, m.seat.them)) {   // (can't play this one: the lobby moves on when neither says started)
 		log("Rooms 2: the opponent's terms can't be played (" + m.seat.as + ")");
@@ -1432,13 +1439,18 @@ void Online::room2_leave(bool keep_watching)
 	} else if (r2_join && r2->step == 1) {
 		// (6g: left while its create or enter is on its way: the lobby makes the member all the same, a ghost holding a place
 		// (a seat) for 30 s. Its answer waited for on a thread of its own (the request's 10 s), the leave sent with it)
+		// (counted as a farewell while it waits, so a quit waits for it too; given up once the quit's wait is over: no
+		// thread started as the program ends)
+		online_detail::farewell_hold(+1);
 		std::thread([f = r2_join, url = lobby_url("/v2/room/leave")] {
-			for (int i = 0; i < 1200 && !f->done.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			for (int i = 0; i < 1200 && !f->done.load() && !online_detail::quitting_now(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			Value v;
-			if (!f->done.load() || f->reply.status != 200 || !vfnet::json::parse(f->reply.body, v)) return;
-			const std::string c = v["code"].str(), mid = v["mid"].str(), mkey = v["mkey"].str();
-			if (!online_detail::lobby_room_code(c) || !online_detail::lobby_key(mid, 0) || !online_detail::lobby_key(mkey, 32)) return;
-			online_detail::goodbye(url, "{\"code\":" + quote(c) + ",\"mid\":" + quote(mid) + ",\"mkey\":" + quote(mkey) + "}");
+			if (f->done.load() && !online_detail::quitting_now() && f->reply.status == 200 && vfnet::json::parse(f->reply.body, v)) {
+				const std::string c = v["code"].str(), mid = v["mid"].str(), mkey = v["mkey"].str();
+				if (online_detail::lobby_room_code(c) && online_detail::lobby_key(mid, 0) && online_detail::lobby_key(mkey, 32))
+					online_detail::goodbye(url, "{\"code\":" + quote(c) + ",\"mid\":" + quote(mid) + ",\"mkey\":" + quote(mkey) + "}");
+			}
+			online_detail::farewell_hold(-1);   // (after the goodbye's own count: never 0 in between)
 		}).detach();
 		log("Rooms 2: left before the lobby's answer to entering: the leave sent once it comes");
 	}

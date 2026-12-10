@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 
+// The debug and test switches below are read once: several sit on the per-frame widescreen path.
+#define ENV_ONCE(n) ([]() -> const char * { static const char *const v = getenv(n); return v; }())
+
 namespace naomi2 {
 
 namespace rend {
@@ -31,7 +34,7 @@ struct State
 	// real video RAM (the lockstep checks compare it), so they are laid over a copy of it for the textures; one is
 	// dropped once the game writes its own data there.
 	// (orig: the bytes it covers as video RAM had them when it was drawn; age: frames shown since)
-	struct Rtt { u32 addr; std::vector<u8> data; u64 under; std::vector<u8> orig; u32 age = 0; };
+	struct Rtt { u32 addr; std::vector<u8> data; std::vector<u8> orig; u32 age = 0; };
 	std::vector<Rtt> rtts;
 	size_t rtt_had = 0;   // (VF4_RTTLOG: the render(s) to a texture the last picture had laid over)
 	std::vector<u32> rtt_image;
@@ -352,7 +355,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				rt.erase(rt.begin() + i);
 				continue;
 			}
-			if (rend::hash_range(vram + r.addr, r.data.size()) != r.under)
+			// (the bytes compared, not hashed: the same test, exact, and several times faster on the harbour's every field)
+			if (r.orig.size() != r.data.size() || memcmp(vram + r.addr, r.orig.data(), r.orig.size()) != 0)
 			{
 				// The game wrote video RAM under it since it was drawn. All of it, or much (a new stage's textures where
 				// a reflection was): dropped, the game's own data seen. A little, while it's still being drawn every
@@ -375,7 +379,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					rt.erase(rt.begin() + i);
 					continue;
 				}
-				// (r.orig stays what was there as it was drawn; r.under is never it again, so it's checked each
+				// (r.orig stays what was there as it was drawn, not what's there now: so a kept one is checked each
 				// picture till it's drawn again or dropped)
 			}
 			i++;
@@ -584,7 +588,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		// together run the 4:3 width are stretched as one. VF4_WS_NOROWS=1 turns it off.
 		static thread_local std::vector<u8> row_full;
 		row_full.assign(sc.polys.size(), 0);
-		if (!getenv("VF4_WS_NOROWS"))
+		if (!ENV_ONCE("VF4_WS_NOROWS"))
 		{
 			std::vector<size_t> ps;
 			for (size_t i = 0; i < sc.polys.size(); i++)
@@ -621,7 +625,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					for (size_t b : row)
 					{
 						row_full[b] = 1;
-						if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: a strip in pieces: %zu, x %.0f..%.0f, y %.0f..%.0f\n", b, ext[b * 4], ext[b * 4 + 1], ext[b * 4 + 2], ext[b * 4 + 3]);
+						if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: a strip in pieces: %zu, x %.0f..%.0f, y %.0f..%.0f\n", b, ext[b * 4], ext[b * 4 + 1], ext[b * 4 + 2], ext[b * 4 + 3]);
 					}
 				}
 			}
@@ -674,7 +678,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					else if (x >= 639.5f) x = 640.f + xo;
 				}
 			}
-		if (const char *d = getenv("VF4_WSDBG"); d && atoi(d) >= 2)   // (VF4_WSDBG=2: every 2D polygon's extent too)
+		if (const char *d = ENV_ONCE("VF4_WSDBG"); d && atoi(d) >= 2)   // (VF4_WSDBG=2: every 2D polygon's extent too)
 			for (size_t i = 0; i < sc.polys.size(); i++)
 				if (!sc.polys[i].elan3d && ext[i * 4] < 1e29f)
 					fprintf(stderr, "ws: 2D poly %zu list %d tex %d x %.1f..%.1f y %.1f..%.1f\n", i, sc.polys[i].list, sc.polys[i].texture, ext[i * 4], ext[i * 4 + 1], ext[i * 4 + 2], ext[i * 4 + 3]);
@@ -683,12 +687,12 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			                                       // and the picture under it, the fly-in's, still covered)
 		const int cover = (int)std::count(cells, cells + 40 * 30, (u8)1);
 		full_picture = cover == 40 * 30;
-		if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: 2D cover %d of 1200 cells; background plane %s\n", cover, bg_first < sc.polys.size() && sc.polys[bg_first].texture ? "textured" : "untextured");
+		if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: 2D cover %d of 1200 cells; background plane %s\n", cover, bg_first < sc.polys.size() && sc.polys[bg_first].texture ? "textured" : "untextured");
 		// A 2D screen covering (nearly) all of 4:3 (the character selects): its backdrops, the 2D pictures at one
 		// depth that between them span the 4:3 screen's width (the sky, the grid over it, Final Tuned's fire), are
 		// widened to 16:9; what's on them (portraits, names, the faces) keeps its shape in the middle. Without a
 		// backdrop, a screen covered whole stays 4:3 (full_picture). VF4_WS_NOBACKDROP=1 turns it off.
-		if (cover >= 40 * 30 * 9 / 10 && !getenv("VF4_WS_NOBACKDROP"))
+		if (cover >= 40 * 30 * 9 / 10 && !ENV_ONCE("VF4_WS_NOBACKDROP"))
 		{
 			struct Layer { float z; uint64_t cols; bool picture; };
 			static thread_local std::vector<Layer> layers;
@@ -736,7 +740,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 						x = 320.f + (x - 320.f) * k;
 					}
 				}
-			if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: backdrop %d triangles widened (%zu depths)\n", widened, layers.size());
+			if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: backdrop %d triangles widened (%zu depths)\n", widened, layers.size());
 			if (widened)
 				full_picture = false;
 		}
@@ -747,7 +751,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		// shade at its distance out on the oval (an ellipse fitted to the picture), white inside, grey outside, so the
 		// oval carries on into the sides. VF4_WS_NOOVAL=1 turns it off.
 		bool oval_sides = false;
-		if (!getenv("VF4_WS_NOOVAL"))
+		if (!ENV_ONCE("VF4_WS_NOOVAL"))
 		{
 			std::vector<u32> tiles;
 			float tz = 0;
@@ -863,7 +867,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				for (int y = 60; y < 420; y += 20) { mid += lum(320, y); edges += (lum(8, y) + lum(631, y)) / 2; }
 				mid /= 18, edges /= 18;
 				const bool vignette = mid >= 200.f && mid - edges >= 30.f;
-				if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: big see-through tiles over the screen: middle %.0f, edges %.0f%s\n", mid, edges, vignette ? ", a vignette" : "");
+				if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: big see-through tiles over the screen: middle %.0f, edges %.0f%s\n", mid, edges, vignette ? ", a vignette" : "");
 				if (!vignette) not_key = key;
 				// the oval itself: a tilted ellipse fitted to where the shade crosses halfway between the middle and the
 				// edges (its centre, tilt, width and height the ones that put those crossings on one ellipse), then the
@@ -953,7 +957,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					for (int bi = 1; bi < NB; bi++)
 						if (shade[bi * 3] + shade[bi * 3 + 1] + shade[bi * 3 + 2] > shade[bi * 3 - 3] + shade[bi * 3 - 2] + shade[bi * 3 - 1])
 							for (int k = 0; k < 3; k++) shade[bi * 3 + k] = shade[(bi - 1) * 3 + k];
-					if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: the oval: centre %.0f,%.0f, tilt %.0f, height/width %.2f, %zu crossings, grey %.0f\n", ecx, ecy, eth * 57.3f, 1 / eq, pts.size(), shade[(NB - 1) * 3]);
+					if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: the oval: centre %.0f,%.0f, tilt %.0f, height/width %.2f, %zu crossings, grey %.0f\n", ecx, ecy, eth * 57.3f, 1 / eq, pts.size(), shade[(NB - 1) * 3]);
 					for (int side = 0; side < 2; side++)
 					{
 						const int ex = side ? 637 : 2, in = side ? -1 : 1;
@@ -1107,7 +1111,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					ext.insert(ext.end(), {xa, xb, 0.f, 480.f});
 				}
 				oval_sides = true;
-				if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: the title's oval carried into made sides (%zu tiles)\n", tiles.size());
+				if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: the title's oval carried into made sides (%zu tiles)\n", tiles.size());
 			}
 		}
 		// On those screens, 2D panels that meet the 4:3 screen's left or right edge (the VF4 select's white frame, the
@@ -1122,7 +1126,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			return std::any_of(list.begin(), list.end(), [&](const rend::Tri &t) { return sc.polys[t.poly].elan3d; });
 		});
 		const bool flat_bg = !any_3d && !(bg_first < sc.polys.size() && sc.polys[bg_first].texture);
-		const bool panels = cover >= 40 * 30 * 9 / 10 || (flat_bg && cover >= 40 * 30 * 8 / 10 && !getenv("VF4_WS_NOFLAT"));
+		const bool panels = cover >= 40 * 30 * 9 / 10 || (flat_bg && cover >= 40 * 30 * 8 / 10 && !ENV_ONCE("VF4_WS_NOFLAT"));
 		// (or a 2D picture on the 4:3 screen's edge, or past it: an Evolution attract card zoomed in, its tiles running
 		// off the screen and covering only part of it, for the card's sides below)
 		bool card_sides = false;   // (an attract card's sides made in its colour, below)
@@ -1133,7 +1137,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			edge_picture = !sc.polys[i].elan3d && sc.polys[i].texture && e[0] < 1e29f && e[3] - e[2] >= 40.f &&
 			               (e[0] <= 0.5f || e[1] >= 639.5f) && !(e[0] <= 0.5f && e[1] >= 639.5f);
 		}
-		if ((panels || glow || edge_picture) && !getenv("VF4_WS_NOEDGE"))
+		if ((panels || glow || edge_picture) && !ENV_ONCE("VF4_WS_NOEDGE"))
 		{
 			static thread_local std::vector<u8> done;
 			static thread_local std::vector<rend::Tri> out;
@@ -1144,7 +1148,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			// made a block of white in the side, where the panels behind it now carry on. VF4_WS_RIMS=1 carries it.
 			auto rim = [&](u32 pi, int side) {
 				const float *e = &ext[pi * 4];
-				if (!panels || getenv("VF4_WS_RIMS") || e[3] < 496.f || e[2] > 400.f) return false;
+				if (!panels || ENV_ONCE("VF4_WS_RIMS") || e[3] < 496.f || e[2] > 400.f) return false;
 				float pz = 0;
 				bool have = false;
 				for (int l : lists)
@@ -1173,7 +1177,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			card_tile.assign(sc.polys.size(), 0);
 			float card[3] = {0, 0, 0};
 			bool have_card = false;
-			if (!getenv("VF4_WS_NOCARD"))   // (3D may be behind it, hidden; a zoomed card covers only part of the screen)
+			if (!ENV_ONCE("VF4_WS_NOCARD"))   // (3D may be behind it, hidden; a zoomed card covers only part of the screen)
 			{
 				struct CardInfo { bool ok; float col[3]; u64 n; bool dark; };
 				static thread_local std::unordered_map<u64, CardInfo> seen_tex;   // (by decode: a texture looked at once)
@@ -1248,8 +1252,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				// (every tile on the edges a card's: a card on its own, not one picture among others)
 				have_card = cards > 0 && cards == tiles;
 				if (!have_card) std::fill(card_tile.begin(), card_tile.end(), (u8)0);
-				else if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: card dark pieces %d\n", (int)std::count(card_tile.begin(), card_tile.end(), (u8)2));
-				if (getenv("VF4_WSDBG") && cards) fprintf(stderr, "ws: card tiles %d of %d on the edges, colour %.0f %.0f %.0f%s\n", cards, tiles, card[0], card[1], card[2], have_card ? "" : " (not a card)");
+				else if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: card dark pieces %d\n", (int)std::count(card_tile.begin(), card_tile.end(), (u8)2));
+				if (ENV_ONCE("VF4_WSDBG") && cards) fprintf(stderr, "ws: card tiles %d of %d on the edges, colour %.0f %.0f %.0f%s\n", cards, tiles, card[0], card[1], card[2], have_card ? "" : " (not a card)");
 			}
 			for (int l : lists)
 			{
@@ -1317,7 +1321,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 						// (a detailed picture's edge, carried: its texels down the edge vary from one to the next (a photo, a
 						// stage's panorama), where a bar, a fill or a fade's barely change. Its sides would show smeared, so the
 						// picture is marked for the host's blurred sides: smear_sides. VF4_WS_NOSMEAR=1 leaves them carried)
-						if (!smear_sides && !(have_card && card_tile[pi]) && e[3] - e[2] >= 40.f && !getenv("VF4_WS_NOSMEAR"))
+						if (!smear_sides && !(have_card && card_tile[pi]) && e[3] - e[2] >= 40.f && !ENV_ONCE("VF4_WS_NOSMEAR"))
 							if (const rend::Texture *tx = st->tex.get(p.tcw, p.tsp, vram, frame.pvr); tx && !tx->texels.empty() && tx->lw[0] && tx->lh[0])
 							{
 								const rend::Vert &c0 = sc.verts[base], &c1 = sc.verts[base + 2];
@@ -1333,7 +1337,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 								// (8 to 22 of the 31: a picture. More is a fine pattern, a dither or a checker (the first VF4's
 								// attract profiles' header band: 27), whose carried texels read as the band going on)
 								const bool picture = jumps >= 8 && jumps <= 22;
-								if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: carried edge of poly %u side %d: %d jumps of %d%s; x %.0f..%.0f y %.0f..%.0f tex %ux%u list %d\n", pi, side, jumps, N - 1, picture ? " (a picture: blurred sides)" : "", e[0], e[1], e[2], e[3], tx->w, tx->h, p.list);
+								if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: carried edge of poly %u side %d: %d jumps of %d%s; x %.0f..%.0f y %.0f..%.0f tex %ux%u list %d\n", pi, side, jumps, N - 1, picture ? " (a picture: blurred sides)" : "", e[0], e[1], e[2], e[3], tx->w, tx->h, p.list);
 								if (picture) smear_sides = true;
 							}
 						// corners: base edge 0, base+1 wing 0, base+2 edge 1, base+3 wing 1; wound as the game's triangle
@@ -1362,7 +1366,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				}
 				src.swap(out);
 			}
-			if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: %d edge panels carried to the edge\n", added);
+			if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: %d edge panels carried to the edge\n", added);
 			edges_carried = added > 0 || oval_sides;
 			// (and over each side, in front, the card's colour: a card zoomed past the 4:3 screen's edge, as the name
 			// cards' big letters and the close-ups, has its own black run on into the sides, beyond what was meant to show)
@@ -1412,7 +1416,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		// background plane the card's colour, flat, the figures 3D in black over it. Widened, the 3D ran on into the sides,
 		// black over them; the sides take the card's colour over all, as the cards in tiles above, between the letterbox
 		// bars. VF4_WS_NOCARD=1 turns it off.
-		if (!card_sides && !getenv("VF4_WS_NOCARD") && bg_first < sc.polys.size() && !sc.polys[bg_first].texture)
+		if (!card_sides && !ENV_ONCE("VF4_WS_NOCARD") && bg_first < sc.polys.size() && !sc.polys[bg_first].texture)
 		{
 			float bg[3] = {0, 0, 0};
 			u32 bv = 0;
@@ -1461,7 +1465,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					sc.tris[rend::L_TRANS].push_back({{base, base + 1, base + 2}, pi, zf});
 					sc.tris[rend::L_TRANS].push_back({{base + 2, base + 1, base + 3}, pi, zf});
 				}
-				if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: a card of 3D figures: its sides %.2f %.2f %.2f, y %.0f..%.0f\n", bg[0], bg[1], bg[2], y0, y1);
+				if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: a card of 3D figures: its sides %.2f %.2f %.2f, y %.0f..%.0f\n", bg[0], bg[1], bg[2], y0, y1);
 			}
 		}
 		// With the game's aspect patched to the shape's its 3D comes squeezed into 640: widened back about the centre
@@ -1501,7 +1505,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			for (float &x : sc.mvtris[i].x) x = 320.f + (x - 320.f) * k;
 	}
 	// VF4_PICK=x,y lists the triangles over that pixel (a debugging aid)
-	if (const char *pk = getenv("VF4_PICK"))
+	if (const char *pk = ENV_ONCE("VF4_PICK"))
 	{
 		float px = 0, py = 0;
 		sscanf(pk, "%f,%f", &px, &py);
@@ -1558,7 +1562,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	// silhouette intro flashed pink sides every 6th frame (the frames its backdrop picture isn't sent) and the SEGA
 	// screen's sides went from black to white. VF4_WS_BLACK_SIDES=1: filled, as before.
 	bool sides_shown = full_picture && edges_carried;
-	if (xo && full_picture && !sides_shown && picture_z < 1e29f && bg_first < sc.polys.size() && !getenv("VF4_WS_BLACK_SIDES"))
+	if (xo && full_picture && !sides_shown && picture_z < 1e29f && bg_first < sc.polys.size() && !ENV_ONCE("VF4_WS_BLACK_SIDES"))
 	{
 		const rend::Tri *bt = nullptr;
 		for (const rend::Tri &t : sc.tris[rend::L_OPAQUE])
@@ -1604,7 +1608,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					sc.tris[rend::L_TRANS].push_back({{base + 2, base + 1, base + 3}, pi, key});
 				}
 				sides_shown = true;
-				if (getenv("VF4_WSDBG")) fprintf(stderr, "ws: sides show the background plane (picture depth %g; plane %08X %08X, colour %.2f %.2f %.2f %.2f)\n", picture_z, p.isp, p.tsp, a.col[0], a.col[1], a.col[2], a.col[3]);
+				if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: sides show the background plane (picture depth %g; plane %08X %08X, colour %.2f %.2f %.2f %.2f)\n", picture_z, p.isp, p.tsp, a.col[0], a.col[1], a.col[2], a.col[3]);
 			}
 		}
 	}
@@ -1707,7 +1711,7 @@ void Renderer::render_to_texture(const Ta::Frame &frame, const uint8_t *vram, co
 	int h = std::min<int>((((tc >> 16) & 15) + 1) * 32, (int)((pvr[rend::R_FB_Y_CLIP / 4] >> 16) & 0x7FF) + 1);
 	if (w <= 0 || h <= 0)
 		return;
-	if (getenv("VF4_RTTDBG")) fprintf(stderr, "rtt %dx%d at %06X\n", w, h, pvr[0x60 / 4] & 0xFFFFFF);
+	if (ENV_ONCE("VF4_RTTDBG")) fprintf(stderr, "rtt %dx%d at %06X\n", w, h, pvr[0x60 / 4] & 0xFFFFFF);
 	u32 ctrl = pvr[0x48 / 4], addr = pvr[0x60 / 4] & 0xFFFFFF;
 	u32 stride = (pvr[0x4C / 4] & 0x1FF) * 8;
 	if (stride == 0) stride = (u32)w * 2;
@@ -1727,7 +1731,6 @@ void Renderer::render_to_texture(const Ta::Frame &frame, const uint8_t *vram, co
 	pd.stride = stride;
 	pd.r.addr = addr;
 	pd.r.data.assign(vram + addr, vram + addr + bytes);   // (as they are now: the frame's video RAM may be gone by the finish)
-	pd.r.under = rend::hash_range(pd.r.data.data(), bytes);
 	pd.r.orig = pd.r.data;
 	pd.r.age = 0;
 	if (gpu && st->gpu)   // (on the GPU, as the screen: the CPU's rasterizer was most of a frame's drawing on the stages with reflections)
@@ -1752,14 +1755,14 @@ void Renderer::finish_rtt()
 	if (!pd.on)
 		return;
 	pd.on = false;
-	if (getenv("VF4_RTTLOG") && st->gpu && st->gpu->in_flight() > 1)
+	if (ENV_ONCE("VF4_RTTLOG") && st->gpu && st->gpu->in_flight() > 1)
 		fprintf(stderr, "rttlog: %d of the GPU's in flight as a render to a texture is finished: the oldest taken may not be it\n", st->gpu->in_flight());
 	// (its own picture and any before it: not the screens put in flight after it)
 	if (gpu && st->gpu)
 		while (st->gpu->in_flight() > std::max(0, st->after_rtt)) st->gpu->finish_one();
 	st->after_rtt = 0;
 	const auto &img = st->rtt_image;
-	if (getenv("VF4_RTTDBG")) fprintf(stderr, "rtt image %016llx\n", (unsigned long long)rend::hash_range((const u8 *)img.data(), img.size() * 4));
+	if (ENV_ONCE("VF4_RTTDBG")) fprintf(stderr, "rtt image %016llx\n", (unsigned long long)rend::hash_range((const u8 *)img.data(), img.size() * 4));
 	rend::State::Rtt r = std::move(pd.r);
 	const u32 addr = r.addr;
 	const size_t bytes = r.data.size();

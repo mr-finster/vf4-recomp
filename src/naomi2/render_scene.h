@@ -79,6 +79,43 @@ inline float tri_zkey(float a, float b, float c)
 	return (a == a && b == b && c == c) ? z : -1e30f;
 }
 
+// The translucent triangles in key order, ties kept in list order: the order std::stable_sort by zkey gives, in
+// three radix passes of 11 bits instead of a merge sort (about a tenth of the GPU path's time in a fight). The keys
+// are never NaN (tri_zkey), and -0 and +0, equal to the merge sort, are made one key here, so the orders match.
+inline void sort_by_zkey(std::vector<Tri> &v, std::vector<Tri> &tmp)
+{
+	const size_t n = v.size();
+	if (n < 2) return;
+	auto key = [](float f) {
+		u32 b;
+		std::memcpy(&b, &f, 4);
+		if ((b & 0x7FFFFFFFu) == 0) b = 0;
+		return (b & 0x80000000u) ? ~b : b | 0x80000000u;
+	};
+	static thread_local u32 cnt[3][2048];
+	std::memset(cnt, 0, sizeof cnt);
+	for (const Tri &t : v)
+	{
+		const u32 k = key(t.zkey);
+		cnt[0][k & 2047]++;
+		cnt[1][(k >> 11) & 2047]++;
+		cnt[2][k >> 22]++;
+	}
+	tmp.resize(n);
+	Tri *src = v.data(), *dst = tmp.data();
+	for (int p = 0; p < 3; p++)
+	{
+		const int sh = p * 11;
+		u32 *c = cnt[p];
+		if (c[key(src[0].zkey) >> sh & 2047] == n) continue;   // (one bucket: the pass changes nothing)
+		u32 sum = 0;
+		for (int b = 0; b < 2048; b++) { const u32 x = c[b]; c[b] = sum; sum += x; }
+		for (size_t i = 0; i < n; i++) dst[c[key(src[i].zkey) >> sh & 2047]++] = src[i];
+		std::swap(src, dst);
+	}
+	if (src != v.data()) std::memcpy(v.data(), src, n * sizeof(Tri));
+}
+
 // Modifier volume triangle, already projected
 struct MvTri
 {
@@ -277,6 +314,8 @@ private:
 	void ich_modvol(const u8 *p, u32 vsz, u32 count);
 	struct Batch;
 	static std::vector<Batch> &batch_list();
+	static void batch_buffers(Batch &b);   // (a new batch's lists: last frame's, emptied)
+	static void drop_batches();
 	void run_batch(Batch &b) const;
 	void run_batches();
 	bool have_matrix = false;
@@ -344,7 +383,7 @@ public:
 	struct Overlay { u32 addr; const std::vector<u8> *data; };
 	std::vector<Overlay> overlays;
 	std::vector<u8> scratch;
-	void new_frame() { frame++; checked.clear(); }
+	void new_frame() { frame++; checked.clear(); last = nullptr; }
 	u64 decoded = 0;
 	// Recoloured as decoded (recolour.h): set before a frame; a change decodes every texture again
 	void set_recolours(const TexRecolours &r) { if (r != recolours) { recolours = r; recolour_gen++; } }
@@ -359,6 +398,8 @@ private:
 	void recolour(Texture &t);
 	std::unordered_map<u64, Texture> map;
 	std::unordered_map<u64, const Texture *> checked;   // already validated this frame
+	u64 last_key = 0;                    // the last one asked for, this frame (polygons in a row often share one)
+	const Texture *last = nullptr;
 	std::vector<u32> twx, twy;   // (decoding: a level's twiddled index parts)
 	u32 frame = 0;
 };

@@ -505,6 +505,8 @@ T(CELL_JITTER, "抖動")
 T(CELL_RB_AVG, "回滾均值")
 T(CELL_AHEAD, "領先")
 T(CELL_FRAME, "幀")
+T(CELL_THEM_BEHIND, "對手電腦跟不上")
+T(CELL_ME_BEHIND, "本機跟不上")
 T(CELL_WATCHING, "觀戰")
 T(CELL_WATCHING_N, "觀戰 \xC2\xB7 {n}")
 

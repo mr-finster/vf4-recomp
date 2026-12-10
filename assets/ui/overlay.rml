@@ -69,6 +69,7 @@
 		#net .c.direct { color: #8fe08a; }
 		#net .c.relay { color: #ffd23f; }
 		#net .c.lost { color: #ff6b5a; border-color: #ff6b5a80; }
+		#net .c.slow .v { left: 0; right: 0; text-align: center; font-size: 10dp; letter-spacing: 1dp; color: #8fa0d0; }   /* (which PC slows the match: quiet, a label's look) */
 		/* how many watch the match (drawn only), and a watched match's players and score */
 		#net .c.eye .v { color: #ffd23f; }
 		#net .c.mid .v { left: 0; right: 0; text-align: center; }

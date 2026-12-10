@@ -505,6 +505,8 @@ T(CELL_JITTER, "ジッター")
 T(CELL_RB_AVG, "RB平均")
 T(CELL_AHEAD, "先行")
 T(CELL_FRAME, "フレーム")
+T(CELL_THEM_BEHIND, "相手のPCが遅れています")
+T(CELL_ME_BEHIND, "このPCが遅れています")
 T(CELL_WATCHING, "観戦")
 T(CELL_WATCHING_N, "観戦 \xC2\xB7 {n}")
 

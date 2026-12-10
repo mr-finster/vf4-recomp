@@ -465,7 +465,7 @@ private:
 	std::vector<PS> ps;
 	std::vector<u32> idx;
 	std::vector<Run> runs[3];
-	std::vector<Tri> sorted;
+	std::vector<Tri> sorted, sort_tmp;
 	std::vector<float> mvdata;
 
 	id<MTLBuffer> ensure(id<MTLBuffer> b, size_t bytes)
@@ -652,7 +652,7 @@ private:
 		// Triangles per pass, as the CPU bins them: on screen, every 1/w positive, x sane; culled by winding.
 		// Each is sent starting from its third vertex (flat shading takes the third vertex's colours).
 		sorted = sc.tris[L_TRANS];
-		std::stable_sort(sorted.begin(), sorted.end(), [](const Tri &a, const Tri &b) { return a.zkey < b.zkey; });
+		sort_by_zkey(sorted, sort_tmp);
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		float maxz = 0;

@@ -131,9 +131,10 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 	u32 addr = (tcw & 0x1FFFFF) << 3;
 	u64 key = (u64)tcw << 32 | (tsp & 0x3F) | (pal ? (u64)(pvr[R_PAL_RAM_CTRL / 4] & 3) << 8 : 0)
 		| (stride ? (u64)(pvr[R_TEXT_CONTROL / 4] & 31) << 12 : 0);
+	if (last && key == last_key) return last;
 	auto it = checked.find(key);
 	if (it != checked.end())
-		return it->second;
+		return last_key = key, last = it->second;
 
 	u32 stride_w = stride ? (pvr[R_TEXT_CONTROL / 4] & 31) * 32 : w;
 	if (stride_w == 0) stride_w = w;
@@ -180,6 +181,7 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 	Texture &t = map[key];
 	t.stamp = frame;
 	checked[key] = &t;
+	last_key = key, last = &t;
 	if (t.hash == hsh && !t.texels.empty())
 	{
 		if (tap) tap_one(key, tcw, tsp, t);

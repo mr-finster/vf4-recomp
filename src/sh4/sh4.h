@@ -195,6 +195,7 @@ extern OpTiming op_timing[0x10000];
 void fpu_ftrc(State &s, u32 n);
 void fpu_fsqrt(State &s, u32 n);
 void fpu_fsca(State &s, u32 n);
+void fpu_fsrra(State &s, u32 n);
 void fpu_fipr(State &s, u32 n);
 void fpu_ftrv(State &s, u32 n);
 void fpu_fmac(State &s, u32 n, u32 m);

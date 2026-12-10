@@ -17,7 +17,7 @@ namespace vf4net {
 
 // The online version: what the handshake compares. Two builds with the same one must run a match identically, so it
 // changes only with what a match depends on: the core, the recompiler, this adapter or src/net's protocol.
-inline constexpr const char *NET_VERSION = "vf4-online-26";
+inline constexpr const char *NET_VERSION = "vf4-online-27";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back

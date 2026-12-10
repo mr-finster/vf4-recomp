@@ -45,7 +45,8 @@ const GameAspect DISC_ASPECTS[] = {
 
 std::vector<uint32_t> aspect_offsets(const Board &board)
 {
-	if (const char *e = getenv("VF4_WS_OFFS"))       // for finding them: hex offsets, comma-separated
+	static const char *const ws_offs = getenv("VF4_WS_OFFS");   // (read once: this runs every field)
+	if (const char *e = ws_offs)       // for finding them: hex offsets, comma-separated
 	{
 		std::vector<uint32_t> v;
 		for (const char *q = e; *q;)
@@ -1375,7 +1376,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		memcpy(w, r + 0x4AA28, 4);
 		if (w[0] == 0xA1E6 && w[1] == 0x0009) { const uint16_t to_sound = 0xA10E; ram_set(board, 0x4AA28, &to_sound, 2); }
 	}
-	if (a.format == 4 && !getenv("VF4_RENEW_SHOWN"))
+	if (a.format == 4 && !([]() -> const char * { static const char *const v = getenv("VF4_RENEW_SHOWN"); return v; }()))
 	{
 		static const uint16_t was[] = {0x6483, 0xD118, 0x410B};
 		uint16_t now[3];
@@ -1383,6 +1384,13 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		memcpy(now, r + 0x82EC0, sizeof now);
 		memcpy(&to, r + 0x82F24, 4);
 		if (memcmp(now, was, sizeof was) == 0 && to == 0x0C084AA0) { const uint16_t nop = 0x0009; ram_set(board, 0x82EC4, &nop, 2); }
+		// (and the renewal mode a card with 9 plays or fewer left is put in at the select, 「カード更新モード」 under its
+		// records: plays is the games played here, so every card under 10 games had it. The select (0x0C04A0C0) reads
+		// the card's plays (mov.w @r1,r2; mov #9,r1; cmp/gt r1,r2; bt to the normal call, 0x0C04A100); the 9 made -1, so
+		// every card takes the normal call)
+		uint16_t chk[4];
+		memcpy(chk, r + 0x4A0C4, sizeof chk);
+		if (chk[0] == 0x6211 && chk[1] == 0xE109 && chk[2] == 0x3217 && chk[3] == 0x8919) { const uint16_t any = 0xE1FF; ram_set(board, 0x4A0C6, &any, 2); }
 	}
 
 
@@ -2246,14 +2254,14 @@ void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 		{
 			uint32_t p;
 			memcpy(&p, r + at, 4);
-			if (p != ours) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: reset seen\n"); t = Vf4ChallengeText(); break; }   // (a reset: the game's own back)
+			if (p != ours) { if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: reset seen\n"); t = Vf4ChallengeText(); break; }   // (a reset: the game's own back)
 		}
 	if (on && !t.on)
 	{
-		if (chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A) != CHLG_FNV) { static int k; if (getenv("VF4_CHLG_DBG") && !(k++ % 300)) fprintf(stderr, "chlg: fp %08x\n", chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A)); return; }
+		if (chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A) != CHLG_FNV) { static int k; if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }()) && !(k++ % 300)) fprintf(stderr, "chlg: fp %08x\n", chlg_fnv(r + CHLG_A, CHLG_B - CHLG_A)); return; }
 		std::map<uint32_t, std::string> en;
 		for (const ChlgLine &l : CHLG_EN) en[l.at] = l.en;
-		if (getenv("VF4_CHLG_DBG")) for (const ChlgLine &l : CHLG_EN) { const size_t jn = strlen((const char *)r + l.at), n = strlen(l.en); fprintf(stderr, "chlg: width %x %zu/%zu%s %s\n", l.at, n, jn, n > jn ? " WIDER" : "", l.en); }   // (the half-width font: a byte each, so more bytes than the Japanese is wider on screen)
+		if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) for (const ChlgLine &l : CHLG_EN) { const size_t jn = strlen((const char *)r + l.at), n = strlen(l.en); fprintf(stderr, "chlg: width %x %zu/%zu%s %s\n", l.at, n, jn, n > jn ? " WIDER" : "", l.en); }   // (the half-width font: a byte each, so more bytes than the Japanese is wider on screen)
 		auto start_of = [r](uint32_t a) { while (a > CHLG_A && r[a - 1]) a--; return a; };
 		std::vector<std::pair<uint32_t, uint32_t>> ptrs;   // (place, target)
 		std::set<uint32_t> starts;
@@ -2278,7 +2286,7 @@ void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 				memcpy(&w, r + i, 4);
 				const uint32_t o = w & 0xFFFFFF;
 				if ((w >> 24) != 0x0C || en.count(o)) continue;
-				for (auto [s, n] : places) if (o >= s && o < s + n) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: stray %x -> %x\n", i, o); return; }
+				for (auto [s, n] : places) if (o >= s && o < s + n) { if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: stray %x -> %x\n", i, o); return; }
 			}
 		std::vector<std::string> own;
 		for (auto &[a, s] : en)
@@ -2296,7 +2304,7 @@ void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 			const uint32_t n = uint32_t(s.size()) + 1;
 			std::pair<uint32_t, uint32_t> *best = nullptr;
 			for (auto &pl : room) if (pl.second >= n && (!best || pl.second < best->second)) best = &pl;
-			if (!best) { if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: no room %s\n", s.c_str()); return; }
+			if (!best) { if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: no room %s\n", s.c_str()); return; }
 			put[s] = best->first, best->first += n, best->second -= n;
 		}
 		auto where_of = [&](const std::string &s) -> uint32_t {
@@ -2320,7 +2328,7 @@ void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 			t.ptrs.push_back({i, was}), t.ours.push_back({i, p});
 		}
 		t.on = true;
-		if (getenv("VF4_CHLG_DBG")) fprintf(stderr, "chlg: on, %zu pointers\n", t.ptrs.size());
+		if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: on, %zu pointers\n", t.ptrs.size());
 	}
 	else if (!on && t.on)
 	{

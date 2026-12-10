@@ -114,6 +114,8 @@ void log(const std::string &t) { log_line(t); }
 bool lobby_key(const std::string &s, size_t n);
 bool lobby_room_code(const std::string &s);
 void goodbye(const std::string &url, const std::string &body);   // (a farewell: counted, a quit waits a moment for it)
+void farewell_hold(int d);   // (+1 / -1: a thread that may send a goodbye later, counted as one so a quit waits for it)
+bool quitting_now();         // (flush's time up: a waiting thread gives up)
 } // namespace online_detail
 
 
@@ -140,6 +142,8 @@ static void farewell(const std::string &url, const std::string &body)
 	std::thread([url, body] { vfnet::http::request("POST", url, body, 5000); farewells--; }).detach();
 }
 void online_detail::goodbye(const std::string &url, const std::string &body) { farewell(url, body); }
+void online_detail::farewell_hold(int d) { farewells += d; }
+bool online_detail::quitting_now() { return quitting.load(); }
 
 void Online::flush(int ms)
 {
@@ -2455,6 +2459,7 @@ void Online::poll(double t)
 	}
 	if (moved_direct && ph == Phase::playing && room && room->via_relay()) {   // (the direct way gone quiet: the relay's again)
 		moved_direct = false;
+		local_slow = rooms && room->local_blocked();   // (the relay again: its "slow because of this Mac's local network" note too, as at the start)
 		log_line("back on the relay, " + mask(room->way()) + ": " + room->report(mask));
 	}
 	// the connection in the log every 10 s of a match (what a report needs: the ping, the rollbacks, the waits)
@@ -2916,6 +2921,22 @@ bool Online::connection(game_menu::net_cells &c, bool detailed) const
 	}
 	const int worst = std::max(c.delay, c.rollback);
 	c.level = c.interrupted || worst > 10 || stalls_per_s > 10 ? 2 : worst > 7 || stalls_per_s > 3 ? 1 : 0;
+	// (which PC slows the match, 10 Dec: a match goes at the slower one's pace, and testers took the other's PC for their
+	// own. Kept strict (the owner: no false alarms): this side 4 frames or more ahead and held back for the other over 3
+	// frames' time a second: theirs; 4 or more behind: this one's. A cell in the connection display only, never a toast;
+	// shown once it's gone on 5 s without a break, kept till it's been gone 5 s, so a hitch, a delay change or a
+	// rollback neither shows it nor blinks it; VF4PLAY_TEST_BEHIND=1|2)
+	{
+		const int sign = stt.lead >= 4 && stalls_per_s > 3 ? 1 : stt.lead <= -4 ? 2 : 0;
+		if (sign != behind_was) { behind_was = sign; behind_since = now; }
+		if (sign && now - behind_since >= 5000) { behind_shown = sign; behind_clear_since = -1; }
+		else if (sign != behind_shown && behind_shown) {
+			if (behind_clear_since < 0) behind_clear_since = now;
+			else if (now - behind_clear_since >= 5000) behind_shown = 0;
+		}
+		static const char *test_behind = getenv("VF4PLAY_TEST_BEHIND");
+		c.behind = test_behind ? atoi(test_behind) : c.interrupted ? 0 : behind_shown;
+	}
 	if ((c.detailed = detailed)) {
 		c.jitter = stt.jitter_ms;
 		c.rb_avg = stt.rollbacks ? double(stt.resim_frames) / double(stt.rollbacks) : 0.0;

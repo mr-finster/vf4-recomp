@@ -74,7 +74,7 @@ struct Ctx
 	std::vector<std::vector<u32>> bins[3];
 	std::vector<u32> mvbins_dummy;
 	const std::vector<Tri> *lists[3];
-	std::vector<Tri> sorted_tr;
+	std::vector<Tri> sorted_tr, sort_tmp;
 };
 
 inline int wrap(int i, int n, bool clamp, bool flip)
@@ -670,7 +670,7 @@ void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 
 
 	// Translucent triangles back to front (smallest 1/w first), stable
 	cx.sorted_tr = sc.tris[L_TRANS];
-	std::stable_sort(cx.sorted_tr.begin(), cx.sorted_tr.end(), [](const Tri &a, const Tri &b) { return a.zkey < b.zkey; });
+	sort_by_zkey(cx.sorted_tr, cx.sort_tmp);
 	cx.lists[0] = &sc.tris[L_OPAQUE];
 	cx.lists[1] = &sc.tris[L_PUNCH];
 	cx.lists[2] = &cx.sorted_tr;

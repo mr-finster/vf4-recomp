@@ -213,7 +213,7 @@ struct Config
 	bool arcade = false;                // Play style: Arcade (coins and credits) or PC (Start puts a credit in)
 	int cabinet = 2;                    // Game > Cabinet: its players, 1 or 2 (set in the EEPROM each start)
 	int shape = 3;                      // Display > Picture shape: 0 Fit (the window's), 1 4:3, 2 16:10, 3 16:9, 4 21:9 (shapes.h's, one on)
-	// render scale (1-6, as VF1-VF3's); 0: none chosen yet, the one that fits the window worked out at each start
+	// render scale (1-6, as VF1-VF3's); 0: none chosen yet, 2x at each start
 	// (scale_auto: so, and saved as 0 till the player chooses one)
 	int scale = 0;
 	bool scale_auto = false;
@@ -996,6 +996,7 @@ int main(int argc, char **argv)
 	bool unl_dirty = false;
 	bool art_lost = false;   // (the renderer lost its textures: the card panels' graphics loaded again)
 	bool emblems_lost = false;   // (and the emblems' sheet)
+	bool blur_lost = false;      // (and the stage select's blurred sides' two small targets)
 	// The log: what the program says, to log.txt in the data folder when it isn't run from a terminal (the last three
 	// runs' kept as log.1-3.txt, so a match's report survives the game being opened again); Game > Log file off, none
 	if (!cfg.log)
@@ -1771,21 +1772,14 @@ int main(int argc, char **argv)
 	std::atomic<bool> smooth_busy{false};
 	// The governor's step: 0 as set; 1 the in-betweens off (smooth_busy); 2 on, the drawing resolution one lower each
 	std::atomic<int> gov_level{0};
-	// Render scale none chosen yet (as VF1-VF3's): the one that fits the window (its height over the game's 480 lines),
-	// at least 2x, at most 4x with 8 cores, 3x with 6, else 2x (5x and 6x only when chosen); worked out at each start
-	// till the player chooses one
+	// Render scale none chosen yet: 2x (10 Dec, the owner: VF4's own textures are already high resolution and 2x looks
+	// right; testers' slower PCs fell behind at the 3-4x VF1-VF3's rule picked from the window and the cores). Saved as
+	// 0 till the player chooses one
 	cfg.scale_auto = cfg.scale <= 0;
 	if (cfg.scale_auto)
 	{
-		int pw = 0, ph = 0;
-		SDL_GetWindowSizeInPixels(win, &pw, &ph);
-		if (cfg.fullscreen)
-			if (const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()))
-				pw = int(dm->w * dm->pixel_density), ph = int(dm->h * dm->pixel_density);
-		const int cores = int(std::thread::hardware_concurrency());
-		const int most = cores >= 8 ? 4 : cores >= 6 ? 3 : 2;
-		cfg.scale = std::clamp(int(std::ceil(ph / 480.0 - 0.1)), 2, most);
-		fprintf(stderr, "render scale: %dx, the one that fits the window (%d lines; none chosen yet)\n", cfg.scale, ph);
+		cfg.scale = 2;
+		fprintf(stderr, "render scale: 2x (none chosen yet)\n");
 	}
 	std::atomic<int> a_scale{cfg.scale};
 	std::atomic<int> a_aa{cfg.aa};
@@ -1839,7 +1833,21 @@ int main(int argc, char **argv)
 	// time (a Windows tester's attract mode lagged at a 60 limit with vsync on, better with it off). A Mac's Metal only
 	// schedules its present: as it was. (Tests: VF4PLAY_OWN_PACE=1 the same on a Mac, =0 not off it.)
 	bool own_pace = false;
+	// (an online match, played or watched, 10 Dec: the presents never wait for the screen (a frame a little late took
+	// a whole refresh more, 30 a second on a slower PC: the match's own steps run on this thread between presents),
+	// paced by the clock instead, and at most the game's own pictures a second (picture_cap))
+	bool net_pace = false;
 	auto set_vsync = [&](bool on) {   // (Display > V-Sync: off, the loop paces itself by the clock)
+		if (net_pace)
+		{
+			SDL_SetRenderVSync(ren, 0);
+			per_refresh = 0;
+			const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+			own_pace = on && dm && dm->refresh_rate > 0;
+			fprintf(stderr, "an online match: presented without waiting for the screen, %s, the game's pictures a second at most\n",
+			        own_pace ? "paced to its refresh by the clock" : "paced by the clock");
+			return;
+		}
 		static const char *op = getenv("VF4PLAY_OWN_PACE");
 #ifdef __APPLE__
 		const bool shared_lock = op && atoi(op) != 0;
@@ -1882,6 +1890,9 @@ int main(int argc, char **argv)
 	// parked: the core has stopped)
 	bool park = false, parked = false;
 	std::atomic<bool> unseen{false};   // (a field run again after a rollback, or the match's boot: no picture)
+	// (an online match played or watched: the game never waits for the drawing; tests: VF4PLAY_TEST_NET_DRAW=1 the same
+	// offline, as a slower PC's drawing on a stage with a reflection)
+	std::atomic<bool> a_net{getenv("VF4PLAY_TEST_NET_DRAW") != nullptr};
 	std::atomic<bool> rolled_back{false};   // (fields run again since the last picture: the next one's a jump, no in-betweens to it)
 	int64_t ticks = ahead;            // fields the display has asked for so far
 	bool lock_drawing = false;        // (a job taken and not yet done: VF4PLAY_LOCKSTEP waits for it)
@@ -2312,6 +2323,38 @@ int main(int argc, char **argv)
 				}
 				else
 					i++;
+			}
+			// (an online match, 10 Dec: the game never waits for the drawing, a slower PC's drawing having slowed the
+			// match for both players on a stage with a reflection. A render to a texture not begun goes when a newer one to
+			// the same place is waiting (the newer has it all), the drawing's own copy of video RAM, never the game's: a
+			// reflection a field late on that PC, the game in time. One to a place drawn once is never dropped)
+			if (a_net.load() && jobs.size() >= 2)
+				for (size_t i = 0; i + 1 < jobs.size() && jobs.size() >= 2;)
+				{
+					const u32 to = jobs[i]->frame.pvr[0x60 / 4] & 0xFFFFFF;
+					bool newer = false;
+					for (size_t k = i + 1; k < jobs.size() && !newer; k++)
+						newer = (jobs[k]->frame.pvr[0x60 / 4] & 0x1000000) && (jobs[k]->frame.pvr[0x60 / 4] & 0xFFFFFF) == to;
+					if (newer && !jobs[i]->warm && !jobs[i]->redraw)
+					{
+						spare_jobs.push_back(std::move(jobs[i]));
+						jobs.erase(jobs.begin() + long(i));
+						pictures_skipped++;
+					}
+					else
+						i++;
+				}
+			if (a_net.load() && jobs.size() >= 2 && (f.pvr[0x60 / 4] & 0x1000000))   // (the newest is this one: the one waiting goes)
+			{
+				const u32 to = f.pvr[0x60 / 4] & 0xFFFFFF;
+				for (size_t i = jobs.size(); i-- > 0;)
+					if ((jobs[i]->frame.pvr[0x60 / 4] & 0xFFFFFF) == to && !jobs[i]->warm && !jobs[i]->redraw)
+					{
+						spare_jobs.push_back(std::move(jobs[i]));
+						jobs.erase(jobs.begin() + long(i));
+						pictures_skipped++;
+						break;
+					}
 			}
 			cv.wait(lk, [&] { return jobs.size() < 2 || quit; });
 		}
@@ -2928,7 +2971,10 @@ int main(int argc, char **argv)
 	// (Screen's: the screen's rate up to 144, so a 240 Hz screen isn't asked for 240 pictures a second: at 6x a
 	// tester's fell far behind there, fine at 120. Off: none.)
 	auto screen_cap = [&] { return std::min(screen_hz(), 144.0); };
-	auto picture_cap = [&] { return cfg.frame_limit < 0 ? screen_cap() : cfg.frame_limit > 0 ? double(cfg.frame_limit) : 1e9; };
+	auto picture_cap = [&] {
+		const double cap = cfg.frame_limit < 0 ? screen_cap() : cfg.frame_limit > 0 ? double(cfg.frame_limit) : 1e9;
+		return net_pace ? std::min(cap, field_rate.load()) : cap;   // (an online match: the game's own pictures a second at most)
+	};
 	// (the presents' pace: the frame limit's, and with own_pace the screen's refresh at most, vsync's stand-in)
 	auto pace_cap = [&] { return own_pace ? std::min(picture_cap(), screen_hz()) : picture_cap(); };
 	// The pictures the screen takes a second with vsync, as measured at the presents (0: the screen's own rate). A Mac in
@@ -3415,7 +3461,8 @@ int main(int argc, char **argv)
 				fflush(dump);
 			}
 		}
-		if (getenv("VF4PLAY_TEST_LOG"))   // (test: the screen's draws and the preview's new pictures, every 2 s)
+		static const bool test_log = getenv("VF4PLAY_TEST_LOG") != nullptr;   // (read once: this runs every frame)
+		if (test_log)   // (test: the screen's draws and the preview's new pictures, every 2 s)
 		{
 			preview_draws++;
 			const uint64_t now = SDL_GetTicks();
@@ -5049,6 +5096,7 @@ int main(int argc, char **argv)
 				menu.textures_lost();
 				art_lost = true;   // (the card panels' graphics too)
 				emblems_lost = true;
+				blur_lost = true;
 				if (tex) { SDL_DestroyTexture(tex); tex = nullptr; tex_w = tex_h = 0; }
 			}
 			if (e.type == SDL_EVENT_JOYSTICK_ADDED) give_unknown_sticks();   // (a gamepad's added event follows for one given a layout)
@@ -5623,6 +5671,10 @@ int main(int argc, char **argv)
 			else
 				queue_avg = -1;
 		}
+		// (smooth motion's in-betweens not in an online match, as VF1-VF3's: a picture between two frames a rollback may
+		// yet change, and the in-betweens' drawing time better spent on the match's frames on a slower machine)
+		const bool smooth_now = cfg.smooth && !match_on;
+		if (const bool net = match_on || online.watching(); net != net_pace) { net_pace = net; a_net = net || getenv("VF4PLAY_TEST_NET_DRAW"); set_vsync(cfg.vsync); }
 		double pic_rate = 0;
 		{
 			const double fr = field_rate.load(), cap = pace_cap();
@@ -5630,7 +5682,7 @@ int main(int argc, char **argv)
 			const double real = presents_apart > 0 ? 1 / presents_apart : 0, passes = passes_apart > 0 ? 1 / passes_apart : 0;
 			double want = per_refresh && real > 0 && std::fabs(real / base - 1) < 0.02 ? real : base;
 			if (passes > 0 && passes < want * 0.95) want = passes;   // (the passes come no faster: one picture each)
-			if (cfg.smooth && !smooth_busy && !lockstep && !a_ff && want >= 0.9 * fr)   // (Tab: as before, the fields as fast as they go)
+			if (smooth_now && !smooth_busy && !lockstep && !a_ff && want >= 0.9 * fr)   // (Tab: as before, the fields as fast as they go)
 				pic_rate = std::min(4 * fr, want);
 			a_pic_rate = pic_rate;
 			if (pic_rate > 0)   // (pictures a field, for the governor, Customise's preview and the log: 2 at 120 Hz)
@@ -5674,7 +5726,7 @@ int main(int argc, char **argv)
 		else
 		{
 			const double rate = std::min(per_refresh ? present_hz() : 1e9, pace_cap() < 1e8 ? pace_cap() : screen_hz());
-			const int k = cfg.smooth ? std::clamp(int(rate / field_rate.load() + 0.15), 1, 4) : 1;
+			const int k = smooth_now ? std::clamp(int(rate / field_rate.load() + 0.15), 1, 4) : 1;
 			if (k != a_pictures) a_pictures = k, sub_phase = 0;
 			const int kk = smooth_busy ? 1 : k;
 			auto now = clk::now();
@@ -5919,6 +5971,13 @@ int main(int argc, char **argv)
 			if (img.blur_sides && tex_h > 0 && tex_w * 3 > tex_h * 4)
 			{
 				static SDL_Texture *small1 = nullptr, *small2 = nullptr;
+				if (blur_lost)   // (the device reset: made again, as the window's own textures are)
+				{
+					if (small1) SDL_DestroyTexture(small1);
+					if (small2) SDL_DestroyTexture(small2);
+					small1 = small2 = nullptr;
+					blur_lost = false;
+				}
 				if (!small1) small1 = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 128, 96);
 				if (!small2) small2 = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 24, 18);
 				if (small1 && small2)

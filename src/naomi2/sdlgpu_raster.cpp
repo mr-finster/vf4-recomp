@@ -370,7 +370,7 @@ private:
 	std::vector<PS> ps;
 	std::vector<u32> idx;
 	std::vector<Run> runs[3];
-	std::vector<Tri> sorted;
+	std::vector<Tri> sorted, sort_tmp;
 	std::vector<float> mvdata;
 	// textures made this frame, uploaded in its copy pass
 	struct Pending { SDL_GPUTexture *t; const Texture *src; };
@@ -691,7 +691,7 @@ private:
 		// Triangles per pass, as the CPU bins them (metal_raster.mm's); each from its third vertex (flat shading
 		// takes the third vertex's colours, and the first vertex is the provoking one here)
 		sorted = sc.tris[L_TRANS];
-		std::stable_sort(sorted.begin(), sorted.end(), [](const Tri &a, const Tri &b) { return a.zkey < b.zkey; });
+		sort_by_zkey(sorted, sort_tmp);
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		for (int pass = 0; pass < 3; pass++)

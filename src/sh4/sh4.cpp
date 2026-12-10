@@ -873,6 +873,9 @@ void fpu_ftrc(State &s, u32 n)
 
 void fpu_fsqrt(State &s, u32 n) { s.fr[n] = dn(sqrtf(s.fr[n])); }
 
+// Reference: exact 1/sqrt, not the SH-4's estimate
+void fpu_fsrra(State &s, u32 n) { s.fr[n] = dn(1.f / sqrtf(s.fr[n])); }
+
 void fpu_fsca(State &s, u32 n)
 {
 	u32 v = n & 0xE, i = s.fpul & 0xFFFF;
@@ -986,7 +989,7 @@ void Cpu::op_fpu(u16 op)
 			return;
 		case 0x7:                                                                      // fsrra
 			// Reference: exact 1/sqrt, not the SH-4's estimate; PR=1 does nothing. VF4 never runs it (step 0).
-			if (!pr) fr[n] = dn(1.f / sqrtf(fr[n]));
+			if (!pr) fpu_fsrra(s, n);
 			return;
 		case 0x8: if (!pr) fr[n] = 0.0f; return;
 		case 0x9: if (!pr) fr[n] = 1.0f; return;

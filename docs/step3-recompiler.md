@@ -54,16 +54,18 @@ the reference for checking. It follows VF3's recompiler (`vf3-recomp/src/rec`), 
     of every addressing mode with a main-RAM fast path (else the bus), PC-relative loads, `mova`, MACH/MACL/PR
     moves, and branches (`bt`, `bf`, `bt/s`, `bf/s`, `bra`, `bsr`, `rts`, `jsr`, `jmp`, `braf`, `bsrf`) with their
     delay slot inline.
-  - Native too: `shld`, `shad` and `pref` (a store-queue address calls the bus's store queue).
+  - Native too: `shld`, `shad` and `pref` (a store-queue address calls the bus's store queue); `subc`, `addc` and
+    `negc` (10 Dec: in 64 bits on the zero-extended values, the carry or borrow bit 32, the interpreter's T).
   - The FPU, natively (single precision: VF4 never sets PR). Each FPU instruction checks SR.FD (FPU disabled) and,
     where it matters, FPSCR.PR first, and goes to the handler if either is set; the moves (`fmov` in every
     addressing mode, single and paired) pick their SZ form at run time, as SZ changes all the time in the game.
     Arithmetic, compares, `float`, `fneg`, `fabs`, `fldi0/1`, `fsts`, `flds`, `fschg` and the FPUL moves are SLJIT
     float or integer code; the host runs with the FP mode the interpreter sets, so the bits are the
-    interpreter's. `ftrc`, `fsqrt`, `fsca`, `fipr`, `ftrv` and `fmac` call the interpreter's own code, now
+    interpreter's. `ftrc`, `fsqrt`, `fsrra`, `fsca`, `fipr`, `ftrv` and `fmac` call the interpreter's own code, now
     shared functions (`sh4::fpu_*`), so the two can't drift. FPU forms in delay slots too: their guard is
-    checked before the branch, and if it fails the whole branch goes to the handler.
-  - Everything else (`div1`, `rte`, `ldc`/`stc` SR, `trapa`, `frchg`, `fsrra`, ...) calls the interpreter's own
+    checked before the branch, and if it fails the whole branch goes to the handler. `frchg` calls the
+    interpreter's own FPSCR write (`Cpu::set_fpscr`: the banks swapped, the host FP mode set), about 1,600 a field.
+  - Everything else (`div1`, `rte`, `ldc`/`stc` SR, `trapa`, ...) calls the interpreter's own
     handler (`Cpu::step_handler`), which counts its cycles and raises its exceptions; the native code then goes
     on at PC. In a fight that is 29 M instructions out of about 7 G (`VF4_REC_PROFILE=1` lists them).
 - **Wait loops.** 44% of the game's instructions are two wait loops (`0x0C10D192`, 22 instructions a round,

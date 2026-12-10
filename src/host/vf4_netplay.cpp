@@ -403,7 +403,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			int f, r, w, l;
 			if (records && dot != std::string::npos && dot >= 4 && (f = digit36(item[1])) >= 0 && f < naomi2::VF4_FIGHTERS &&
 			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1), l))
-				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), w, l};   // (a rank past the ladder's top: its top)
+				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999)};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow)
 			continue;
 		}
 		int f = -1;
@@ -635,6 +635,8 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	if (fresh_rec) fresh_rec();
 	if (booting) booting();
 	for (int i = 0; i < 4; i++) board.maple.buttons[i] = 0;
+	frame = 0;   // (before the boot too: its field patches read it (the card text's every-30th), and the last match's count
+	             // was each side's own: a desync at frame 0)
 	// the boot, unseen, to the field the game's program is in RAM (the same field on both sides)
 	for (int f = 0; f < BOOT_MOST && !game_loaded(); f++)
 	{

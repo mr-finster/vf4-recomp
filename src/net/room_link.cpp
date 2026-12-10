@@ -34,6 +34,8 @@ namespace vfnet {
 
 namespace {
 
+constexpr double DIRECT_WAIT_MS = 1500;   // (a host's wait for a direct way before a relay's: direct_until)
+
 double now_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // "1.2.3.4:5678" / "[v6]:5678": its address part
@@ -229,6 +231,14 @@ struct RoomLink::Impl
 	bool have_last = false, is_locked = false;
 	Way last, way;
 	double punch_until = 0, punch_next = 0;
+	// A host's wait for a direct way (from set_peer, this long at most): a guest's hello through a relay isn't let up to
+	// the session meanwhile, so the first good hello (which the session locks onto) is a direct one whenever direct gets
+	// through in time. Both sides' NATs open only once each has sent the other's address something (the guest's hellos,
+	// the host's knocks), a round trip or so, while a relay's way can be open already (its permission still kept from
+	// the seat before): Rooms 2's matches settled on the relay with direct working. Only when the guest gave addresses
+	// of its own besides its relay (a Hide my IP guest has none: no wait). The guest's hellos keep coming every 100 ms
+	// meanwhile, so nothing the other side sends changes: only which of them the host answers first.
+	double direct_until = 0;
 
 	// A match locked onto a relay while a direct way may yet open (the relay's hello simply got there first, the
 	// routers' holes not made yet: rooms, 8 Dec, a direct datagram got through but the relay's won): for a while each
@@ -238,9 +248,12 @@ struct RoomLink::Impl
 	uint8_t probe_id[12] = {};
 	double upgrade_until = 0, upgrade_next = 0, locked_at = 0, upgraded_after = -1;
 	bool have_prev = false;
-	// (and back: the direct way gone quiet for a second (a router's mapping dropped mid-match), the relay's way that
-	// worked is this side's again, for the rest of the match: never moved again, so never back and forth)
-	double got_way_at = 0, fell_back_after = -1;
+	// (and back: the direct way gone quiet for two seconds (a router's mapping dropped mid-match), the relay's way that
+	// worked is this side's again, for the rest of the match: never moved again, so never back and forth. Quiet only
+	// while this side was listening: a gap between ticks (the window dragged, a hitch) moves got_way_at on by as much,
+	// and it's judged once the socket's been read, not before what waited there is seen)
+	double got_way_at = 0, fell_back_after = -1, ticked_at = 0;
+	static constexpr double QUIET_MS = 2000, DEAF_MS = 250;
 	Way prev;
 	std::vector<std::string> answered;   // (the other player's own addresses this side has answered from)
 	bool relayish(const Way &w) const { return w.relay || (!peer_relay.empty() && w.to == peer_relay); }
@@ -445,9 +458,21 @@ struct RoomLink::Impl
 		perm_dirty = true;
 	}
 
+	void fall_back_if_quiet()   // (once the socket's been read: what came while this side wasn't looking counted)
+	{
+		const double t = now_ms();
+		if (is_locked && have_prev && fell_back_after < 0 && !relayish(way) && relayish(prev) && t - got_way_at > QUIET_MS) {
+			std::swap(way, prev);
+			fell_back_after = t - locked_at;
+			upgrade_until = 0;
+		}
+	}
+
 	void tick()
 	{
 		const double t = now_ms();
+		if (ticked_at > 0 && t - ticked_at > DEAF_MS) got_way_at += t - ticked_at;   // (not listening then: no quiet of theirs)
+		ticked_at = t;
 		if (!stun_done && t >= stun_next) {
 			if (stun_tries++ < 12) { binding(); stun_next = t + 250; }
 			else stun_done = true;
@@ -472,11 +497,6 @@ struct RoomLink::Impl
 			static const uint8_t knock[8] = { 'V', 'F', 'N', 'Q', 0, 0, 0, 0 };
 			for (const Way &w : ways()) send_way(w, knock, sizeof knock);
 			punch_next = t + 150;
-		}
-		if (is_locked && have_prev && fell_back_after < 0 && !relayish(way) && relayish(prev) && t - got_way_at > 1000) {
-			std::swap(way, prev);
-			fell_back_after = t - locked_at;
-			upgrade_until = 0;
 		}
 		if (is_locked && !relay_only && relayish(way) && t < upgrade_until && t >= upgrade_next) {
 			uint8_t probe[16] = { 'V', 'F', 'N', 'U' };
@@ -606,7 +626,7 @@ std::vector<std::string> RoomLink::candidates() const
 
 namespace {
 // (the scrambling: an FNV-1a 64 of the public address (its IP, the port left off: each game's own), XOR'd over the
-// LAN address's 4 bytes, its port and a 16-bit check of them)
+// LAN address's 4 bytes, its port and a 16-bit check of them; "vf-lan-v1" as VF4 Recomp's, so every game reads every other's)
 uint64_t lan_key(const std::string &pub)
 {
 	const std::string ip = pub.substr(0, pub.rfind(':'));
@@ -629,10 +649,25 @@ bool v4_lan(const std::string &a, uint32_t &ip, uint16_t &port)
 	ip = b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3], port = uint16_t(p);
 	return true;
 }
-std::string lan_unhint(const std::string &h, const std::string &pub)
+} // namespace
+
+std::string RoomLink::lan_hint_of(const std::string &lan, const std::string &pub)
+{
+	uint32_t ip;
+	uint16_t port;
+	if (pub.empty() || !v4_lan(lan, ip, port)) return "";
+	const uint64_t body = uint64_t(ip) << 16 | port;
+	const uint64_t v = (body << 16 | lan_check(body)) ^ lan_key(pub);
+	char b[80];
+	snprintf(b, sizeof b, "[2001:db8:5646:%x:%x:%x:%x:1]:7", unsigned(v >> 48 & 0xFFFF), unsigned(v >> 32 & 0xFFFF), unsigned(v >> 16 & 0xFFFF), unsigned(v & 0xFFFF));
+	return b;
+}
+
+std::string RoomLink::lan_of_hint(const std::string &h, const std::string &pub)
 {
 	unsigned g[4];
 	if (pub.empty() || sscanf(h.c_str(), "[2001:db8:5646:%x:%x:%x:%x:1]:7", &g[0], &g[1], &g[2], &g[3]) != 4) return "";
+	for (unsigned x : g) if (x > 0xFFFF) return "";
 	const uint64_t v = (uint64_t(g[0]) << 48 | uint64_t(g[1]) << 32 | uint64_t(g[2]) << 16 | g[3]) ^ lan_key(pub);
 	const uint64_t body = v >> 16;
 	if (lan_check(body) != uint16_t(v)) return "";   // (another network's: not ours to read)
@@ -643,20 +678,12 @@ std::string lan_unhint(const std::string &h, const std::string &pub)
 	uint16_t p2;
 	return v4_lan(a, i2, p2) ? a : "";
 }
-} // namespace
 
 std::string RoomLink::lan_hint() const
 {
 	if (m->relay_only || m->pub.empty()) return "";
 	const std::string lan = lan_address();
-	uint32_t ip;
-	uint16_t port;
-	if (lan.empty() || !v4_lan(lan + ":" + std::to_string(local_port()), ip, port)) return "";
-	const uint64_t body = uint64_t(ip) << 16 | port;
-	const uint64_t v = (body << 16 | lan_check(body)) ^ lan_key(m->pub);
-	char b[80];
-	snprintf(b, sizeof b, "[2001:db8:5646:%x:%x:%x:%x:1]:7", unsigned(v >> 48 & 0xFFFF), unsigned(v >> 32 & 0xFFFF), unsigned(v >> 16 & 0xFFFF), unsigned(v & 0xFFFF));
-	return b;
+	return lan.empty() ? "" : lan_hint_of(lan + ":" + std::to_string(local_port()), m->pub);
 }
 
 std::string RoomLink::relay_address() const { return m->turn == Impl::READY ? m->relay : ""; }
@@ -667,9 +694,9 @@ void RoomLink::set_peer(const std::vector<std::string> &cands, const std::string
 	m->peer.clear();
 	std::vector<std::string> all;   // (a same-network hint read first, if it's this network's: its address tried first)
 	for (const std::string &given : cands)
-		if (const std::string lan = lan_unhint(given, m->pub); !lan.empty()) all.push_back(lan);
+		if (const std::string lan = lan_of_hint(given, m->pub); !lan.empty()) all.push_back(lan);
 	for (const std::string &given : cands)
-		if (given.rfind("[2001:db8:5646:", 0) != 0) all.push_back(given);
+		if (given.rfind("[2001:db8:5646:", 0) != 0) all.push_back(given);   // (a hint's never an address itself)
 	for (const std::string &given : all) {
 		sockaddr_storage ss;
 		socklen_t len;
@@ -691,6 +718,14 @@ void RoomLink::set_peer(const std::vector<std::string> &cands, const std::string
 	m->perm_dirty = true;
 	m->punch_until = now_ms() + 30000;
 	m->punch_next = 0;
+	// (each opponent's counts its own: a Rooms 2 member keeps one link for hours, seat after seat, and the last seat's
+	// addresses and a refusal from it grew the log's lines and set the local network's note for every later match)
+	m->counts.clear();
+	m->strangers = 0;
+	m->stranger_from.clear();
+	bool direct = false;   // (the guest's own addresses given, not only its relay's)
+	for (const std::string &a : m->peer) direct = direct || a != m->peer_relay;
+	m->direct_until = host && direct && !m->relay_only ? now_ms() + DIRECT_WAIT_MS : 0;
 	tick();
 }
 
@@ -726,6 +761,7 @@ bool RoomLink::recv(std::vector<uint8_t> &out)
 #else
 			if (errno == ECONNREFUSED || errno == EINTR) continue;
 #endif
+			m->fall_back_if_quiet();   // (all that waited is read)
 			return false;
 		}
 		const std::string who = text_of(from);
@@ -772,7 +808,9 @@ bool RoomLink::recv(std::vector<uint8_t> &out)
 				answer[3] = 'A';
 				m->send_counted(came.to, answer, sizeof answer);
 				if (std::find(m->answered.begin(), m->answered.end(), came.to) == m->answered.end() && m->answered.size() < 8) m->answered.push_back(came.to);
-			} else if (m->relayish(m->way) && memcmp(data + 4, m->probe_id, 12) == 0) {
+			} else if (m->relayish(m->way) && m->fell_back_after < 0 && now_ms() < m->upgrade_until && memcmp(data + 4, m->probe_id, 12) == 0) {
+				// (only while this side is still asking: a late or repeated answer after falling back to the relay would
+				// move it direct again with no fall-back left)
 				m->prev = m->way, m->have_prev = true;
 				m->way = came;
 				m->upgrade_until = 0;
@@ -786,8 +824,10 @@ bool RoomLink::recv(std::vector<uint8_t> &out)
 			// (the way, the one before it, or the other side's own address once it's moved there)
 			const bool moved_here = !m->relay_only && m->own_address(came) && std::find(m->answered.begin(), m->answered.end(), came.to) != m->answered.end();
 			if (!(came == m->way) && !(m->have_prev && came == m->prev) && !moved_here) continue;
-			if (came == m->way) m->got_way_at = now_ms();
+			if (!m->relayish(came)) m->got_way_at = now_ms();   // (heard straight from them, at any of their own addresses: the direct way works)
 		} else if (m->host) {
+			const bool relayed = came.relay || (!m->peer_relay.empty() && came.to == m->peer_relay);
+			if (relayed && now_ms() < m->direct_until) continue;   // (a direct way's hello waited for a while first)
 			m->last = came;   // (the session locks onto it if its hello is good)
 			m->have_last = true;
 		} else {

@@ -505,6 +505,8 @@ T(CELL_JITTER, "지터")
 T(CELL_RB_AVG, "롤백 평균")
 T(CELL_AHEAD, "앞섬")
 T(CELL_FRAME, "프레임")
+T(CELL_THEM_BEHIND, "상대 PC 지연")
+T(CELL_ME_BEHIND, "이 PC 지연")
 T(CELL_WATCHING, "관전")
 T(CELL_WATCHING_N, "관전 \xC2\xB7 {n}")
 

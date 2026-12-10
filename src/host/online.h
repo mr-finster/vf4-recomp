@@ -343,6 +343,8 @@ private:
 	static constexpr uint32_t SELECT_LINGER = 120;
 	mutable double stalls_mark = 0;                     // (connection: the frames held back, counted a second at a time)
 	mutable double stalls_mark_at = -1, stalls_per_s = 0;
+	mutable double behind_since = -1, behind_clear_since = -1;   // (the slower PC's notice: since its sign was seen, since it went)
+	mutable int behind_was = 0, behind_shown = 0;
 	Try tried = Try::none;
 	std::string want_code;           // (host_room's want)
 	std::string kept_code, kept_key;  // (the last room this side hosted: its code and key, for a Play again's)

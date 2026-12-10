@@ -108,10 +108,13 @@ void SLJIT_FUNC h_w32(Cpu *c, sljit_u32 a, sljit_u32 v) { if (PROFILE) bus_write
 // The FPU operations the interpreter shares (sh4.h), called directly: the same code, so the same bits
 void SLJIT_FUNC h_ftrc(State *s, sljit_u32 n) { sh4::fpu_ftrc(*s, n); }
 void SLJIT_FUNC h_fsqrt(State *s, sljit_u32 n) { sh4::fpu_fsqrt(*s, n); }
+void SLJIT_FUNC h_fsrra(State *s, sljit_u32 n) { sh4::fpu_fsrra(*s, n); }
 void SLJIT_FUNC h_fsca(State *s, sljit_u32 n) { sh4::fpu_fsca(*s, n); }
 void SLJIT_FUNC h_fipr(State *s, sljit_u32 n) { sh4::fpu_fipr(*s, n); }
 void SLJIT_FUNC h_ftrv(State *s, sljit_u32 n) { sh4::fpu_ftrv(*s, n); }
 void SLJIT_FUNC h_fmac(State *s, sljit_u32 n, sljit_u32 m) { sh4::fpu_fmac(*s, n, m); }
+// frchg: the interpreter's own FPSCR write (the banks swapped, the cause field cleared, the host FP mode set)
+void SLJIT_FUNC h_frchg(Cpu *c) { c->set_fpscr(c->s.fpscr ^ sh4::FPSCR_FR); }
 // pref to the store-queue area: the queue's 32 bytes go out (as the interpreter's pref)
 void SLJIT_FUNC h_sq(Cpu *c, sljit_u32 a) { c->bus->storeQueue(a, c->s.sq[(a >> 5) & 1]); }
 // A wait loop's head (see Spin)
@@ -413,7 +416,7 @@ struct Gen
 		case 0x3:
 			switch (op & 0xF)
 			{
-			case 0x0: case 0x2: case 0x3: case 0x6: case 0x7: case 0x8: case 0xC: return true;
+			case 0x0: case 0x2: case 0x3: case 0x6: case 0x7: case 0x8: case 0xA: case 0xC: case 0xE: return true;
 			}
 			return false;
 		case 0x4:
@@ -426,7 +429,7 @@ struct Gen
 			}
 			return (op & 0xF) == 0xC || (op & 0xF) == 0xD;   // shad, shld
 		case 0x5: return true;
-		case 0x6: return (op & 0xF) != 0x8 && (op & 0xF) != 0xA;
+		case 0x6: return (op & 0xF) != 0x8;
 		case 0x7: return true;
 		case 0x8:
 			switch ((op >> 8) & 0xF)
@@ -563,6 +566,8 @@ struct Gen
 			case 0x7: cmp_rr(n, m, SLJIT_SET_SIG_GREATER, SLJIT_SIG_GREATER); return false;        // cmp/gt
 			case 0x8: rr(SLJIT_SUB32, n, m); return false;
 			case 0xC: rr(SLJIT_ADD32, n, m); return false;
+			case 0xA: carry(n, m, SLJIT_SUB); return false;   // subc
+			case 0xE: carry(n, m, SLJIT_ADD); return false;   // addc
 			}
 			break;
 		case 0x4:
@@ -672,6 +677,7 @@ struct Gen
 				ld(SLJIT_R0, R(m)); op2i(SLJIT_SHL32, SLJIT_R1, SLJIT_R0, 16); op2i(SLJIT_LSHR32, SLJIT_R0, SLJIT_R0, 16);
 				op2(SLJIT_OR32, SLJIT_R0, SLJIT_R0, SLJIT_R1); st(R(n), SLJIT_R0);
 				return false;
+			case 0xA: carry(n, m, SLJIT_SUB, true); return false;   // negc
 			case 0xB:   // neg
 				ld(SLJIT_R1, R(m)); sljit_emit_op2(C, SLJIT_SUB32, SLJIT_R0, 0, SLJIT_IMM, 0, SLJIT_R1, 0); st(R(n), SLJIT_R0);
 				return false;
@@ -878,6 +884,19 @@ struct Gen
 	// operations give the interpreter's bits; ftrc, fsqrt, fsca, fipr, ftrv and fmac call the interpreter's own
 	// code (sh4.h).
 
+	// subc, addc and negc (zero: from 0, not Rn): Rn = Rn op Rm op T in 64 bits on the zero-extended values, the
+	// borrow or carry is bit 32 (the interpreter's two-step test gives the same: at most one step can wrap)
+	void carry(int n, int m, sljit_s32 o, bool zero = false)
+	{
+		if (!zero) ld(SLJIT_R0, R(n)); else sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
+		ld(SLJIT_R1, R(m)); ld(SLJIT_R2, o_t);
+		op2(o, SLJIT_R0, SLJIT_R0, SLJIT_R1);
+		op2(o, SLJIT_R0, SLJIT_R0, SLJIT_R2);
+		sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 32);
+		op2i(SLJIT_AND32, SLJIT_R1, SLJIT_R1, 1);
+		st(o_t, SLJIT_R1);
+		st(R(n), SLJIT_R0);
+	}
 	void fcall1(void *fn, int n)
 	{
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S0, 0);
@@ -934,9 +953,10 @@ struct Gen
 				switch ((op >> 4) & 0xF)
 				{
 				case 0x0: case 0x1: case 0x4: return F_FD;
-				case 0x2: case 0x3: case 0x5: case 0x6: case 0x8: case 0x9: case 0xA: case 0xB: case 0xE: return F_FD_PR;
+				case 0x2: case 0x3: case 0x5: case 0x6: case 0x7: case 0x8: case 0x9: case 0xA: case 0xB: case 0xE: return F_FD_PR;
 				case 0xF:
 					if (op == 0xF3FD) return F_FD;                       // fschg
+					if (op == 0xFBFD) return F_FD;                       // frchg
 					if ((op & 0x0300) == 0x0100 || (op & 0x0100) == 0) return F_FD_PR;   // ftrv, fsca
 					return F_NO;
 				}
@@ -1032,12 +1052,14 @@ struct Gen
 			case 0x4: ld(SLJIT_R0, FR(n)); op2i(SLJIT_XOR32, SLJIT_R0, SLJIT_R0, 0x80000000); st(FR(n), SLJIT_R0); return;
 			case 0x5: ld(SLJIT_R0, FR(n)); op2i(SLJIT_AND32, SLJIT_R0, SLJIT_R0, 0x7FFFFFFF); st(FR(n), SLJIT_R0); return;
 			case 0x6: fcall1((void *)h_fsqrt, n); return;
+			case 0x7: fcall1((void *)h_fsrra, n); return;                               // fsrra
 			case 0x8: sti(FR(n), 0); return;                                             // fldi0
 			case 0x9: sti(FR(n), 0x3F800000); return;                                    // fldi1
 			case 0xA: case 0xB: return;                                                  // fcnvsd, fcnvds: PR=1 only
 			case 0xE: fcall1((void *)h_fipr, n); return;
 			case 0xF:
 				if (op == 0xF3FD) { ld(SLJIT_R0, o_fpscr); op2i(SLJIT_XOR32, SLJIT_R0, SLJIT_R0, sh4::FPSCR_SZ); st(o_fpscr, SLJIT_R0); return; }
+				if (op == 0xFBFD) { sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu); call(SLJIT_ARGS1V(P), (void *)h_frchg); return; }
 				fcall1((op & 0x0300) == 0x0100 ? (void *)h_ftrv : (void *)h_fsca, n);
 				return;
 			}

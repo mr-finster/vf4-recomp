@@ -8,19 +8,25 @@ scales up to 6x, widescreen and ultrawide, smooth motion up to 120 pictures a se
 and ranks, and rollback online play.</b></p>
 
 <p align="center">
-  <a href="https://github.com/mr-finster/vf4-recomp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mr-finster/vf4-recomp?label=release&include_prereleases"></a>
+  <a href="https://github.com/mr-finster/vf4-recomp/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/mr-finster/vf4-recomp?label=release&include_prereleases"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%2F%20Steam%20Deck-informational">
 </p>
 
 <p align="center">
-  <a href="https://github.com/mr-finster/vf4-recomp/releases/latest">Download</a> ·
+  <a href="https://github.com/mr-finster/vf4-recomp/releases">Download</a> ·
+  <a href="https://youtu.be/RqU5b7rWjw4">Trailer</a> ·
   <a href="#versions">Versions</a> ·
   <a href="#customize">Customize</a> ·
   <a href="#cards-ranks-and-unlocks">Cards and ranks</a> ·
   <a href="#online-play">Online</a> ·
   <a href="#controls">Controls</a> ·
   <a href="https://github.com/mr-finster/vf4-recomp/issues">Report a bug</a>
+</p>
+
+<p align="center">
+  <a href="https://youtu.be/RqU5b7rWjw4"><img src="https://img.youtube.com/vi/RqU5b7rWjw4/hqdefault.jpg" alt="Watch the trailer" width="560"></a>
+  <br><sub>Trailer (click to watch on YouTube)</sub>
 </p>
 
 > [!IMPORTANT]
@@ -141,7 +147,7 @@ the game's camera. Only the picture changes, so the game plays exactly the same.
 
 ## Menu
 
-- **Display:** picture shape (fit the window, 4:3, 16:10, 16:9 or 21:9), full screen, render scale (1x-6x),
+- **Display:** picture shape (fit the window, 4:3, 16:10, 16:9 or 21:9), full screen, render scale (1x-6x, 2x by default),
   antialiasing (2x, 3x), renderer, window size, frame limit, smooth motion, V-Sync, HUD, screen filter (scanlines or
   CRT), CRT colors, brightness, gamma, FPS, free camera, and the cards' style and text.
 - **Sound:** volume, with the music and the effects (voices, hits and the announcer) each set on their own.

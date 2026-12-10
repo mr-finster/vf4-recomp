@@ -510,6 +510,8 @@ T(CELL_JITTER, "JITTER")
 T(CELL_RB_AVG, "RB AVG")
 T(CELL_AHEAD, "AHEAD")
 T(CELL_FRAME, "FRAME")
+T(CELL_THEM_BEHIND, "OPPONENT'S PC BEHIND")   // (the match slowed by the other player's PC: theirs can't keep up)
+T(CELL_ME_BEHIND, "THIS PC BEHIND")      // (slowed by this PC)
 T(CELL_WATCHING, "WATCHING")               // (how many watch: the players' cell, and a watcher's)
 T(CELL_WATCHING_N, "WATCHING \xC2\xB7 {n}")
 

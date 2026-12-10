@@ -505,6 +505,8 @@ T(CELL_JITTER, "ДЖИТТЕР")
 T(CELL_RB_AVG, "ОТК СР")
 T(CELL_AHEAD, "ВПЕРЕДИ")
 T(CELL_FRAME, "КАДР")
+T(CELL_THEM_BEHIND, "ПК СОПЕРНИКА ОТСТАЁТ")
+T(CELL_ME_BEHIND, "ЭТОТ ПК ОТСТАЁТ")
 T(CELL_WATCHING, "ЗРИТЕЛИ")
 T(CELL_WATCHING_N, "ЗРИТЕЛИ \xC2\xB7 {n}")
 

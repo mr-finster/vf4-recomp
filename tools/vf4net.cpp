@@ -401,8 +401,15 @@ int main(int argc, char **argv)
 		{
 			said = sa.frame();
 			const auto &s = sa.stats();
-			printf("frame %u: rollbacks %llu, frames run again %llu, rollback most of late %d, stalls %llu\n", sa.frame(),
-			       (unsigned long long)s.rollbacks, (unsigned long long)s.resim_frames, s.rollback_max, (unsigned long long)s.stalls);
+			// (and the steps' cost over the last 600 frames, A's: a long match's cost seen to stay flat or not)
+			static double win_ms = 0;
+			static unsigned long long win_steps = 0;
+			const double w_ms = ms_a - win_ms;
+			const unsigned long long w_n = steps_a - win_steps;
+			win_ms = ms_a, win_steps = steps_a;
+			printf("frame %u: rollbacks %llu, frames run again %llu, rollback most of late %d, stalls %llu; A's step %.2f ms\n", sa.frame(),
+			       (unsigned long long)s.rollbacks, (unsigned long long)s.resim_frames, s.rollback_max, (unsigned long long)s.stalls,
+			       w_n ? w_ms / double(w_n) : 0.0);
 			fflush(stdout);
 		}
 	}

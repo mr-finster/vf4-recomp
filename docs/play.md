@@ -485,7 +485,17 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   refresh. The log line every 600 fields counts frames shown, repeated (the core or drawing too slow, or the game
   not drawing) and dropped, and the pictures a field.
 - Smooth motion (Display > Quality, on): on a screen faster than 60 Hz (or with a frame limit over 60), each frame is shown
-  with in-between pictures, as VF1-VF3 Recomp do: 2 a field at 120-170 Hz, 3 at 180, 4 at 240. The renderer keeps
+  with in-between pictures, as VF1-VF3 Recomp do: 2 a field at 120-170 Hz, 3 at 180, 4 at 240 (none in an online match, as
+  theirs: a rollback may yet change the frames, and the drawing time goes to the match).
+- An online match, played or watched (10 Dec, after testers' 30-40 a second on a slower PC): the presents never wait
+  for the screen (a step a little late took a whole refresh more, the match's steps running on the main thread between
+  presents), paced by the clock to the refresh instead, and at most the game's own pictures a second (each picture
+  was shown 2-3 times on a 120-144 Hz screen). The game never waits for the drawing: a render to a texture not yet
+  begun (the harbour's reflection, each field) goes when a newer one to the same place is waiting, on the drawing's
+  own copy of video RAM, so a slower PC shows the reflection a field late instead of slowing the match for both
+  players. On a 2x CPU drawing of the harbour that fell behind, 15-24 fields a second became 49-51
+  (`VF4PLAY_TEST_NET_DRAW=1` the same offline). Moving the match's steps to their own thread was measured and left:
+  the main thread's other work is under 3% of a field there, and a picture would come a pass later. The renderer keeps
   each Elan polygon list's view-space vertices from the last frame drawn (`rend::Motion`); a list is known by its
   vertex count, format, polygon words and which of the lists alike it is (the game sends the same lists in the same
   order every frame, the fighters' too), and an in-between places each vertex its share of the way from there to
