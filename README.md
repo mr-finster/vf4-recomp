@@ -25,7 +25,7 @@ and ranks, and rollback online play.</b></p>
 </p>
 
 <p align="center">
-  <a href="https://youtu.be/RqU5b7rWjw4"><img src="https://img.youtube.com/vi/RqU5b7rWjw4/maxresdefault.jpg" alt="Watch the trailer" width="560"></a>
+  <a href="https://youtu.be/RqU5b7rWjw4"><img src="https://img.youtube.com/vi/RqU5b7rWjw4/maxresdefault.jpg?v=2" alt="Watch the trailer" width="560"></a>
   <br><sub>Trailer (click to watch on YouTube)</sub>
 </p>
 
