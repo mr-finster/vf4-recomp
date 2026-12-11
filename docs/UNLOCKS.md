@@ -1,7 +1,8 @@
 # Unlocks: what's earned, how, and on which version
 
 Items are earned by playing, the way the arcade's VF.NET cards had players earn things. Each profile's fighters
-start at 10th kyu with no items, and winning matches earns ranks and items. **Cheats > All items open** (Off by
+start at 10th kyu with no items, and winning matches earns ranks and items. On Final Tuned with a card, offline, the
+game's own code gives many of its items itself, as it did on the arcade (below). **Cheats > All items open** (Off by
 default) opens everything in Customize at once. Progress counts either way, so turning it off again goes back to
 what's earned, with nothing lost.
 
@@ -17,7 +18,10 @@ and checks that every unlock has a way to it, printing the table further down.
 | Unlock | How it comes | Versions |
 | --- | --- | --- |
 | Rank (10th kyu up to Champion) | Rank points from wins | All |
-| Items (head, face, upper body, lower body) | One for each win, and one more for each new rank, at random from the fighter's items not yet earned | All (the carts earn them but have no models to show them) |
+| Items (head, face, upper body, lower body) | One for each win, and one more for each new rank, at random from the fighter's items not yet earned. On Final Tuned with a card, offline, not those the game gives one player itself (its missions' and coins') | All (the carts earn them but have no models to show them) |
+| Final Tuned's own items | The game's arcade missions, challenge mode's coins and a versus's treasure, with a card, offline | Final Tuned |
+| Challenge coins, fight money | Challenge mode and the missions, as the game gives them; kept in the profile (the money shown in Progress, spent in Customize) | Final Tuned |
+| Any item, bought | Customize, for fight money: priced by where the game's tables put it | Final Tuned |
 | VF1 model | Reaching 1st dan | Final Tuned |
 | Change moves, option 2 | Reaching 1st kyu | Final Tuned |
 | Costume colors, hair and eye colors, your own colors | Always free | All that have them (no hair, eye or own colors on the first VF4) |
@@ -60,27 +64,71 @@ A won match draws from the item lists of the version being played. They are the 
 - **Goh and Brad** aren't in the first VF4.
 - **Dural** has no items and isn't in Customize. Matches played as Dural (Cheats > Dural) don't count.
 
+## Final Tuned's own awards
+
+Final Tuned's own code gives items with a card (docs/ITEMS-RESEARCH.md), and offline each player's card is their
+profile's, so it gives them here as it did on the arcade, with either Play style (the game's own rule turns its card
+events off on free play, and makes challenge mode's reward a flat 50 G; offline those two tests are skipped, so Play
+style PC, always free play, has them too):
+
+- **Arcade missions:** now and then, at a fight's start against the computer, a mission ("Win by Excellent!"). Three
+  of the 30 give an item, one of each fighter's own (win within 10 s, break 2 walls, win by Excellent); the rest, and
+  an item already owned, fight money.
+- **Challenge mode:** at a run's end, a coin at a chance that grows with the route and the rank, else fight money
+  (offline nearly always a coin: the revival server's `ticket_get`, 100, not the game's own 8 with no server). 4
+  coins: one of the fighter's two coin items, then one of a list of theirs (mostly Evolution's).
+- **A versus's treasure:** in local versus, both players with a card, now and then a chest for the winner: an item
+  from the fighter's three tiers, or fight money.
+
+The card carries what the profile owns (each fighter's items and coins), so the game never gives the same item twice,
+and what it gives is read back from its record as it happens (only what the record has beyond what the card last
+showed; a profile picked mid-credit puts none of its items on another's card; Reset progress or Delete profile
+mid-credit: a card made before gives nothing back): new items into the profile, the coins as it left them,
+the fight money added to the profile's total (in unlocks.ini, with no cap; the card's own count holds 3,150 G a credit).
+Progress shows the profile's fight money (Final Tuned), and Customize spends it: an item not earned yet shows its
+price beside its "???", and pressing it twice buys it (the money taken, the item the profile's, and put on). Prices
+follow where the game's own tables put the item (`vf4_item_sources`): a versus's treasure 1,000, 2,000 or 4,000 G by
+its tier (commonest first), the game's own prizes (missions, coins) 3,000 G, and anything in none of them, which
+VF.NET's shop, quests and Battle Arena gave, 8,000 G (VF.NET's own price for a head item). A challenge run gives about
+350-650 G. Final Tuned only: Evolution and the first VF4 have no fight money. Cheats > All items open hides the prices
+(nothing's locked).
+
+The items the game gives one player alone (its missions' prizes, the coin items and the list after them) aren't drawn
+for a win on Final Tuned while the player has a card; a win draws from the rest: the treasure's (a chest needs two
+players with cards, so one playing alone still earns them by winning), and VF.NET's shop, quests and Battle Arena
+items, which no card holds. Without a card (a profile's No card, Display > Card panels off or Card style set to this
+program's panels), on Evolution and on the first VF4, a win draws from every item, as before. Customize's help for one
+of the game's items says how it comes.
+
+Offline (`vf4_missions_patch`) the mission picker's network test and the two free-play tests are skipped and
+`ticket_get` is 100; the missions' and treasure's chances are the game's own. Online nothing changes: the patch is
+never on, the cards carry no items, a win draws from every item as before.
+
 How many items each fighter can earn on each version, and about how many wins it takes from nothing. The two win
 counts are against people / against the computer. Each count is from zero on that version alone, and earning
-Evolution's items first shortens Final Tuned's. Regenerated by `tools/test/unlock-audit.sh`.
+Evolution's items first shortens Final Tuned's. Final Tuned's: the items a win draws with a card, then [the game's own
+for one player]; without a card a win draws from both. Regenerated by `tools/test/unlock-audit.sh`.
 
 | Fighter | Final Tuned | Evolution (disc and cart) | VF4 (disc and cart) |
 | --- | --- | --- | --- |
-| Akira | 88 (69/73) | 54 (38/41) | 28 (16/19) |
-| Sarah | 102 (82/86) | 65 (48/51) | 34 (21/24) |
-| Lau | 103 (83/87) | 66 (49/52) | 39 (25/28) |
-| Shun | 96 (76/80) | 59 (43/46) | 38 (24/27) |
-| Jeffry | 87 (68/72) | 50 (35/38) | 27 (15/18) |
-| Pai | 84 (65/69) | 47 (32/35) | 23 (12/16) |
-| Jacky | 90 (71/74) | 53 (37/40) | 27 (15/18) |
-| Kage | 83 (64/68) | 48 (33/36) | 23 (12/16) |
-| Lion | 94 (75/78) | 56 (40/43) | 47 (32/35) |
-| Wolf | 92 (73/76) | 55 (39/42) | 31 (19/21) |
-| Aoi | 93 (74/77) | 57 (41/44) | 44 (30/32) |
-| Lei-Fei | 94 (75/78) | 56 (40/43) | 27 (15/18) |
-| Vanessa | 93 (74/77) | 56 (40/43) | 29 (17/20) |
-| Goh | 87 (68/72) | 50 (35/38) | - |
-| Brad | 102 (82/86) | 65 (48/51) | - |
+| Akira | 71 (54/57) [17] | 54 (38/41) | 28 (16/19) |
+| Sarah | 78 (60/63) [24] | 65 (48/51) | 34 (21/24) |
+| Lau | 78 (60/63) [25] | 66 (49/52) | 39 (25/28) |
+| Shun | 77 (59/62) [19] | 59 (43/46) | 38 (24/27) |
+| Jeffry | 71 (54/57) [16] | 50 (35/38) | 27 (15/18) |
+| Pai | 70 (53/56) [14] | 47 (32/35) | 23 (12/16) |
+| Jacky | 73 (55/59) [17] | 53 (37/40) | 27 (15/18) |
+| Kage | 69 (52/55) [14] | 48 (33/36) | 23 (12/16) |
+| Lion | 77 (59/62) [17] | 56 (40/43) | 47 (32/35) |
+| Wolf | 74 (56/60) [18] | 55 (39/42) | 31 (19/21) |
+| Aoi | 74 (56/60) [19] | 57 (41/44) | 44 (30/32) |
+| Lei-Fei | 76 (58/61) [18] | 56 (40/43) | 27 (15/18) |
+| Vanessa | 74 (56/60) [19] | 56 (40/43) | 29 (17/20) |
+| Goh | 72 (54/58) [15] | 50 (35/38) | - |
+| Brad | 77 (59/62) [25] | 65 (48/51) | - |
+
+The game also gives a few items Customize doesn't list (its list has no model for them: Pai's 60, 61, 63, Jacky's 56,
+59, Kage's 10, Wolf's 51, 54, 55, Brad's 106, 107); they're kept in the profile all the same.
 
 ## What counts
 
@@ -95,7 +143,8 @@ Evolution's items first shortens Final Tuned's. Regenerated by `tools/test/unloc
   - It's shown dim as "???" in Customize. It can't be tried on, and Random never picks it.
   - It's left off when a look is worn, offline and online. The look itself keeps it, so turning on All items open
     brings it back.
-  - Its help says how to get it: win matches as that fighter, or turn on Cheats > All items open.
+  - Its help says how to get it: win matches as that fighter (on Final Tuned with a card, for one of the game's own
+    items: its missions, challenge coins or a versus's treasure), or turn on Cheats > All items open.
 
 ## What it looks like
 
@@ -119,6 +168,8 @@ Evolution's items first shortens Final Tuned's. Regenerated by `tools/test/unloc
   | VF1 model | "VF1" | UNLOCKED | "VF1 model" | the fighter |
   | Change moves | "2" over "MOVES" | UNLOCKED | "Moves · Option 2" | the fighter |
   | Each item | its number in its category over the category ("08" over "HEAD") | NEW ITEM | its name | the fighter |
+  | A challenge coin (Final Tuned) | the count over "COIN" | COIN | "2 of 4 coins" | the fighter |
+  | Fight money (Final Tuned) | "G" | FIGHT MONEY | "+500 G" | the profile's total ("1250 G in all") |
 
   An item whose number is something else on costume B shows both names ("Sleeve (Name) / Scratch Marks"), because the
   costume played isn't known.
@@ -126,13 +177,20 @@ Evolution's items first shortens Final Tuned's. Regenerated by `tools/test/unloc
 ## Where it's kept
 
 The progress is saved in `unlocks.ini` in the data folder, by profile and fighter: rank points, wins, losses, and one bit
-for each item number. That makes it one record shared by every version, and it travels with the data folder.
+for each item number. That makes it one record shared by every version, and it travels with the data folder. Final
+Tuned's challenge coins and the profile's fight money have lines of their own (a file from before them reads the same).
+Lines a later build adds are kept and written back as they were; a build from before coins and money (rc1 and
+earlier) drops their lines when it saves, so going back to one loses them.
 
 ```
 fighter = profile fighter points wins losses items (64 hex digits, item 255's bit first)
 fighter = 0 2 18 9 0 0000000000000000000000000000000000000000000000000000000000000000
+coins = profile fighter coins (0-3)
+money = profile G
 ```
 
 Tests:
 - `tools/test/earned.sh` plays matches on every version and checks they're recorded.
+- `tools/test/awards.sh` forces an arcade mission on Final Tuned and checks the card holds the profile's items and
+  coins, and the game's item and money are read back.
 - `tools/test/unlock-audit.sh` checks every unlock has a way to it.

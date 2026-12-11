@@ -308,6 +308,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	using clock = std::chrono::steady_clock;
 	auto t0 = clock::now();
 	rend::light_ms = 0;
+	st->tex.set_pages(vram_page_gen ? vram : nullptr, vram_page_gen, vram_epoch, vram_source);
+	vram_page_gen = nullptr;   // (this render's only)
 	rend::Scene &sc = st->scene;
 	const u32 sof1 = frame.pvr[0x60 / 4];
 	last_rtt = (sof1 & 0x1000000) != 0;
@@ -1339,6 +1341,48 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 								const bool picture = jumps >= 8 && jumps <= 22;
 								if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: carried edge of poly %u side %d: %d jumps of %d%s; x %.0f..%.0f y %.0f..%.0f tex %ux%u list %d\n", pi, side, jumps, N - 1, picture ? " (a picture: blurred sides)" : "", e[0], e[1], e[2], e[3], tx->w, tx->h, p.list);
 								if (picture) smear_sides = true;
+								// (a see-through picture over the whole screen whose edge isn't flat, nor a photo: Final Tuned's attract's
+								// flash as a silhouette comes on, a coarse glow. Its edge carried showed as bands beside the glow's rings:
+								// its side is the picture mirrored about the edge instead, so what's in the middle goes on into it, the owner's, 11 Dec)
+								// (its flat side too, when its other side is such an edge: carried, the flat side took the rim's colour,
+								// a step at the join beside a side that had none. The other edge's texels, read the same way)
+								int far_jumps = 0;
+								if (!picture && jumps == 0 && p.list == 2)
+								{
+									const rend::Vert &q0 = sc.verts[pv[0]], &q1 = sc.verts[pv[1]], &o0 = sc.verts[ev[0]], &o1 = sc.verts[ev[1]];
+									const float f0 = 0.5f / std::fabs(q0.x - o0.x), f1 = 0.5f / std::fabs(q1.x - o1.x);
+									const float u0 = q0.u + (o0.u - q0.u) * f0, v0 = q0.v + (o0.v - q0.v) * f0, u1 = q1.u + (o1.u - q1.u) * f1, v1 = q1.v + (o1.v - q1.v) * f1;
+									auto lum2 = [&](float t) {
+										const float u = u0 + (u1 - u0) * t, v = v0 + (v1 - v0) * t;
+										const u32 x = (u32)std::clamp(int(u * tx->lw[0]), 0, int(tx->lw[0]) - 1), y = (u32)std::clamp(int(v * tx->lh[0]), 0, int(tx->lh[0]) - 1);
+										const u32 te = tx->texels[tx->offs[0] + y * tx->lw[0] + x];
+										return int(te & 255) * 3 + int((te >> 8) & 255) * 6 + int((te >> 16) & 255);
+									};
+									int pr = lum2(0.5f / N);
+									for (int k = 1; k < N; k++) { const int l = lum2((k + 0.5f) / N); if (std::abs(l - pr) >= 200) far_jumps++; pr = l; }
+									if (far_jumps >= 8) far_jumps = 0;   // (a picture or a pattern there: not this)
+								}
+								if (!picture && (jumps >= 1 || far_jumps >= 1) && p.list == 2 && e[1] - e[0] >= 630.f && e[3] - e[2] >= 470.f && !ENV_ONCE("VF4_WS_NOMIRROR"))
+								{
+									// (about the screen's own edge, the picture cut there: the game runs it 4 past, its outermost texels a
+									// dark rim never seen at 4:3, a line down the join here)
+									const float se = side ? 640.f : 0.f;
+									for (int c = 0; c < 2; c++)
+									{
+										const rend::Vert q = sc.verts[pv[c]];
+										rend::Vert &o = sc.verts[ev[c]];
+										if (side ? o.x > se : o.x < se)
+										{
+											const float t = (se - o.x) / (q.x - o.x);
+											o.u += (q.u - o.u) * t, o.v += (q.v - o.v) * t, o.x = se;
+										}
+										rend::Vert &ea = sc.verts[base + 2 * c], &w = sc.verts[base + 2 * c + 1];
+										ea.x = o.x, ea.u = o.u, ea.v = o.v;
+										const float f = std::min(1.f, std::fabs(w.x - o.x) / std::fabs(q.x - o.x));
+										w.u = o.u + (q.u - o.u) * f, w.v = o.v + (q.v - o.v) * f;
+									}
+									if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: poly %u side %d: its side the picture mirrored\n", pi, side);
+								}
 							}
 						// corners: base edge 0, base+1 wing 0, base+2 edge 1, base+3 wing 1; wound as the game's triangle
 						auto area = [&](u32 a, u32 b, u32 c) {

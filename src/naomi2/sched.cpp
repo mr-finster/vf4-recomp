@@ -5,7 +5,7 @@
 namespace naomi2 {
 
 namespace {
-constexpr int SLICE = 448;
+constexpr int SLICE = Scheduler::SLICE;
 constexpr int MAIN_CLOCK = 200000000;
 } // namespace
 

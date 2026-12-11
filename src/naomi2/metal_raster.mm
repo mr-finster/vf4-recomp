@@ -742,7 +742,8 @@ private:
 				td.storageMode = MTLStorageModePrivate;
 				tg->color = [dev newTextureWithDescriptor:td];
 				td.pixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-				td.storageMode = MTLStorageModeMemoryless;
+				// (memoryless only on Apple's own GPUs: an Intel or AMD Mac's refuses it, and Metal stops the program; private there)
+				td.storageMode = [dev supportsFamily:MTLGPUFamilyApple2] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
 				tg->ds = [dev newTextureWithDescriptor:td];
 				tg->w = width;
 				tg->h = height;

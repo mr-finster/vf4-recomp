@@ -17,6 +17,13 @@ namespace card_art {
 constexpr int EMBLEM_COLS = 16;
 SDL_Texture *emblem_sheet(SDL_Renderer *ren, const std::vector<uint8_t> &rom, const uint8_t *table, int count);
 
+// Final Tuned's title pictures (spr_nick_comm.bin, from the player's own game image: 17 of 64 x 64 4444, twiddled), in
+// a row: 0-7 the level gems (bronze, gold, white, silver; large and small), 8-16 the kinds' black and white pictures
+// (a bull, a chicken, fists, a shield, a shield in fists, a burst, a money bag, a throw, a throw outlined); null if
+// they're not there
+constexpr int TITLE_PICS = 17;
+SDL_Texture *title_sheet(SDL_Renderer *ren, const std::vector<uint8_t> &rom);
+
 // What a player's panel shows
 struct Panel
 {
@@ -26,6 +33,7 @@ struct Panel
 	std::string rank_text;      // the rank in the language on (English: drawn in the game's letters)
 	int wins = 0, losses = 0;
 	bool card = true;            // (Display > Card panels off: only the streak)
+	bool edited = false;         // (progress changed outside the program: EDITED for the record, no rank)
 	int streak = 0;              // (a Rooms 2 room's run of wins at its table, "3 WINS" in a fight as VF1-VF3's: 0 none)
 };
 
@@ -46,12 +54,17 @@ public:
 	void draw(SDL_Renderer *ren, int screen, bool round_start, const Panel (&p)[2], const SDL_FRect &game, bool framed, bool kanji);
 	// A record in Final Tuned's digits and labels: 0-9, W 勝, L 敗, R 勝率, M 試合数, %, space; 0 without them
 	float record_text(SDL_Renderer *ren, const std::string &s, float x, float y, float h, float k, const SDL_FRect &g, bool right = false);
+	// The arcade's rank-up banner (Evolution and Final Tuned: spr_game_mes.bin's pieces, as its ranking matches show
+	// it): a black plate with the new rank and に昇格 in the brush-written kanji, RANKING MATCH and its laurels under
+	// it, over the game's 4:3 picture at the winner's screen's place; a its opacity (0-1)
+	bool has_promotion() const { return m_promo; }
+	void promotion(SDL_Renderer *ren, int rank, const SDL_FRect &game, float a);
 	void lost();   // (the renderer's textures gone: made again at the next load)
 
 private:
-	bool m_ok = false, m_labels = false;
+	bool m_ok = false, m_labels = false, m_promo = false;
 	SDL_Renderer *m_ren = nullptr;
-	SDL_Texture *m_tex[7] = {};   // (letters, labels, three kanji sheets, the gold gem; 6: each kanji and label cut out on its own)
+	SDL_Texture *m_tex[8] = {};   // (letters, labels, three kanji sheets, the gold gem; 6: each kanji and label cut out on its own; 7: the rank-up banner's pieces)
 	Glyph m_ascii[96];        // (from space)
 	Glyph m_kanji[3][25];     // (the three brush-written sheets, by cell)
 	Glyph m_win, m_loss, m_rate, m_pct, m_games, m_digit[10];

@@ -69,9 +69,10 @@ Tried live on Final Tuned (vf4shot's VF4_VRAM_SWAP and VF4_POKE8/VF4_POKE, scrat
 (Cyrillic, full-width) need no new letters; the accented languages would need the missing letters drawn in the same
 8 x 16 pixel style (a base letter and its accent), and Korean and Chinese their own glyphs at that size.
 
-## Built: Display > Card text (Final Tuned)
+## Built: the card text (Final Tuned)
 
-`vf4_card_text` (vf4_patch.cpp), on while there are cards and Display > Card text is English. The messages: the
+`vf4_card_text` (vf4_patch.cpp), on while there are cards: always, since 10 Dec (the owner's: the card text in the
+menu's language in every case; the Display > Card text row and the `card_text` setting gone). The messages: the
 seven strings' bytes taken as one pool, the English packed into it longest first and the pointers moved (put back,
 bytes and pointers, when it's turned off), worded to fit (「Saving results.」, 「Results saved.」, 「Card read.」,
 「Don't remove card in play.」, 「Win to rank up」, 「Ranking match」, 「Hold P+K+G 1s to renew card」). The labels: the
@@ -86,7 +87,7 @@ the match's frame.
 
 ## Built: Challenge mode's text (Final Tuned, 6 Dec)
 
-`vf4_challenge_text` (vf4_patch.cpp), offline, on by default (the owner, 6 Dec: English by default; `challenge_text = 0` in the config for the arcade's Japanese). Challenge mode's goals, notes, results
+`vf4_challenge_text` (vf4_patch.cpp), always on since 10 Dec (the owner's; the `challenge_text` setting no longer read). Challenge mode's goals, notes, results
 and its quit question are EUC strings 0x238048-0x2398C0 behind three pointer tables (0x19BA00, 0x99800, 0x2A0E00; 224
 pointers, some into the middle of a string, as the compiler shares endings: route 1-1's 「敵に勝て！」 is the end of
 「強い敵に勝て！」). The English (120 lines) is packed into the Japanese strings' own bytes (best fit, longest first; a line

@@ -28,6 +28,15 @@ the reference for checking. It follows VF3's recompiler (`vf3-recomp/src/rec`), 
   in a fight run: 2.53 G to 0.44 G; the first 600 fields 12.8 to 5.2 s of CPU (10 s of real time), 1,200 fields
   16.9 to 7.4 s. The map also has 10,489 more game seeds: code the interpreter ran unmapped after field 1,100 in 19
   scripted runs (`vf4run --unmapped`).
+- **Every stage covered** (Final Tuned): the map's runs fought on a few stages only, so the code only some stages run
+  (Aquarium's above all) ran on the interpreter: a versus on Aquarium spent more time in the interpreter than in
+  the game's busiest routine. `vf4run --map` with `VF4_STAGE=N` on each of the 14 stages (a coin-in versus,
+  `tools/scripts/coin-versus.txt`, 6,400 fields) gave 3,883 seeds more (the BIOS's copy areas left out as before);
+  Aquarium's versus 21.2 to 18.3 s, the whole state the same on all 14 stages.
+  The Evolution maps the same way (14 stages each; the VIP room left out, it draws nothing in a versus): the cart's
+  (`vf4_map`) 4,084 seeds more, the disc's (`vf4evo_map`) 4,490. The first VF4's have no stage to set (no
+  `vf4_stage_at`). Note for these checks: the game reads the clock (`VF4_CLOCK` pins it in vf4shot); two runs an hour
+  apart go different ways without it.
 - **Kept builds.** Evolution and Final Tuned swap code in and out of the same RAM: the fight's loading runs one
   program and the fight another. Every swap used to cost about ten fields on the interpreter and a fresh build
   (150-200 ms). The last 2 builds of the game (not the boot's) are now kept (`Rec::keep`, `Rec::recall`; about 70 MB more for each board: the player runs up to three, the game's, Customize's preview and its color swatches'): while the native code is off, RAM is
@@ -83,6 +92,29 @@ the reference for checking. It follows VF3's recompiler (`vf3-recomp/src/rec`), 
     with no round on the interpreter. Two proofs per loop, one per unit it can arrive with; and a round whose only
     change is that unit (pairing alternating) runs a second round, the two proved together. In a fight: 18 M
     proofs reused, 0.8 M rounds checked on the interpreter, 420 M rounds skipped.
+  - **A timer wait** (Final Tuned's at its interrupt flag, `0x0C020C3A`): the loop calls the game's own elapsed-time
+    routine, `(int)((float)(start - TCNT0) * scale)`, and leaves after a time-out (`0x3E80`). TCNT0 is a device
+    register and the routine loads its scale with an FPU load, so the plain check refused it and it ran natively:
+    each round three calls and a device read. On Harbor, Cave and the Shrine (stages 19, 20, 21) the game idles
+    there: 116-124 M TCNT0 reads in a 6,400-field versus against 25 M on City, about 0.6 ms a field, in a frame run
+    again online too. The loop and the routines it calls are checked instruction for instruction (literal pools
+    followed), once per loop; then the check lets TCNT0 reads and the scale's load through and compares the state
+    leaving out what a round writes before reading it (r0, r4, r5, FPUL, FR1, FR2). The counter only counts down
+    within a slice, and its value at any point of the slice is known without reading it (`Bus::timer_at`), so the
+    rounds up to the end of the slice are skipped as before, none past the time-out, and those six registers set
+    as the last skipped round would leave them (worked out in the host's float in the SH-4's mode, as the round
+    does it). A proof of two rounds (the unit alternating) leaves one whole round to run instead. Checked with
+    `VF4SHOT_STATEHASH=50` (the whole state, every 50 fields) on all 14 stages, against `VF4_REC_NOTIMER=1`: all
+    identical; TCNT0 reads 85% fewer.
+  - **Across slices.** A slice end with no device event due and no interrupt pending does nothing but move the clock
+    on: `Cpu::slice_end` adds 448 cycles and the scheduler takes 448 off its countdown. So a skip may run on through
+    such slice ends (`Bus::slices_free`: the scheduler's countdown over 448, 64 at most), then passes them as they
+    would have been (`slices_pass`): a wait loop skips to the slice its next event falls in, about ten slices at a
+    time (the sound chip's sample), instead of once a slice. Only after a skip of at least one round: a wait loop
+    reached with the slice already over and nothing skipped is left to the real slice end (passing it regardless
+    skipped events: on the Evolution cart the game went another way, 7 G instructions on the interpreter).
+    `VF4_REC_NOCROSS=1` turns it off. Whole state every 50 fields the same as with no skips on all 14 stages, and the
+    same as the interpreter's (no recompiler) on Final Tuned, the Evolution cart and the Evolution disc.
 
 ## Checks
 
@@ -137,6 +169,22 @@ Left: the sound chip's per-sample work about 15% of a field (the ARM7 0.9 s and 
 
 What's left (a profile of the game part without link-time inlining): the sound chip's per-sample event (the
 ARM7 about 18%, the DSP 15%), native code 16%, the wait-loop checks about 11%, the board's writes 10%.
+
+11 Dec, the timing inline: the last unit kept as its number and the units that pay after it (a bit each), so an
+instruction's pairing is one bit tested; the slice's end seen as a memory-free instruction's cycles come off, not
+compared for after each. Exact (the interpreter's states on 8 game and stage pairs, the reference runs on ARM64 and
+x86-64). A versus's CPU time: Final Tuned City -7.1%, Cave -6.4%, the Evolution cart -9.0%. What's left in a fight
+is the native code itself (about 80% of the core's time), the sound chip (8%) and the scheduler's events.
+
+12 Dec, a check at every slice end (VF4_SLICE_WRITE / VF4_SLICE_CHECK, Board::sliceEnd: the CPU's state hashed at each
+slice end and matched by the clock against the interpreter's run), VF1-VF3's idea. It found the fold ending a slice an
+instruction late when a free instruction began with the slice over, and a wait loop's head begun so ending it an
+instruction early (in rc1 too): both fixed, 0 of about 110 M slice ends differ on 8 game and stage pairs. A slice
+begins over only as the first after the host stops the CPU at a field's end; the interpreter runs one instruction then.
+With every path checking, the timing inline's gain timed again (CPU seconds of whole 6,400-field runs, repeated, old
+and new within 1% of themselves): Cave -4.3%, Evolution's disc -3.6%, not the 6 to 9% of 11 Dec (those were the
+difference of two short runs, noisy by about 5%, and before the paired path's compare). VF4_REC_NOFOLD=1 now times
+the same as the fold: what's left of the gain is the one-bit pairing test.
 
 ## Next
 

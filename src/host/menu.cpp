@@ -1001,6 +1001,7 @@ void game_menu::build_now()
 				rml += "<div class=\"row info " + std::string(it.good && it.good() ? "good" : "error") + "\"><span class=\"label\">" + escape(b) + "</span></div>";
 	}
 	m->doc->GetElementById("rows")->SetInnerRML(rml);
+	if (Rml::Element *aside = m->doc->GetElementById("aside")) aside->SetInnerRML(p.aside ? p.aside() : std::string());
 	m_pointer_moved = false;
 	scroll_to_selected();
 	show_help();
@@ -1409,10 +1410,22 @@ void game_menu::render(bool fps)
 			const Rml::Vector2f at = e->GetAbsoluteOffset(Rml::BoxArea::Border), sz = e->GetBox().GetSize(Rml::BoxArea::Border);
 			if (sz.x > 0 && sz.y > 0) m_stack.back().picture(m->ren, SDL_FRect{ at.x, at.y, sz.x, sz.y });
 		}
+	// a page of rows' pictures under and over its aside (the Card page's fighter, its emblem), where the elements
+	// they're for are laid out
+	const bool aside_pics = m_open && !on_screen() && !m_stack.empty();
+	auto aside_box = [this](const char *id, SDL_FRect &box) {
+		Rml::Element *e = m->doc ? m->doc->GetElementById(id) : nullptr;
+		if (!e || !e->IsVisible(true)) return false;
+		const Rml::Vector2f at = e->GetAbsoluteOffset(Rml::BoxArea::Border), sz = e->GetBox().GetSize(Rml::BoxArea::Border);
+		box = SDL_FRect{ at.x, at.y, sz.x, sz.y };
+		return sz.x > 0 && sz.y > 0;
+	};
+	if (aside_pics && m_stack.back().aside_under) m_stack.back().aside_under(m->ren, aside_box);
 	m->gfx->BeginOverlay();
 	m->ctx->Render();
 	m_drawing = false;
 	m->gfx->EndFrame();
+	if (aside_pics && m_stack.back().aside_art && m_notice == "\n\n") m_stack.back().aside_art(m->ren, aside_box);   // (not over a notice's dimmer)
 	if (m_notice != "\n\n" && !page_owns_note()) draw_spinner();
 	SDL_SetRenderLogicalPresentation(m->ren, lw, lh, mode);
 }

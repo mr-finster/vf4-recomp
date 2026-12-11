@@ -234,7 +234,7 @@ void Art::lost()
 {
 	for (SDL_Texture *&t : m_tex)
 		if (t) { SDL_DestroyTexture(t); t = nullptr; }
-	m_ok = m_labels = false;
+	m_ok = m_labels = m_promo = false;
 	m_ren = nullptr;
 }
 
@@ -246,12 +246,32 @@ bool Art::load(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
 	if (!find_file(rom, "spr_name.bin", name_at, name_size) || !find_file(rom, "spr_game.bin", game_at, game_size)) return false;
 	// (each texture where the program's sprite table has it: the same on Evolution and Final Tuned)
 	struct T { size_t at; uint32_t w, h; bool vq; size_t bytes; };
+	// (the three brush-written sheets, one after another in spr_game.bin: at 0x188800 on the discs' (Evolution's and
+	// Final Tuned's), 0x184800 on the Evolution cart's, whose file is shorter before them. The place taken is the one
+	// whose first sheet cuts into the most whole characters: read at the discs' place, the cart's ranks came out as
+	// specks, on the card panels and the rank-up banner)
+	size_t kan = 0;
+	{
+		int best = -1;
+		for (const size_t at : {size_t(0x188800), size_t(0x184800)})
+		{
+			if (game_size < at + 0x9000 + 256 * 128 * 2) continue;
+			Cutter c2;
+			Glyph g2[25];
+			cut_sheet(c2, decode(&rom[game_at + at], 256, 256, true), 256, 256, 51.2f, 51.2f, 25, g2);
+			int whole = 0;
+			for (const Glyph &q : g2) whole += q.src.w >= 28 && q.src.h >= 20;
+			if (whole > best) best = whole, kan = at;
+		}
+		if (best < 0) return false;
+	}
 	std::vector<T> ts = {{name_at, 512, 128, false, 512 * 128 * 2},
 	                     {0, 0, 0, false, 0},
-	                     {game_at + 0x188800, 256, 256, true, 2048 + 256 * 256 / 4},
-	                     {game_at + 0x18D000, 256, 256, true, 2048 + 256 * 256 / 4},
-	                     {game_at + 0x191800, 256, 128, false, 256 * 128 * 2}};
-	if (name_size < ts[0].bytes || game_size < 0x191800 + ts[4].bytes) return false;
+	                     {game_at + kan, 256, 256, true, 2048 + 256 * 256 / 4},
+	                     {game_at + kan + 0x4800, 256, 256, true, 2048 + 256 * 256 / 4},
+	                     {game_at + kan + 0x9000, 256, 128, false, 256 * 128 * 2}};
+	if (name_size < ts[0].bytes) return false;
+	if (getenv("VF4PLAY_TEST_LOG")) fprintf(stderr, "(test) card art: the rank sheets at %zX\n", kan);
 	size_t gem_at = 0, gem_size = 0;   // (spr_nick_comm.bin's third texture, 64 x 64 4444: the gold gem of a title's level)
 	if (find_file(rom, "spr_nick_comm.bin", gem_at, gem_size) && gem_size >= 0x4000 + 64 * 64 * 2) ts.push_back({gem_at + 0x4000, 64, 64, false, 64 * 64 * 2});
 	else ts.push_back({0, 0, 0, false, 0});
@@ -308,7 +328,93 @@ bool Art::load(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
 	SDL_SetTextureBlendMode(m_tex[6], SDL_BLENDMODE_BLEND);
 	SDL_SetTextureScaleMode(m_tex[6], SDL_SCALEMODE_LINEAR);
 	m_ok = true;
+	// the rank-up banner's pieces (spr_game_mes.bin, 4444 twiddled: at 0x40000 one of 128 x 64, the laurels, the
+	// plate's fading end and edge, RANKING and G MATCH; at 0x4C000 one of 128 x 128, に昇格 in its top 48 rows), on one
+	// sheet: the first over the second. Looked at first: RANKING's and MATCH's rules across rows 24 and 40, に昇格
+	// in rows 0-47 and none in 48-55 (the first VF4's file has other things there: no banner)
+	size_t mes_at = 0, mes_size = 0;
+	if (find_file(rom, "spr_game_mes.bin", mes_at, mes_size) && mes_size >= 0x4C000 + 128 * 128 * 2)
+	{
+		const std::vector<uint32_t> rm = decode(&rom[mes_at + 0x40000], 128, 64, false), ns = decode(&rom[mes_at + 0x4C000], 128, 128, false);
+		auto lit = [](const std::vector<uint32_t> &px, int y0, int y1) {
+			int n = 0;
+			for (int y = y0; y < y1; y++)
+				for (int x = 0; x < 128; x++) n += (px[size_t(y) * 128 + size_t(x)] >> 24) > 0x80;
+			return n;
+		};
+		if (lit(rm, 24, 25) >= 100 && lit(rm, 40, 41) >= 100 && lit(ns, 0, 48) >= 200 && lit(ns, 48, 56) == 0)
+		{
+			std::vector<uint32_t> px(rm);
+			px.insert(px.end(), ns.begin(), ns.end());
+			m_tex[7] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 128, 192);
+			if (m_tex[7])
+			{
+				SDL_UpdateTexture(m_tex[7], nullptr, px.data(), 128 * 4);
+				SDL_SetTextureBlendMode(m_tex[7], SDL_BLENDMODE_BLEND);
+				SDL_SetTextureScaleMode(m_tex[7], SDL_SCALEMODE_LINEAR);
+				m_promo = true;
+			}
+		}
+	}
 	return true;
+}
+
+void Art::promotion(SDL_Renderer *ren, int rank, const SDL_FRect &game, float a)
+{
+	if (!m_ok || !m_promo || ren != m_ren || rank < 0 || a <= 0) return;
+	a = std::min(a, 1.0f);
+	const float k = game.h / 480.0f;
+	const SDL_FRect g{game.x + (game.w - game.h * 4 / 3) / 2, game.y, game.h * 4 / 3, game.h};
+	auto at = [&](float x, float y, float w, float h) { return SDL_FRect{g.x + x * k, g.y + y * k, w * k, h * k}; };
+	SDL_Texture *t = m_tex[7];
+	auto piece = [&](float sx, float sy, float sw, float sh, const SDL_FRect &d, bool flip = false) {
+		const SDL_FRect src{sx, sy, sw, sh};
+		SDL_RenderTextureRotated(ren, t, &src, &d, 0, nullptr, flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+	};
+	SDL_SetTextureAlphaModFloat(t, a);
+	// the plate (as the game's, at 155-483 x 186-283 of its 640 x 480): black, its ends fading out, a
+	// light edge along the top and bottom fading out to the ends
+	SDL_BlendMode bm;
+	SDL_GetRenderDrawBlendMode(ren, &bm);
+	SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+	SDL_SetRenderDrawColorFloat(ren, 0, 0, 0, 0.92f * a);
+	const SDL_FRect mid = at(195, 186, 248, 97);
+	SDL_RenderFillRect(ren, &mid);
+	SDL_SetRenderDrawBlendMode(ren, bm);
+	for (int side = 0; side < 2; side++)   // (the ends: clear to the middle's black over 40)
+	{
+		const SDL_FRect e = at(side ? 443 : 155, 186, 40, 97);
+		const SDL_FColor clear{0, 0, 0, 0}, black{0, 0, 0, 0.92f * a};
+		const SDL_FColor &l = side ? black : clear, &r = side ? clear : black;
+		const SDL_Vertex v[4] = {{{e.x, e.y}, l, {0, 0}}, {{e.x + e.w, e.y}, r, {0, 0}}, {{e.x + e.w, e.y + e.h}, r, {0, 0}}, {{e.x, e.y + e.h}, l, {0, 0}}};
+		static const int idx[6] = {0, 1, 2, 0, 2, 3};
+		SDL_RenderGeometry(ren, nullptr, v, 4, idx, 6);
+	}
+	for (float y : {186.0f, 281.0f})
+	{
+		piece(64, 22, 64, 2, at(155, y, 164, 2));
+		piece(64, 22, 64, 2, at(319, y, 164, 2), true);
+	}
+	// the rank's kanji, each centred in a cell of 48 at 56 apart, then に昇格: all centred on the picture
+	const std::vector<K> ks = rank_kanji(rank);
+	const float x0 = 320 - (float(ks.size()) * 56 + 136) / 2;
+	SDL_SetTextureAlphaModFloat(m_tex[6], a);
+	for (size_t i = 0; i < ks.size(); i++)
+	{
+		const Glyph &q = m_kanji[ks[i].sheet][ks[i].cell];
+		if (q.src.h <= 0 || q.tex < 0 || !m_tex[q.tex]) continue;
+		const float s = 48 / q.ref, w = q.src.w * s, h = q.src.h * s;
+		const SDL_FRect d = at(x0 + float(i) * 56 + (48 - w) / 2, 192 + q.dy * s, w, h);
+		SDL_RenderTexture(ren, m_tex[q.tex], &q.src, &d);
+	}
+	SDL_SetTextureAlphaModFloat(m_tex[6], 1);
+	piece(0, 64, 128, 48, at(x0 + float(ks.size()) * 56 + 4, 192, 128, 48));
+	// RANKING MATCH (its two pieces, the G across them) on its rule, the laurels under it, the right one mirrored
+	piece(0, 24, 128, 16, at(192, 240, 128, 16));
+	piece(0, 40, 128, 16, at(320, 240, 128, 16));
+	piece(0, 0, 88, 16, at(188, 256, 88, 16));
+	piece(0, 0, 88, 16, at(364, 256, 88, 16), true);
+	SDL_SetTextureAlphaModFloat(t, 1);
 }
 
 // Glyphs in a row at h game pixels a cell (k window pixels each), from x (or to x, right), gap game pixels apart;
@@ -339,6 +445,7 @@ float Art::text(SDL_Renderer *ren, const std::string &s, float x, float y, float
 	std::vector<const Glyph *> gs;
 	for (unsigned char c : s)
 	{
+		if ((c & 0xC0) == 0x80) continue;   // (a UTF-8 letter past ASCII (a name's kana): one blank, not one a byte)
 		if (c >= 'a' && c <= 'z') c = uint8_t(c - 32);
 		gs.push_back(&m_ascii[c >= 32 && c < 128 ? c - 32 : 0]);
 	}
@@ -374,6 +481,7 @@ void Art::draw(SDL_Renderer *ren, int screen, bool round_start, const Panel (&p)
 	// the record: 85勝 30敗 勝率74% in the game's digits and labels (Final Tuned, the rank in kanji), else 85W 30L 74%
 	// in its letters
 	auto record = [&](const Panel &c, float x, float y, float h, bool right) {
+		if (c.edited) return text(ren, "EDITED", x, y, h, k, g, right);
 		const int games = c.wins + c.losses, rate = games ? (c.wins * 100 + games / 2) / games : 0;
 		if (!m_labels || !kanji)   // (in the letters: 85W 30L 74%)
 			return text(ren, std::to_string(c.wins) + "W " + std::to_string(c.losses) + "L " + std::to_string(rate) + "%", x, y, h, k, g, right);
@@ -411,7 +519,7 @@ void Art::draw(SDL_Renderer *ren, int screen, bool round_start, const Panel (&p)
 			// (in the letters the rank goes under the line, the record at its right: there's no room by the name)
 			if (!kanji && c.rank >= 0) text(ren, c.rank_text, left + 2, by + 42, 13, k, g, false);
 			// (Final Tuned's PERSONAL DATA: matches played first, 試合数115 85勝 30敗 勝率74%, a little smaller to fit)
-			if (kanji && framed && m_labels)
+			if (kanji && framed && m_labels && !c.edited)
 			{
 				const int games = c.wins + c.losses, rate = games ? (c.wins * 100 + games / 2) / games : 0;
 				record_text(ren, "M" + std::to_string(games) + " " + std::to_string(c.wins) + "W " + std::to_string(c.losses) + "L R" + std::to_string(rate) + "%",
@@ -464,6 +572,24 @@ void Art::draw(SDL_Renderer *ren, int screen, bool round_start, const Panel (&p)
 			}
 		}
 	}
+}
+
+SDL_Texture *title_sheet(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
+{
+	size_t at = 0, size = 0;
+	if (!ren || !find_file(rom, "spr_nick_comm.bin", at, size) || size < size_t(TITLE_PICS) * 0x2000) return nullptr;
+	std::vector<uint32_t> px(size_t(TITLE_PICS) * 64 * 64);
+	for (int i = 0; i < TITLE_PICS; i++)
+	{
+		const std::vector<uint32_t> one = decode(&rom[at + size_t(i) * 0x2000], 64, 64, false);
+		for (int y = 0; y < 64; y++) memcpy(&px[size_t(y) * TITLE_PICS * 64 + size_t(i) * 64], &one[size_t(y) * 64], 64 * 4);
+	}
+	SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, TITLE_PICS * 64, 64);
+	if (!t) return nullptr;
+	SDL_UpdateTexture(t, nullptr, px.data(), TITLE_PICS * 64 * 4);
+	SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+	SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+	return t;
 }
 
 SDL_Texture *emblem_sheet(SDL_Renderer *ren, const std::vector<uint8_t> &rom, const uint8_t *table, int count)

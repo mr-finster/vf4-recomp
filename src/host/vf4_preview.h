@@ -61,6 +61,8 @@ public:
 	// A place's items for a fighter (vf4_custom_items, read off this board once its first fight's loaded: the
 	// player's own board may still be on the attract, its tables not loaded): empty till then
 	std::vector<uint8_t> items(int fighter, int place);
+	std::vector<uint8_t> awards(int fighter);   // (those of them Final Tuned gives one player itself, offline with a card: vf4_card_awards, no treasure)
+	std::vector<uint8_t> sources(int fighter);  // (where each of its items comes from in Final Tuned's tables: vf4_item_sources; empty till then)
 	// Held, it stops between pictures (the screen closed): no work till it's let go
 	void hold(bool on);
 	// The first picture of what's shown now: the same moment of the loop for every change (false till it's made), for

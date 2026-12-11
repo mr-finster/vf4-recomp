@@ -52,6 +52,7 @@ struct OnlineSettings
 	bool rule_side = false, rule_dural = false, rule_custom = false, rule_stage = true;
 	int rule_max = 0;
 	int rule_ranking = 2;   // (a room's ranking matches, Final Tuned's cards: 0 off, 1 when a win ranks someone up, 2 always (the arcade's))
+	int rule_time = 45;     // (a room's round time, seconds: 30, 45 or 60; every other online match 45)
 	bool rule_change = false;   // (the winner may change character: off, the winner's game keeps the fighter they won with)
 };
 
@@ -230,7 +231,7 @@ public:
 	void set_room2_file(const std::string &path) { r2_file = path; }   // (the data folder's room2.txt: a rejoin after a crash)
 	void set_room2_test(const std::string &state_json, const std::string &code = "KXQ4M7");   // (menutest: a member in a made-up state)
 	bool room2_test_state(const std::string &state_json, double known_at);   // (menutest: a state as the lobby's, in order or not: true if applied)
-	std::string room2_test_ready;   // (tests, the game's ROOM2_READY hook: "now" Start 1 s into getting ready, "esc" Esc then (AWAY), "away" AWAY once in)
+	std::string room2_test_ready;   // (tests, the game's ROOM2_READY hook: "now" Start 1 s into getting ready, "esc" Esc then (AWAY), "away" AWAY once in, "toggle" the room page's READY button 6 s in and again 24 s later)
 	const std::string &room2_tried_code() const { return r2_tried; }   // (a Rooms 2 room entered that didn't get going: its code, Try again's)
 	// (the room's link gathered again this long after it last was, between seats: the relay's login lasts the lobby's TURN
 	// TTL, 6 h; tests set it short by the game's ROOM2_REGATHER_S hook)
@@ -638,13 +639,27 @@ std::string clean_room(const std::string &s);
 std::string clean_code(const std::string &s);
 // A name typed (or picked with a pad, as Your name is), at most max of a name's letters: save is given it on Enter or
 // OK, and closes the page with true (false: problem said under it)
+// (preview: RML under it as it's typed, given the text so far (the Card page's card); none: nothing)
 menu_page text_page(game_menu &menu, const std::string &title, const std::string &sub, const std::string &initial, size_t max,
-                    std::function<bool(const std::string &text, std::string &problem)> save);
+                    std::function<bool(const std::string &text, std::string &problem)> save,
+                    std::function<std::string(const std::string &text)> preview = {});
 // A line said in the game (VF4's card comment): plain ASCII, upper and lower case as typed, at most max, in two rows
 menu_page comment_page(game_menu &menu, const std::string &title, const std::string &sub, const std::string &initial, size_t max,
-                       std::function<bool(const std::string &text, std::string &problem)> save);
+                       std::function<bool(const std::string &text, std::string &problem)> save,
+                       std::function<std::string(const std::string &text)> preview = {});
+// A card's name (VF4's: as the arcade's cards had them, lower case, signs and kana): letters as typed (a keyboard's,
+// its IME's kana too, or pasted; a pad's grid has A-Z, a-z, digits and signs), one box each; cost gives the bytes a
+// text takes on the card (-1: a letter it can't hold, not typed), at most max of them
+menu_page card_name_page(game_menu &menu, const std::string &title, const std::string &sub, const std::string &initial, int max,
+                         std::function<int(const std::string &text)> cost,
+                         std::function<bool(const std::string &text, std::string &problem)> save,
+                         std::function<std::string(const std::string &text)> preview = {});
 // A grid of pictures to pick one from (Final Tuned's emblems): none, then 1 to count; draw puts picture n in a cell's
 // box (window pixels; false: not to be had, its number shown instead); pick is given the one chosen (0: none)
+// A row of pictures to pick one from, each with its name under it (Final Tuned's titles): draw puts picture i in a
+// cell's box (window pixels; false: none, its cell left empty); pick is given the one chosen
+menu_page picture_row_page(game_menu &menu, const std::string &title, const std::vector<std::string> &names, int current,
+                           std::function<bool(SDL_Renderer *, int i, const SDL_FRect &)> draw, std::function<void(int)> pick);
 menu_page emblem_page(game_menu &menu, const std::string &title, int count, int current,
                       std::function<bool(SDL_Renderer *, int n, const SDL_FRect &)> draw, std::function<void(int)> pick);
 // A colour typed as 6 hex digits (or picked with a pad), shown as it's typed: save is given them on Enter or OK, and
@@ -652,6 +667,8 @@ menu_page emblem_page(game_menu &menu, const std::string &title, int count, int 
 menu_page hex_page(game_menu &menu, const std::string &title, const std::string &sub, const std::string &initial,
                    std::function<bool(const std::string &text, std::string &problem)> save);
 
+// Online > Settings' Card row (the host's Card page for Game > Online profile's profile); none: no row
+extern std::function<void()> open_card;
 extern int test_create_extra;   // (menutest: made-up rule rows more on Create room's form)
 extern bool room2_start_on_leave;   // (6b/6c: the room's page opened by itself: WATCH selected (a match on), else LEAVE ROOM; never READY)
 } // namespace online_menu

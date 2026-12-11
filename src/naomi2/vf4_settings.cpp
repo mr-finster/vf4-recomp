@@ -6,7 +6,7 @@
 namespace naomi2 {
 
 const SettingRange SETTING_RANGE[SETTING_COUNT] = {
-	{0, 4}, {0, 3}, {0, 3}, {1, 5}, {1, 5}, {0, 2}, {0, 1}, {0, 1}, {0, 5},
+	{0, 4}, {0, 3}, {0, 3}, {1, 5}, {1, 5}, {0, 2}, {0, 1}, {0, 1}, {0, 5}, {0, 2},
 };
 
 namespace {
@@ -15,9 +15,9 @@ constexpr uint32_t RECORD = 0x218;
 // Each setting's byte, from the record's start (in Setting's order)
 struct Layout { uint8_t at[SETTING_COUNT]; };
 // Evolution (cart and disc) and Final Tuned
-constexpr Layout EVO = {{0x0B, 0x0A, 0x09, 0x06, 0x05, 0x08, 0x0C, 0x0E, 0x0F}};
+constexpr Layout EVO = {{0x0B, 0x0A, 0x09, 0x06, 0x05, 0x08, 0x0C, 0x0E, 0x0F, 0x07}};
 // VF4 (cart and disc): the same, 3 bytes earlier
-constexpr Layout VF4 = {{0x08, 0x07, 0x06, 0x03, 0x02, 0x05, 0x09, 0x0B, 0x0C}};
+constexpr Layout VF4 = {{0x08, 0x07, 0x06, 0x03, 0x02, 0x05, 0x09, 0x0B, 0x0C, 0x04}};
 
 const Layout *layout_of(const Board &board)
 {

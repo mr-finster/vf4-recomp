@@ -70,8 +70,7 @@ language, play style (PC: free play, straight into the game / Arcade: the boot, 
 Items, each player's looks, version, log file. Arcade: the game's own settings (difficulty, rounds,
 energy, time limit and more), its test menu, a service credit. Cheats: play as Dural. Controls: each
 player's keys and pad buttons.
-Final Tuned's Challenge mode shows its goals and notes in English (challenge_text = 0 in settings.ini
-for the arcade's Japanese).
+Final Tuned's Challenge mode (its goals and notes) and the cards' small text are always in English.
 
 Customize (its own row in the menu, after Game): each fighter's items, costume colors, hair and
 eyes, as VF.NET's cards gave them, and colors of your own (costume colors on Evolution and Final

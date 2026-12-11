@@ -97,6 +97,9 @@
 .cu-item.on .cu-iname { color: #f2d14b; right: 30dp; }
 .cu-item.on .cu-inum { color: #f2d14b; }
 .cu-ion { position: absolute; right: 6dp; top: 0; font-size: 11dp; font-weight: 700; color: #f2d14b; }
+/* (a locked item for sale: its price in fight money, dim while there isn't enough) */
+.cu-iprice { position: absolute; right: 6dp; top: 0; font-size: 13dp; font-weight: 600; color: #c9a63a; }
+.cu-iprice.short { color: #5c5536; }
 .cu-list.tight .cu-inum { font-size: 12dp; }
 .cu-list.tight .cu-iname { font-size: 14dp; left: 28dp; }
 /* Final Tuned's longer lists: three columns */

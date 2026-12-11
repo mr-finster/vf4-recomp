@@ -51,6 +51,16 @@ struct Host
 	std::function<const unlocks::Fighter *(int profile, int fighter)> earned;
 	// Cheats > All items open: true, nothing locked (what's earned still shown, and still counting)
 	std::function<bool()> all_open;
+	// An item Final Tuned gives a profile's player itself (with a card, offline: vf4_card_awards), not a win: its help
+	// says so
+	std::function<bool(int profile, int fighter, int item)> game_gives;
+	// The profile's Card page (its name, team, comment, title and emblem: the host's); none: A renames it here
+	std::function<void(int profile)> open_card;
+	// The shop (Final Tuned): an item not earned yet bought with the profile's fight money. price: a fighter's item's,
+	// in G (0: not for sale); money: a profile's; buy: the money taken and the item the profile's (false: it can't be)
+	std::function<int(int fighter, int item)> price;
+	std::function<long long(int profile)> money;
+	std::function<bool(int profile, int fighter, int item)> buy;
 };
 
 // The screen (a page to push: menu.push(customise::page(host)))

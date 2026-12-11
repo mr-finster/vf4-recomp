@@ -405,6 +405,15 @@ int main(int argc, char **argv)
 		board.on_field = [&board, inner = board.on_field] { vf4_network_patch(board); if (inner) inner(); };
 	if (getenv("VF4_PCLOG"))   // (finding when the game takes over from the BIOS: the PC at each field's end)
 		board.on_field = [&board, inner = board.on_field, n = 0]() mutable { fprintf(stderr, "pc %d %08X\n", ++n, board.cpu.s.pc); if (inner) inner(); };
+	// VF4_STAGE=N: the fight's stage written each field from the pick (VF4_STAGE_FROM, else 946) on, as vf4shot's (a
+	// map's coverage run on each stage: code only some stages run)
+	if (const char *st = getenv("VF4_STAGE"))
+		board.on_field = [&board, inner = board.on_field, v = (int32_t)atoi(st),
+		                  from = getenv("VF4_STAGE_FROM") ? (uint32_t)atoi(getenv("VF4_STAGE_FROM")) : 946u, n = 0u]() mutable {
+			if (++n >= from)
+				if (const uint32_t at = vf4_stage_at(board)) memcpy(&board.ram[at], &v, 4);
+			if (inner) inner();
+		};
 	uint32_t field_count = 0;
 	if (fields)   // stop after N fields (keeping the state check, if any)
 		board.on_field = [&, inner = board.on_field] {

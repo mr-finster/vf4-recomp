@@ -7,6 +7,7 @@
 #include "text.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -48,6 +49,29 @@ int rank_start(int rank)
 	return p;
 }
 
+namespace {
+// unlocks.ini's own check of a profile's lines (fighter, titles, coins, money, edited; as written, in order): a hash of
+// them with this program's own salt. Not a lock (the program is open), only so a file changed by hand shows
+const char *const CHECKED = "# (each profile's lines checked: written by this program)";
+uint64_t check_of(int profile, const std::vector<std::string> &lines)
+{
+	uint64_t h = 0xCBF29CE484222325ull;
+	auto mix = [&](const std::string &t) { for (unsigned char c : t) h = (h ^ c) * 0x100000001B3ull; h = (h ^ 0x0A) * 0x100000001B3ull; };
+	mix("vf4-recomp progress " + std::to_string(profile));
+	for (const std::string &l : lines) mix(l);
+	return h;
+}
+// (a line's kind and profile, the number after its =: -1 for a line not a profile's)
+int line_profile(const std::string &l)
+{
+	char key[32] = {};
+	int p = -1;
+	if (sscanf(l.c_str(), " %31[a-z_0-9] = %d", key, &p) != 2) return -1;
+	if (strcmp(key, "fighter") && strcmp(key, "titles") && strcmp(key, "coins") && strcmp(key, "money") && strcmp(key, "edited")) return -1;
+	return p >= 0 && p < looks::PROFILES ? p : -1;
+}
+} // namespace
+
 int rank_of(int points)
 {
 	int r = 0;
@@ -80,8 +104,43 @@ bool Book::load(const std::string &path)
 	FILE *f = fopen(path.c_str(), "r");
 	if (!f) return false;
 	char line[512];
+	other.clear();
+	bool checked = false;   // (written by a build that checks: else an older one's, or by hand from nothing, trusted)
+	std::array<std::vector<std::string>, looks::PROFILES> mine;
+	std::array<std::string, looks::PROFILES> check;
+	std::array<bool, looks::PROFILES> edited_line{};   // (kept only with the "checked" line: an older build's write (its Reset) passes it on unknowing)
 	while (fgets(line, sizeof line, f))
 	{
+		{
+			std::string l = line;
+			while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
+			if (l == CHECKED) checked = true;
+			int cp = -1;
+			char hex[32] = {};
+			if (sscanf(l.c_str(), " check = %d %31[0-9A-Fa-f]", &cp, hex) == 2)
+			{
+				if (cp >= 0 && cp < looks::PROFILES) check[size_t(cp)] = hex;
+				continue;
+			}
+			if (const int lp = line_profile(l); lp >= 0) mine[size_t(lp)].push_back(l);
+			if (sscanf(l.c_str(), " edited = %d", &cp) == 1)
+			{
+				if (cp >= 0 && cp < looks::PROFILES) edited_line[size_t(cp)] = true;
+				continue;
+			}
+		}
+		{   // (a line of a kind not known here, from a later build: kept as it is)
+			int used = 0;
+			char key[32] = {};
+			if (sscanf(line, " %31[a-z_0-9] = %n", key, &used) == 1 && used > 0 && strcmp(key, "fighter") != 0 && strcmp(key, "titles") != 0 &&
+			    strcmp(key, "coins") != 0 && strcmp(key, "money") != 0 && strcmp(key, "edited") != 0)
+			{
+				std::string l = line;
+				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+				other.push_back(l);
+				continue;
+			}
+		}
 		int p = -1, fi = -1, points = 0, wins = 0, losses = 0, n = 0;
 		{   // titles = profile, fighter, games, show, god, the 8 kinds' levels, then their 24 point counts
 			int v[37] = {}, k = 0, used = 0;
@@ -98,6 +157,20 @@ bool Book::load(const std::string &path)
 					for (int i = 0; i < 8; i++) t.level[i] = uint8_t(std::clamp(v[5 + i], 0, 7));
 					for (int i = 0; i < 24; i++) t.pt[i / 3][i % 3] = uint16_t(std::clamp(v[13 + i], 0, 0xFFFF));
 				}
+				continue;
+			}
+		}
+		{   // coins = profile, fighter, challenge coins; money = profile, fight money (G)
+			int cp = -1, cf = -1, cn = 0;
+			long long g = 0;
+			if (sscanf(line, " coins = %d %d %d", &cp, &cf, &cn) == 3)
+			{
+				if (cp >= 0 && cp < looks::PROFILES && cf >= 0 && cf < VF4_FIGHTERS) profiles[size_t(cp)].fighters[size_t(cf)].coins = std::clamp(cn, 0, 3);
+				continue;
+			}
+			if (sscanf(line, " money = %d %lld", &cp, &g) == 2)
+			{
+				if (cp >= 0 && cp < looks::PROFILES) profiles[size_t(cp)].money = std::max(g, 0LL);
 				continue;
 			}
 		}
@@ -120,43 +193,74 @@ bool Book::load(const std::string &path)
 		}
 	}
 	fclose(f);
+	// each profile's lines against its check (a file this program wrote), and a record no play could make
+	for (int p = 0; p < looks::PROFILES; p++)
+	{
+		Profile &pr = profiles[size_t(p)];
+		if (checked && edited_line[size_t(p)]) pr.edited = true;
+		if (checked && !mine[size_t(p)].empty())
+		{
+			char want[32];
+			snprintf(want, sizeof want, "%016llX", (unsigned long long)check_of(p, mine[size_t(p)]));
+			std::string got = check[size_t(p)];
+			for (char &c : got) c = char(toupper(uint8_t(c)));
+			if (got != want) pr.edited = true;
+		}
+		for (const Fighter &x : pr.fighters)
+			if (!plausible(x)) pr.edited = true;
+	}
 	return true;
 }
 
-void Book::save(const std::string &path) const
+bool Book::save(const std::string &path) const
 {
 	const std::string tmp = path + ".tmp";
 	FILE *f = fopen(tmp.c_str(), "w");
-	if (!f) return;
+	if (!f) return false;
 	fprintf(f, "# Items earned by playing: fighter = profile, fighter, rank points, wins, losses, the items earned\n");
 	fprintf(f, "# (64 hex digits, a bit an item by its number, item 255's first); titles = profile, fighter, versus games,\n");
-	fprintf(f, "# shown (1 the highest), the ninth, the 8 kinds' levels and their 24 point counts (Final Tuned's titles)\n");
+	fprintf(f, "# shown (1 the highest), the ninth, the 8 kinds' levels and their 24 point counts (Final Tuned's titles);\n");
+	fprintf(f, "# coins = profile, fighter, Final Tuned's challenge coins; money = profile, its fight money in G\n");
+	fprintf(f, "%s\n", CHECKED);
 	for (int p = 0; p < looks::PROFILES; p++)
+	{
+		std::vector<std::string> lines;   // (the profile's, as written: its check made of them)
+		char b[160];
+		auto put = [&](const std::string &l) { fprintf(f, "%s\n", l.c_str()); lines.push_back(l); };
+		if (profiles[size_t(p)].edited) snprintf(b, sizeof b, "edited = %d", p), put(b);
+		if (profiles[size_t(p)].money > 0) snprintf(b, sizeof b, "money = %d %lld", p, profiles[size_t(p)].money), put(b);
 		for (int fi = 0; fi < VF4_FIGHTERS; fi++)
 		{
 			const Fighter &x = profiles[size_t(p)].fighters[size_t(fi)];
 			if (x == Fighter{}) continue;
-			fprintf(f, "fighter = %d %d %d %d %d ", p, fi, x.points, x.wins, x.losses);
+			snprintf(b, sizeof b, "fighter = %d %d %d %d %d ", p, fi, x.points, x.wins, x.losses);
+			std::string l = b;
 			for (int i = 0; i < 64; i++)
 			{
 				int v = 0;
-				for (int b = 0; b < 4; b++) v |= int(x.owned.test(size_t(4 * (63 - i) + b))) << b;
-				fputc("0123456789ABCDEF"[v], f);
+				for (int k = 0; k < 4; k++) v |= int(x.owned.test(size_t(4 * (63 - i) + k))) << k;
+				l += "0123456789ABCDEF"[v];
 			}
-			fputc('\n', f);
+			put(l);
 			if (!(x.titles == naomi2::Vf4CardTitles{}))
 			{
 				const naomi2::Vf4CardTitles &t = x.titles;
-				fprintf(f, "titles = %d %d %d %d %d", p, fi, t.games, t.show, int(t.god));
-				for (uint8_t l : t.level) fprintf(f, " %d", l);
-				for (int i = 0; i < 24; i++) fprintf(f, " %d", t.pt[i / 3][i % 3]);
-				fputc('\n', f);
+				snprintf(b, sizeof b, "titles = %d %d %d %d %d", p, fi, t.games, t.show, int(t.god));
+				l = b;
+				for (uint8_t v : t.level) l += " " + std::to_string(v);
+				for (int i = 0; i < 24; i++) l += " " + std::to_string(t.pt[i / 3][i % 3]);
+				put(l);
 			}
+			if (x.coins) snprintf(b, sizeof b, "coins = %d %d %d", p, fi, x.coins), put(b);
 		}
-	close_and_replace(f, tmp, path);
+		if (!lines.empty()) fprintf(f, "check = %d %016llX\n", p, (unsigned long long)check_of(p, lines));
+	}
+	for (const std::string &l : other) fprintf(f, "%s\n", l.c_str());
+	return close_and_replace(f, tmp, path);
 }
 
-Earned played(Fighter &f, int fighter, bool won, bool vs_person, const std::array<std::vector<uint8_t>, 4> &lists, bool ranked)
+Earned played(Fighter &f, int fighter, bool won, bool vs_person, const std::array<std::vector<uint8_t>, 4> &lists, bool ranked,
+              const std::vector<uint8_t> &game)
 {
 	Earned e;
 	e.fighter = fighter;
@@ -177,7 +281,8 @@ Earned played(Fighter &f, int fighter, bool won, bool vs_person, const std::arra
 	std::vector<uint8_t> locked;
 	for (const std::vector<uint8_t> &l : lists)
 		for (uint8_t i : l)
-			if (!f.owned.test(i) && std::find(locked.begin(), locked.end(), i) == locked.end()) locked.push_back(i);
+			if (!f.owned.test(i) && std::find(locked.begin(), locked.end(), i) == locked.end() && std::find(game.begin(), game.end(), i) == game.end())
+				locked.push_back(i);
 	static std::mt19937 rng{std::random_device{}()};
 	while (give-- > 0 && !locked.empty())
 	{

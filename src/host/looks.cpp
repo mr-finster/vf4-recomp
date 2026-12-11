@@ -50,7 +50,7 @@ bool Book::load(const std::string &path)
 		if (eq == std::string::npos) continue;
 		const std::string k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
 		if (k == "player1" || k == "player2") player[k == "player2"] = std::clamp(atoi(v.c_str()), 0, PROFILES - 1);
-		else if (k == "profile") { if (++at < PROFILES) profiles[size_t(at)].name = clean(v, MAX_NAME); }
+		else if (k == "profile") { if (++at < PROFILES) profiles[size_t(at)].name = clean(v, MAX_PROFILE_NAME); }
 		else if (at < 0 || at >= PROFILES) continue;
 		else if (k == "team") profiles[size_t(at)].team = clean(v, MAX_TEAM);
 		else if (k == "comment") profiles[size_t(at)].comment = clean(v, MAX_COMMENT);
@@ -144,11 +144,11 @@ bool Book::load(const std::string &path)
 	return true;
 }
 
-void Book::save(const std::string &path) const
+bool Book::save(const std::string &path) const
 {
 	const std::string tmp = path + ".new";
 	FILE *f = fopen(tmp.c_str(), "w");
-	if (!f) return;
+	if (!f) return false;
 	fprintf(f, "# Game > Customize's looks: each profile, its look worn by each fighter (active), and its looks\n");
 	fprintf(f, "# (slot = fighter, slot, 4 items, 4 colors, hair, eyes, name; vf1 = fighter, slot: its VF1 model on;\n");
 	fprintf(f, "# moves = fighter, slot, change moves: 1 A's option 2, 2 B's; rgb = fighter, slot, each color's own: RRGGBB; hairrgb, eyergb = the hair's and eyes' own;\n");
@@ -187,7 +187,7 @@ void Book::save(const std::string &path) const
 					}
 				}
 	}
-	close_and_replace(f, tmp, path);
+	return close_and_replace(f, tmp, path);
 }
 
 std::array<Vf4Look, VF4_FIGHTERS> Book::worn_by(int pl) const

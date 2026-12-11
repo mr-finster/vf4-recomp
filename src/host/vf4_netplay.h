@@ -17,7 +17,10 @@ namespace vf4net {
 
 // The online version: what the handshake compares. Two builds with the same one must run a match identically, so it
 // changes only with what a match depends on: the core, the recompiler, this adapter or src/net's protocol.
-inline constexpr const char *NET_VERSION = "vf4-online-27";
+// (29, 11 Dec: the saved state's end grew (champ_done), a card's name written as typed, the swear filter's lists
+// changed: 28's builds since 10 Dec drifted apart. The lists are part of a match (set_players stars both cards): a
+// change to them is a change of version)
+inline constexpr const char *NET_VERSION = "vf4-online-29";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back
@@ -73,9 +76,11 @@ inline constexpr int ONLINE_VS_ROUNDS = 3;
 // The host's arcade setting Rounds to win (vs player) (vf4_settings' MATCH_VS, 1-5) in the board's battery RAM now (a
 // match's: the host's, from its blob); 0 not known
 int rounds_to_win(const naomi2::Board &board);
+// A versus round's seconds, the battery RAM's (30, 45, 60; 0 none read)
+int round_time(const naomi2::Board &board);
 
 // A fighter's rank and record as the other side's card panel shows it (rank -1: none)
-struct FighterRecord { int rank = -1, wins = 0, losses = 0; bool operator==(const FighterRecord &) const = default; };
+struct FighterRecord { int rank = -1, wins = 0, losses = 0; bool edited = false; bool operator==(const FighterRecord &) const = default; };   // (edited: its profile changed outside the program, or a record no play could make: shown as EDITED)
 
 class Adapter : public vfnet::Game
 {
@@ -83,7 +88,9 @@ public:
 	explicit Adapter(naomi2::Board &board) : board(board) {}
 
 	// The host's starting blob: its EEPROM and battery RAM, and its picture shape
-	static std::vector<uint8_t> make_blob(const naomi2::Board &board, int shape, int dural = 0, bool red_face = true, int stage_select = -1, bool card_text = false, int card_lang = 0, int ranking = 2);
+	// (eeprom, sram: the EEPROM and battery RAM to send, if not the board's own)
+	static std::vector<uint8_t> make_blob(const naomi2::Board &board, int shape, int dural = 0, bool red_face = true, int stage_select = -1, bool card_text = false, int card_lang = 0, int ranking = 2, int round_time = 45,
+	                                      const uint8_t *eeprom = nullptr, const uint8_t *sram = nullptr);
 
 	bool begin(const std::vector<uint8_t> &blob) override;
 	void save(std::vector<uint8_t> &state) override;
@@ -99,6 +106,7 @@ public:
 	// goes with the boot); and one field run (the player's core: its picture and sound only when !resim). Without
 	// run, the adapter runs the field itself (tests).
 	std::function<void()> fresh_rec;
+	std::function<void()> rec_in_game;   // (a kept boot's state loaded: the recompiler told the game's program is running)
 	std::function<void(bool resim)> run;
 	// The player's (src/host/online.cpp's, as VF1-VF3's): before a save or load, anything else running the board
 	// stops and waits (the player's own core thread); a match's start, before the board is set up for it (the
@@ -113,6 +121,11 @@ public:
 	bool own_card_text = false;      // (and Display > Card text: on, the host's for both, with the cards)
 	int own_card_lang = 0;           // (its language: vf4_card_text's, the menu's)
 	int own_ranking = 2;             // (a room's ranking matches: vf4_ranking_patch's mode, the host's for both)
+	int own_round_time = 45;         // (a round's seconds online, 30, 45 or 60: a Rooms 2 room's rule, else 45; the host's for both)
+	// (a Rooms 2 room's table, the host's (Online::room_session, before host_blob): the side holding its run of wins, 0
+	// player 1, 1 player 2, -1 none; and the run. The match starts with the game's own CHAMPION n WIN(S) at it, set
+	// only when the guest's build does it too ("&1" in its extra), on both sides and the watchers' alike: champion_patch)
+	int own_champ_side = -1, own_champ_wins = 0;
 	// Game > Customize online: each side's worn looks (Book::worn_by) and profile's name go in the handshake's extra
 	// (Identity::extra, both ways before begin: own_extra()), and every field the host's looks dress player 1 and the
 	// guest's player 2, on both sides alike. is_host: which of the two this side is (set before each session).
@@ -150,10 +163,13 @@ public:
 	bool end_in = false;
 	int8_t end_who[2] = {-1, -1};
 	void count_match_end();
+	void champion_patch();
 	bool long_both = false;          // (both builds read a whole extra: own colours sent and worn)
 	bool card_text = false;          // (the match's: the host's blob's)
 	int card_lang = 0;
 	int ranking = 2;
+	int champ_side = -1, champ_wins = 0;   // (the match's, the host's blob's: -1 none)
+	uint8_t champ_done = 0;               // (put in once a session, at its first versus: part of the saved state)
 	naomi2::Vf4CardText text_state;
 	// the extra's text and back: "profile name|code,code,...,#record,#record" (looks.h's share codes, a fighter's own,
 	// dashes left out; a fighter dressed as made not sent), each record "#FRwins.losses" in base 36 (F the fighter, R the
@@ -162,19 +178,39 @@ public:
 	using Looks = std::array<naomi2::Vf4Look, naomi2::VF4_FIGHTERS>;
 	using Records = std::array<Record, naomi2::VF4_FIGHTERS>;
 	static int text_of(const std::string &extra);
+	static bool champ_of(const std::string &extra);
+	static bool names_of(const std::string &extra);   // ("#~": its build writes a card's name as typed: name_typed)
+	// (a card's name, team or comment with its swear words starred out, a whole word at a time: what this build sends of
+	// its own, and with another such build ("&1"), what both put in the match of either's: alike on both sides)
+	static std::string clean_words(const std::string &text);
 	static std::string encode(const std::string &profile, const Looks &looks, const Records &records = {}, int shape = -1, const naomi2::Vf4Card *card = nullptr);
 	static bool decode(const std::string &extra, std::string &profile, Looks &looks, Records *records = nullptr, int *shape = nullptr,
 	                   naomi2::Vf4Card *card = nullptr, bool *long_ok = nullptr, bool colours = false);
 	// A match's blob as it's played, for its watchers: the shape the two sides play in it (the host's own may not be:
 	// 4:3 when the guest chose another), so a watcher plays the same
 	std::vector<uint8_t> played_blob(std::vector<uint8_t> blob) const;
-	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking); }
+	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking, own_round_time, own_eeprom, own_sram); }
+	// (the player's own EEPROM and battery RAM while the board has a match's (a room's next session): the blob's from
+	// these, never as the last match left the board's, whose battery RAM the game writes in a versus (its records):
+	// a room's every session then missed the kept boot, 10 Dec)
+	const uint8_t *own_eeprom = nullptr, *own_sram = nullptr;
+	void forget_boots() { kept_boots.clear(); kept_boots.shrink_to_fit(); }   // (online left: their ~180 MB back)
 	void host_blob_for(const std::string &extra, std::vector<uint8_t> &blob) override;
 	bool room_dural_off = false;     // (a Rooms 2 room's Dural rule off: none in the host's blob, whatever Cheats > Dural says)
 	int own_stage_select = -1;       // (a Rooms 2 room's stage rule for the host's blob: 0 Random, 1 Selective; -1 the host's setting)
 	// Each field's patches, as the player makes them (the network wait, the card switches, the aspect): both sides
 	// make the same ones on the same field. The adapter's own field runner calls it; the host's run calls it too.
 	bool field_patches();   // (true: the picture patched to the shape)
+	// The boot, kept (vf4-online-28): begin's boot runs only the patches the blob decides (the shape, Shun's face, the
+	// game's own switches), never the players' looks, cards, card text or run of wins, which start at frame 0; so the
+	// state it ends in is the blob's and the shape's alone, the same for every pair a host's blob starts. The last two
+	// such states are kept and loaded in place of the boot (3.4 s on Final Tuned): boot_key, the blob less its run of
+	// wins, and the shape. The session checks it (READY's hash: a start unlike the other side's, both boot whole)
+	void begin_whole() override { whole_next = true; }
+	bool began_short() const override { return began_kept; }
+	static uint64_t boot_key(const std::vector<uint8_t> &blob, int shape);
+	int test_stage = -1;       // (tests, vf4net with VF4_STAGE: the fight's stage written each field, on both sides alike)
+	bool test_spoil = false;   // (tests, vf4net --spoil: a kept boot loaded with a byte of RAM changed: the session's check must catch it)
 
 	int shape = naomi2::SHAPE_16_9;   // (the host's, from the blob)
 	int dural = 0;            // (the host's Cheats > Dural, from the blob: both sides play it; bit 0 player 1, bit 1 player 2)
@@ -183,6 +219,9 @@ public:
 
 private:
 	naomi2::Board &board;
+	bool in_boot = false, whole_next = false, began_kept = false;
+	struct KeptBoot { uint64_t key; std::vector<uint8_t> state; };
+	std::vector<KeptBoot> kept_boots;   // (most recent last, 2 at most: about 90 MB each)
 	bool game_loaded() const;
 	void run_field();
 };

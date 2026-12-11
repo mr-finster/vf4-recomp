@@ -40,6 +40,13 @@ struct menu_page
 	std::function<std::string(int sel, bool pad)> screen;
 	std::function<bool(const SDL_Event &)> on_event;   // (a screen's) the input first: true if it used it (typing)
 	bool wide = false;                    // a page of columns (Progress): the panel wider while it's shown
+	std::function<std::string()> aside;   // (a page of rows) RML beside them, at the right, made again at each refresh (the
+	                                      // Card page's preview); escaped by the host
+	// (a page of rows) the host's own pictures over the aside, drawn after its RML: given a way to find the box of an
+	// element in it by id (window pixels; false if it isn't there): the Card page's emblem, from the game image
+	std::function<void(SDL_Renderer *, const std::function<bool(const char *id, SDL_FRect &box)> &)> aside_art;
+	// (the same, drawn before its RML, under it: the Card page's fighter, where the card's left open for them)
+	std::function<void(SDL_Renderer *, const std::function<bool(const char *id, SDL_FRect &box)> &)> aside_under;
 	bool text = false;                    // (a screen's) typed into: the keyboard's text on while it's shown
 	std::function<void(int)> on_select;   // (a screen's) another item selected (a panel that follows the selection)
 	// (a screen's) a picture of the host's, drawn before the RML (under it), given the box of the element with id

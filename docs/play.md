@@ -299,7 +299,7 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   fighters, chained changes). A colour to or from "as made" loads a texture of its own for some fighters (1.5 MB
   differ): then, and remembered for that part, the full replay. The swatches are made faster with it (Jacky 17 s, was
   44). The fields before a request's first picture run unpaced, and the spinner stays till that picture exists.
-  Smooth motion as the game's (Display > Quality): on a screen faster than 60 Hz each field's in-betweens are drawn
+  Smooth motion as the game's (Display > Quality): on a screen of 66 Hz or more (off again under 63) each field's in-betweens are drawn
   first (Renderer::blend), then the frame, and the screen takes one a refresh, in order, each when it's due (from 3/4
   of a field after the field was due, 1/k of a field apart, whenever in the field the game drew). On the GPU a picture
   isn't waited for (Renderer::async: the GPU's thread fills its buffer and marks it ready), so a field takes about
@@ -484,7 +484,8 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   start, a stall) is let go a picture at a time, and a picture due but not drawn yet is waited for up to half a
   refresh. The log line every 600 fields counts frames shown, repeated (the core or drawing too slow, or the game
   not drawing) and dropped, and the pictures a field.
-- Smooth motion (Display > Quality, on): on a screen faster than 60 Hz (or with a frame limit over 60), each frame is shown
+- Smooth motion (Display > Quality, on): on a screen of 66 Hz or more (or a frame limit as high; off again under 63, and
+  after a PC too slow for it tried again 10 s later, then 20, 40 ... 5 minutes), each frame is shown
   with in-between pictures, as VF1-VF3 Recomp do: 2 a field at 120-170 Hz, 3 at 180, 4 at 240 (none in an online match, as
   theirs: a rollback may yet change the frames, and the drawing time goes to the match).
 - An online match, played or watched (10 Dec, after testers' 30-40 a second on a slower PC): the presents never wait

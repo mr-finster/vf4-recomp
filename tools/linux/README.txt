@@ -74,8 +74,7 @@ and one more for each new rank, and on Final Tuned the VF1 model at 1st dan and 
 second option at 1st kyu. Each unlock shows as a card in the corner after the match, and Progress
 shows each fighter's rank, record and items. Cheats > All items open opens everything in Customize;
 ranks and items still count.
-Final Tuned's Challenge mode shows its goals and notes in English (challenge_text = 0 in settings.ini
-for the arcade's Japanese).
+Final Tuned's Challenge mode (its goals and notes) and the cards' small text are always in English.
 
 
 ONLINE

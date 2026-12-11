@@ -296,7 +296,7 @@ void Session::poll(double t)
 		if (now - last_hello >= 100) {
 			if (!host) {
 				if (chunk_count == 0 && their_name.empty()) send_hello();
-				else if (began) { Out r(READY, token); r.u64(nonce); send_packet(r.b); last_hello = now; }
+				else if (began) { send_ready(); last_hello = now; }
 				else { Out a(BLOB_ACK, token); a.u32(chunks_acked); a.u64(nonce); send_packet(a.b); last_hello = now; }
 			} else if (!their_name.empty() && !began) {
 				if (proven) { if (now - blob_moved >= std::max(300.0, 2 * stats_.rtt_ms)) { send_blob(); blob_moved = now; } }   // (the window again only once acks stop: not every 100 ms)
@@ -398,9 +398,7 @@ void Session::handle(const std::vector<uint8_t> &p)
 			game.peer_extra(their_extra);
 			if (!game.begin(start_blob)) { guest_failed(); return; }
 			restart_clock = true;   // (its own boot took seconds: the handshake's time from now, for the host's)
-			Out r(READY, token);
-			r.u64(nonce);
-			send_packet(r.b);
+			send_ready();
 		} else {   // (at once: the host sends its settings only once it's heard this)
 			Out a(BLOB_ACK, token);
 			a.u32(0);
@@ -439,9 +437,7 @@ void Session::handle(const std::vector<uint8_t> &p)
 			game.peer_extra(their_extra);
 			if (!game.begin(start_blob)) { guest_failed(); return; }
 			restart_clock = true;   // (its own boot took seconds: the handshake's time from now, for the host's)
-			Out r(READY, token);
-			r.u64(nonce);
-			send_packet(r.b);
+			send_ready();
 		}
 		return;
 	}
@@ -463,10 +459,19 @@ void Session::handle(const std::vector<uint8_t> &p)
 	}
 	case READY: {
 		if (!host || their_name.empty()) return;
+		const uint64_t n_ = in.u64();
 		if (!proven) {   // (an empty blob: the ready is the first answer to the welcome)
-			if (in.u64() != nonce || !in.ok) return;
+			if (n_ != nonce || !in.ok) return;
 			proven = true;
 		}
+		const uint64_t their_hash = in.u64();
+		const bool their_short = in.u8() != 0;
+		const uint8_t their_round = in.u8();
+		const bool hashed = in.ok;
+		auto go = [&](bool whole) { Out g(GO, token); g.u8(whole ? 1 : 0); send_packet(g.b); };   // (again for each READY: a lost GO costs a resend)
+		// (both starts whole and still unlike: no shortcut to blame, the match likely out of step from its start; it
+		// plays, the desync check its judge, but it's said)
+		auto unlike_whole = [&] { if (trace) trace("the two sides' starts weren't alike, both whole: an early sign of a desync"); };
 		// the host's game starts once the guest's has (not at the hello: a guest that never got this far left the
 		// host's game set up for a match it had never had, and playing on it alone after)
 		if (!began) {
@@ -474,16 +479,52 @@ void Session::handle(const std::vector<uint8_t> &p)
 			began = true;
 			game.peer_extra(their_extra);
 			if (!game.begin(start_blob)) { finish(End::rejected, "The game couldn't start."); return; }
+			// (the two starts compared: either kept from before and not alike, both again whole. The host's done here,
+			// the guest's after GO says so: the host waits in the handshake for its READY again (the round's 1), not
+			// running meanwhile, so its timers never take the guest's seconds of boot for a connection gone)
+			if (hashed && state_hash() != their_hash) {
+				if (their_short || game.began_short()) {
+					if (trace) trace("the two sides' starts weren't alike: both start again whole");
+					game.begin_whole();
+					if (!game.begin(start_blob)) { finish(End::rejected, "The game couldn't start."); return; }
+					go_whole = true;
+					restart_clock = true;   // (the handshake's time from now: the guest's whole start to come)
+					go(true);
+					return;
+				}
+				unlike_whole();
+			}
+		}
+		if (go_whole) {
+			if (!hashed || their_round == 0) { go(true); return; }   // (a READY from before its whole start)
+			go_whole = false;
+			if (state_hash() != their_hash) unlike_whole();
 		}
 		start_running();
-		send_packet(Out(GO, token).b);   // (again for each READY: a lost GO costs a resend)
+		go(false);
 		return;
 	}
 	case GO:
-		if (!host && began) start_running();
+		if (!host && began && st == State::handshake) {
+			if (in.u8() != 0 || !in.ok) {   // (the host's start unlike this one's: both again whole, then READY again)
+				if (start_round == 0) {
+					if (trace) trace("the host's start wasn't alike: starting again whole");
+					game.begin_whole();
+					if (!game.begin(start_blob)) { guest_failed(); return; }
+					restart_clock = true;
+					start_round = 1;
+					start_hash = 0;
+					send_ready();
+					last_hello = now;
+				}
+				return;
+			}
+			start_running();
+		}
 		return;
 	case INPUT: {
-		if (!host && began && st == State::handshake) start_running();   // (the GO was lost, the inputs weren't)
+		// (only GO starts the guest, never the inputs: it may say to start again whole first; a lost GO comes again
+		// with the next READY)
 		if (st != State::running) return;
 		const uint32_t ack = in.u32(), frame = in.u32();
 		const int adv = int8_t(in.u8());
@@ -499,7 +540,11 @@ void Session::handle(const std::vector<uint8_t> &p)
 		for (uint32_t i = 0; i < n; i++) v[i] = in.u16();
 		if (in.need(1)) { const uint8_t room = in.u8(); stats_.peer_room = room == 255 ? -1 : int(room); }
 		their_ack = std::max(their_ack, std::min<uint32_t>(ack, uint32_t(local.size())));
-		if (frame >= their_frame) { their_frame = frame; their_frame_at = now; their_adv = adv; }
+		// (a frame no honest side could be at, past this one's own by more than a rollback, the delay and a second: not
+		// taken, or one bad packet held "their frame" high for the rest of the match, this side never slowing or waiting
+		// again; and the lead it says kept to what a match can have, or a peer claiming -100 slowed this side all match)
+		const bool sane = frame <= cur + uint32_t(cfg.max_rollback) + uint32_t(MAX_DELAY) + 60;
+		if (sane && frame >= their_frame) { their_frame = frame; their_frame_at = now; their_adv = std::clamp(adv, -(cfg.max_rollback + MAX_DELAY), cfg.max_rollback + MAX_DELAY); }
 		their_flags = flags;
 		their_t = t;
 		their_t_at = now;
@@ -616,6 +661,7 @@ bool Session::step(uint16_t input)
 {
 	if (st != State::running) return false;
 	const auto t_step = Clock::now();
+	double resim_now = 0;   // (this step's frames run again: not part of a step's own cost)
 	if (lockstep) lock_delay = std::max(lock_delay, lockstep_delay());
 	while (local.size() <= size_t(cur) + size_t(delay_now())) local.push_back(input);   // (once a frame; more if the delay grew)
 	send_inputs();
@@ -639,6 +685,7 @@ bool Session::step(uint16_t input)
 			run_frame(g, true);
 		}
 		const double resim = ms_since(t0);
+		resim_now = resim;
 		stats_.resim_ms += resim;
 		const int n = int(cur - from);
 		if (n > 0) {
@@ -703,7 +750,11 @@ bool Session::step(uint16_t input)
 	run_frame(cur, false);
 	stats_.run_ms += ms_since(t1);
 	{
-		const double step = ms_since(t0);   // (this step's save and frame: of late, over the last ~50)
+		// (the whole step but its frames run again: the inputs sent, a rollback's load, the save and the frame, of late,
+		// over the last ~50. Only the save and the frame were counted, 11 Dec: the room told the other side a frame
+		// too many on a PC near the edge, whose rollbacks then made frames late all the same)
+		(void)t0;
+		const double step = ms_since(t_step) - resim_now;
 		stats_.step_recent_ms = stats_.step_recent_ms > 0 ? stats_.step_recent_ms * 0.98 + step * 0.02 : step;
 	}
 	stats_.steps++;
@@ -714,6 +765,25 @@ bool Session::step(uint16_t input)
 	}
 	cur++;
 	return true;
+}
+
+uint64_t Session::state_hash()
+{
+	std::vector<uint8_t> st;
+	game.save(st);
+	const size_t skip = std::min(st.size(), game.hash_skip());
+	return hash64(st.data() + skip, st.size() - skip);
+}
+
+void Session::send_ready()
+{
+	if (!start_hash) start_hash = state_hash(), start_short = game.began_short();   // (once, just begun)
+	Out r(READY, token);
+	r.u64(nonce);
+	r.u64(start_hash);
+	r.u8(start_short ? 1 : 0);
+	r.u8(start_round);
+	send_packet(r.b);
 }
 
 void Session::set_lockstep(bool on)

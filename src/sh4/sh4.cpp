@@ -24,7 +24,7 @@ namespace sh4 {
 
 namespace {
 
-constexpr int SLICE = 448;   // cycles per slice (the reference's SH4_TIMESLICE)
+// (SLICE, the cycles per slice: sh4.h's)
 
 // INTEVT/EXPEVT codes
 enum : u32

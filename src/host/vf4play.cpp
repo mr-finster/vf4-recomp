@@ -45,8 +45,10 @@
 #include "safe_write.h"
 #include "free_cam.h"
 #include "games.h"
+#include "links.h"
 #include "menu.h"
 #include "online.h"
+#include "sound_steer.h"
 #include "update_check.h"
 #include "script.h"
 #include "text.h"
@@ -241,9 +243,16 @@ struct Config
 	int inf_energy = 0;                 // (Cheats > Infinite energy: bit 0 player 1, bit 1 player 2; offline)
 	int online_profile = -1;            // Game > Online profile: whose profile plays online (-1 Player 1's, as before)
 	bool no_card[2] = {};               // (a player playing without a card: Player 1's/2's profile's last choice, "No card")
-	bool vs_rounds_3 = false;           // (Rounds to win (vs player) made 3 once, as VF1-VF3's: the board's own 2 to 3)
-	int challenge_text = 1;             // Challenge mode's goals in English (vf4_challenge_text), offline; 0 the arcade's Japanese (config only)
-	int card_text = 0;                  // Display > Card text: the game's own card panels' small text, 0 Japanese (the arcade's), 1 the menu's language (vf4_card_text)
+	// (Rounds to win (vs player) made 3 once, as VF1-VF3's: the board's own 2 to 3; Time limit (vs player) made 45 s
+	// once, as online's: the board's own 30 to 45. Each version's own battery RAM: the sets done, space-separated. An
+	// older build's 1 counted for the version then in the settings, the one it was started with)
+	std::string vs_rounds_3, vs_time_45;
+	static bool has_set(const std::string &sets, const char *set) { return (" " + sets + " ").find(" " + std::string(set) + " ") != std::string::npos; }
+	static void add_set(std::string &sets, const char *set) { if (!has_set(sets, set)) sets += (sets.empty() ? "" : " ") + std::string(set); }
+	// The game's card panels' small text (vf4_card_text) and Challenge mode's goals (vf4_challenge_text) always in the menu's
+	// language, never the arcade's Japanese (10 Dec, the owner's: in every case, offline and online; Display > Card text
+	// gone, a saved card_text or challenge_text no longer read)
+	static constexpr int card_text = 1, challenge_text = 1;
 	int window_scale = 0;               // Display > Window size: k times the arcade's 480 lines high (0: Free)
 	// The window's place and size as last left in a window (as VF1-VF3 Recomp's, their issue #21), in the window's own
 	// units (points on a Mac, as SDL_CreateWindow takes them); window_w 0: none yet. Maximized: the size under it kept,
@@ -360,15 +369,21 @@ struct Config
 		flag("soft_highlights", soft_highlights);
 		flag("hud", hud);
 		flag("card_panels", card_panels);
-		flag("vs_rounds_3", vs_rounds_3);
+		str("vs_rounds_3", vs_rounds_3);
+		str("vs_time_45", vs_time_45);
+		// (written "1 vf4tuned vf4evo ...": the 1 first so rc1, which reads a number, sees it done. rc1's own "1" for the
+		// rounds was one flag for every version, its 3 made on the first it ran: so every version's done, as rc1 had it.
+		// A bare "1" for the time, an earlier build's, the version it was started with)
+		for (std::string *v : {&vs_rounds_3, &vs_time_45})
+			if (*v == "1") *v = v == &vs_rounds_3 ? std::string("vf4evoct vf4evo vf4tuned vf4cart vf4") : game;
+			else if (v->rfind("1 ", 0) == 0) v->erase(0, 2);
+			else if (*v == "0") v->clear();
 		flag("inf_time", inf_time);
 		num("inf_energy", inf_energy, 0, 3);
 		flag("no_card_p1", no_card[0]);
 		flag("no_card_p2", no_card[1]);
 		num("online_profile", online_profile, -1, 63);
 		num("card_style", card_style, 0, 2);
-		num("card_text", card_text, 0, 1);
-		num("challenge_text", challenge_text, 0, 1);
 		num("screen_filter", filter, 0, 2);
 		num("window_scale", window_scale, 0, 16);
 		num("window_w", window_w, 0, 65535);
@@ -412,6 +427,7 @@ struct Config
 			}
 		}
 		if (auto it = kv.find("online_room_ranking"); it != kv.end()) online.rule_ranking = std::clamp(atoi(it->second.c_str()), 0, 2);
+		if (auto it = kv.find("online_room_time"); it != kv.end()) { const int t = atoi(it->second.c_str()); online.rule_time = t == 30 || t == 60 ? t : 45; }
 		flag("log", log);
 		flag("update_check", update_check);
 		if (auto it = kv.find("update_checked"); it != kv.end()) update_checked = std::max<int64_t>(0, strtoll(it->second.c_str(), nullptr, 10));
@@ -444,18 +460,18 @@ struct Config
 		online.chime = false;          // (VF1-VF3's chime is the game's coin sound, made by its sound board: none here yet)
 		online.stage_select = false;   // (VF3's own: none here)
 	}
-	void save(const std::string &path) const
+	bool save(const std::string &path) const
 	{
 		std::string tmp = path + ".tmp";
 		FILE *f = fopen(tmp.c_str(), "w");
-		if (!f) return;
+		if (!f) return false;
 		fprintf(f, "# Virtua Fighter 4 Recomp's settings: the menus write them\n");
 		fprintf(f, "game = %s\nlanguage = %s\narcade = %d\nshape = %s\nscale = %d\nmetal = %d\nfullscreen = %d\n"
 		        "show_fps = %d\nvolume = %d\nroms = %s\n",
 		        game.c_str(), language.c_str(), arcade, shape ? shape_name(shape - 1) : "fit", scale_auto ? 0 : scale, metal, fullscreen, show_fps, volume, roms.c_str());
-		fprintf(f, "cabinet_players = %d\ncard_panels = %d\ncard_style = %d\ncard_text = %d\n", cabinet, int(card_panels), card_style, card_text);
-		fprintf(f, "challenge_text = %d\n", challenge_text);
-		if (vs_rounds_3) fprintf(f, "vs_rounds_3 = 1\n");
+		fprintf(f, "cabinet_players = %d\ncard_panels = %d\ncard_style = %d\n", cabinet, int(card_panels), card_style);
+		if (!vs_rounds_3.empty()) fprintf(f, "vs_rounds_3 = 1 %s\n", vs_rounds_3.c_str());
+		if (!vs_time_45.empty()) fprintf(f, "vs_time_45 = 1 %s\n", vs_time_45.c_str());
 		if (inf_time) fprintf(f, "inf_time = 1\n");
 		if (inf_energy) fprintf(f, "inf_energy = %d\n", inf_energy);
 		if (no_card[0]) fprintf(f, "no_card_p1 = 1\n");
@@ -475,6 +491,7 @@ struct Config
 		        int(online.quick_listed));
 		fprintf(f, "online_room_rules = %d %d %d %d %d %d\n", int(online.rule_side), int(online.rule_dural), int(online.rule_custom), online.rule_max, int(online.rule_stage), int(online.rule_change));
 		fprintf(f, "online_room_ranking = %d\n", online.rule_ranking);
+		fprintf(f, "online_room_time = %d\n", online.rule_time);
 		fprintf(f, "update_check = %d\nupdate_checked = %lld\n", int(update_check), (long long)update_checked);
 		if (!update_tag.empty()) fprintf(f, "update_tag = %s\nupdate_url = %s\n", update_tag.c_str(), update_url.c_str());
 		if (!update_seen.empty()) fprintf(f, "update_seen = %s\n", update_seen.c_str());
@@ -499,7 +516,7 @@ struct Config
 		fprintf(f, "soft_highlights = %d\n", int(soft_highlights));
 		for (const std::string &m : pad_mappings) fprintf(f, "pad_mapping = %s\n", m.c_str());
 		for (int p = 0; p < 2; p++) ctl[p].save(f, p);
-		close_and_replace(f, tmp, path);
+		return close_and_replace(f, tmp, path);
 	}
 };
 
@@ -656,6 +673,7 @@ bool relaunch(int argc, char **argv)
 	{
 		if (i > 0 && !strcmp(argv[i], "--game")) { i++; continue; }
 		if (i > 0 && !strncmp(argv[i], "--game=", 7)) continue;
+		if (i > 0 && links::is_link(argv[i])) break;   // (nor a link: followed already, and nothing after one read)
 		kept.push_back(argv[i]);
 	}
 	argc = int(kept.size());
@@ -934,6 +952,14 @@ int main(int argc, char **argv)
 	const std::string data = where.folder;
 	old_roms = where.old_roms;
 	SDL_CreateDirectory(data.c_str());
+	// a link from the Online page on the web (vf4recomp://vf4tuned/join/CODE, links.h), as VF1-VF3's: with the game
+	// already running (Windows, Linux) handed to it, and this copy's done, before anything of the data folder's is
+	// touched (its log.txt the running copy's own). Nothing after a link is read (on Windows that would be its own
+	// text, past a quote in it): the command line below stops there too
+	std::string arg_link;
+	for (int i = 1; i < argc; i++)
+		if (links::is_link(argv[i])) { arg_link = std::string(argv[i]).substr(0, 64); break; }
+	if (!arg_link.empty() && links::hand_over(data, arg_link)) { fprintf(stderr, "links: handed %s to the copy running\n", arg_link.c_str()); return 0; }
 	const std::string settings_path = data + "/settings.ini";
 	Config cfg;
 	const bool first_start = !exists(settings_path);
@@ -995,7 +1021,12 @@ int main(int argc, char **argv)
 	unl.load(unlocks_path);
 	bool unl_dirty = false;
 	bool art_lost = false;   // (the renderer lost its textures: the card panels' graphics loaded again)
+	// the arcade's rank-up banner (card_art::Art::promotion): the new rank and when it came, shown 3.5 s; promo_art,
+	// this version's game image has its pieces (Evolution and Final Tuned)
+	struct { int rank = -1; Uint64 at = 0; } promo;
+	bool promo_art = false;
 	bool emblems_lost = false;   // (and the emblems' sheet)
+	bool title_pics_lost = false, card_shadow_lost = false;   // (and the Card page's title pictures and its shadow)
 	bool blur_lost = false;      // (and the stage select's blurred sides' two small targets)
 	// The log: what the program says, to log.txt in the data folder when it isn't run from a terminal (the last three
 	// runs' kept as log.1-3.txt, so a match's report survives the game being opened again); Game > Log file off, none
@@ -1094,6 +1125,7 @@ int main(int argc, char **argv)
 		else if (a == "--cpu-render") cfg.metal = false, cfg.renderer3d = 0;
 		else if (a == "--fields" && i + 1 < argc) quit_after = atoi(argv[++i]);
 		else if (a == "--script" && i + 1 < argc) script_path = argv[++i];
+		else if (links::is_link(a)) break;   // (arg_link, above)
 		else if (a.rfind("--", 0) == 0) { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
 		else if (a.rfind("-psn_", 0) == 0) {}   // (macOS's own, opening an app)
 		else
@@ -1103,6 +1135,10 @@ int main(int argc, char **argv)
 			game_arg = a;
 		}
 	}
+	// this one's the copy links go to (a link handed over above, if one was running), and this user's system told it
+	// opens them (not in tests)
+	links::running(data);
+	if (!getenv("VF4PLAY_HIDDEN") && !quit_after) { const std::string said = links::register_scheme(); if (!said.empty()) fprintf(stderr, "%s\n", said.c_str()); }
 
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))
 	{
@@ -1246,16 +1282,42 @@ int main(int argc, char **argv)
 	// board comes set to 2; Arcade settings' Rounds to win (vs player) changes it after, and a 2 chosen then stays. Once
 	// the game has made its record (a first start's is made by its boot: settled at the next start)
 	bool rounds_settled = false;
-	if (!cfg.vs_rounds_3)
+	if (!Config::has_set(cfg.vs_rounds_3, ver->set))
 		if (int v[SETTING_COUNT]; vf4_settings_read(*board, v))
 		{
-			cfg.vs_rounds_3 = rounds_settled = true;
+			Config::add_set(cfg.vs_rounds_3, ver->set);
+			rounds_settled = true;
 			if (v[MATCH_VS] == 2)
 			{
 				v[MATCH_VS] = 3;
 				if (vf4_settings_write(*board, v)) fprintf(stderr, "settings: Rounds to win (vs player) 2 (the board's own) to 3, once\n");
 			}
 		}
+	// and a versus round's time 45 s, once, as online's (the owner, 10 Dec): the board's own 30; a later choice stays
+	if (!Config::has_set(cfg.vs_time_45, ver->set))
+		if (int v[SETTING_COUNT]; vf4_settings_read(*board, v))
+		{
+			Config::add_set(cfg.vs_time_45, ver->set);
+			rounds_settled = true;
+			if (v[TIME_VS] == 0)
+			{
+				v[TIME_VS] = 1;
+				if (vf4_settings_write(*board, v)) fprintf(stderr, "settings: Time limit (vs player) 30 s (the board's own) to 45 s, once\n");
+			}
+		}
+	// (a first start, the record not made yet: both set as the game makes it, in the unseen boot, and the machine started
+	// again for them (the game reads them at its start): the boot's runner below; kept here once it says so)
+	const bool want_rounds_3 = !Config::has_set(cfg.vs_rounds_3, ver->set), want_time_45 = !Config::has_set(cfg.vs_time_45, ver->set);
+	std::atomic<bool> a_defaults_late{false};
+	auto late_defaults = [&]() {   // (the game's thread, in the boot: true once they're in the record)
+		int v[SETTING_COUNT];
+		if (!vf4_settings_read(*board, v)) return false;
+		if (want_rounds_3 && v[MATCH_VS] == 2) v[MATCH_VS] = 3;
+		if (want_time_45 && v[TIME_VS] == 0) v[TIME_VS] = 1;
+		if (!vf4_settings_write(*board, v)) return false;
+		fprintf(stderr, "settings: a first start's Rounds to win (vs player) 3 and Time limit (vs player) 45 s, set as the game made its record\n");
+		return true;
+	};
 	// PC play style: free play, set in the BIOS's own record before it boots (Arcade: coins, as the cabinet's)
 	naomi_eeprom_free_play(board->maple.eeprom, board->cart.rom, !cfg.arcade, cfg.cabinet);
 	// Final Tuned with a save from before its card and network switches were turned off: off in the save itself,
@@ -1493,7 +1555,16 @@ int main(int argc, char **argv)
 		SDL_RemovePath(marker_live.c_str());
 		marker_live.clear();
 	};
-	if (shared_gpu) fprintf(stderr, "vf4play: the GPU's driver: %s\n", SDL_GetGPUDeviceDriver(shared_gpu));
+	if (shared_gpu)
+	{
+		// (and which graphics card it's on, with its driver's version: a laptop's built-in one rather than its own card
+		// is a tester's question, 10 Dec ("the GPU stays at 0%"))
+		const SDL_PropertiesID gp = SDL_GetGPUDeviceProperties(shared_gpu);
+		const char *gname = gp ? SDL_GetStringProperty(gp, SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr) : nullptr;
+		const char *gver = gp ? SDL_GetStringProperty(gp, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, nullptr) : nullptr;
+		fprintf(stderr, "vf4play: the GPU's driver: %s%s%s%s%s\n", SDL_GetGPUDeviceDriver(shared_gpu), gname ? ", on " : "", gname ? gname : "",
+		        gver ? ", driver " : "", gver ? gver : "");
+	}
 	if (win && !ren && !getenv("SDL_RENDER_DRIVER") && !usual_renderer) ren = SDL_CreateRenderer(win, "gpu");
 	if (win && !ren) ren = SDL_CreateRenderer(win, nullptr);
 	if (ren) fprintf(stderr, "vf4play: renderer %s%s\n", SDL_GetRendererName(ren), shared_gpu ? ", the 3D on its device" : "");
@@ -1698,7 +1769,8 @@ int main(int argc, char **argv)
 	std::atomic<bool> a_at_select{false};   // (Final Tuned's character select on now: the core's, each field)
 	// Progress (unlocks.h): each match's end as the core's thread sees it (vf4_fight_read), with the fighter's items in
 	// each place, for the main thread to score: always, whatever Cheats > All items open says
-	struct EarnEvent { unlocks::Watch::Result r; std::array<std::vector<uint8_t>, 4> lists; int profile = -1; };   // (profile: an online match's, Game > Online profile's as it was sent)
+	// (game: the items Final Tuned gives that fighter itself, offline with a card: never drawn for a win)
+	struct EarnEvent { unlocks::Watch::Result r; std::array<std::vector<uint8_t>, 4> lists; int profile = -1; std::vector<uint8_t> game; bool game_banner = false; };   // (game_banner: the game's own ranking match, its rank-up banner its own)   // (profile: an online match's, Game > Online profile's as it was sent)
 	std::mutex earn_m;
 	std::vector<EarnEvent> earn_q;
 	// The card panels: what the game shows now (vf4_screen_read), as the core's thread sees it each field
@@ -1718,6 +1790,12 @@ int main(int argc, char **argv)
 	struct TitleEvent { int player, fighter; Vf4CardTitles t; bool online = false; int profile = -1; };   // (online: its points this game's, added; its levels at least)
 	std::vector<TitleEvent> title_q;
 	bool title_q_pending[2] = {};
+	// and offline, what Final Tuned's own code gave a card (Vf4Card::award_new: a mission's prize, challenge coins, a
+	// versus's treasure), on its way to the profile the card was made from; epoch: that profile's resets as the card was
+	// made (prof_epoch: Reset progress and Delete profile count up, so a card made before keeps nothing back)
+	struct AwardEvent { int player, profile, epoch, fighter; std::vector<uint8_t> items; int coins, money; std::array<std::vector<uint8_t>, 4> lists; };
+	std::vector<AwardEvent> award_q;
+	std::array<int, looks::PROFILES> prof_epoch{};
 	// A profile's Final Tuned card (no_card: none in its reader); a player's, or online Game > Online profile's
 	auto card_of = [&](int prof, bool no_card) {
 		const looks::Profile &lp = book.profiles[size_t(prof)];
@@ -1741,6 +1819,15 @@ int main(int argc, char **argv)
 			c.titles[size_t(f)] = uf.titles;
 			if (f != 13 && uf.wins + uf.losses > most) most = uf.wins + uf.losses, c.fighter = f;
 		}
+		// (progress changed outside the program (unlocks.h): the game's own card shows none of it, named EDITED, at 10th
+		// kyu 0-0 with no titles; online too, an older build's side seeing the same)
+		bool edited = up.edited;
+		for (const unlocks::Fighter &uf : up.fighters) edited = edited || !unlocks::plausible(uf);
+		if (edited)
+		{
+			c.name = "EDITED";
+			for (int f = 0; f < VF4_FIGHTERS; f++) c.fighters[size_t(f)] = {}, c.titles[size_t(f)] = {};
+		}
 		return c;
 	};
 	// Whose profile plays online: Game > Online profile, or Player 1's (its No card too) as before
@@ -1752,6 +1839,14 @@ int main(int argc, char **argv)
 		{
 			const int prof = std::clamp(book.player[size_t(pl)], 0, looks::PROFILES - 1);
 			shared_cards[pl] = card_of(prof, cfg.no_card[pl]);
+			// (offline: the profile's items and coins on the card, and the game's own awards read back: vf4_cards_patch)
+			shared_cards[pl].items = true;
+			shared_cards[pl].epoch = prof_epoch[size_t(prof)];
+			for (int f = 0; f < VF4_FIGHTERS; f++)
+			{
+				shared_cards[pl].owned[size_t(f)] = unl.profiles[size_t(prof)].fighters[size_t(f)].owned;
+				shared_cards[pl].coins[size_t(f)] = uint8_t(std::clamp(unl.profiles[size_t(prof)].fighters[size_t(f)].coins, 0, 3));
+			}
 		}
 		shared_looks = {book.worn_by(0), book.worn_by(1)};
 		if (!cfg.all_items)   // (what's not earned yet taken off, unless Cheats > All items open)
@@ -1770,6 +1865,9 @@ int main(int argc, char **argv)
 	// it out; 0: k pictures a field, a_pictures, instead)
 	std::atomic<double> a_pic_rate{0};
 	std::atomic<bool> smooth_busy{false};
+	// (the log's "hitch:" lines, a moment the game step, the drawing or the display waited far over a field's time:
+	// which of them a player's stutter was, said by their log; 300 a run at most)
+	std::atomic<int> hitch_said{0};
 	// The governor's step: 0 as set; 1 the in-betweens off (smooth_busy); 2 on, the drawing resolution one lower each
 	std::atomic<int> gov_level{0};
 	// Render scale none chosen yet: 2x (10 Dec, the owner: VF4's own textures are already high resolution and 2x looks
@@ -1825,7 +1923,14 @@ int main(int argc, char **argv)
 	// no longer waiting for the GPU.)
 	const int ahead = 0;
 	// vsync on whatever the display's rate: it times the presents only (the fields are by the clock, below)
+	std::thread saver;                     // (the settings, looks and progress saved during play: see cfg_dirty's)
+	std::atomic<bool> saver_busy{false};
+	std::atomic<int> save_again{0};        // (1 the looks, 2 the progress, 4 the settings: a save that failed, to be made again)
 	double per_refresh = 0;   // (non-zero: the presents wait for the display; an unknown rate counts as no vsync)
+	// A pass's idle time with vsync (its wait for the picture, then the present's wait for the screen), averaged: how long
+	// a late picture can be waited for and still make this refresh. 0: not known (no vsync, or the presents don't wait)
+	double slack_avg = 0, pic_waited = 0;
+	std::atomic<unsigned long long> late_pics{0}, sound_short{0}, sound_over{0}, catch_capped{0};   // (why pictures repeat, for the log: stat_line)
 	// V-Sync on with the 3D on the window's own GPU device, off a Mac: presented without waiting for the screen
 	// (MAILBOX, so a picture never tears; IMMEDIATE where the window doesn't offer it), the presents paced by the
 	// clock to the screen's refresh instead (own_pace). Vulkan and Direct3D 12 present inside SDL's lock for the whole
@@ -1917,7 +2022,7 @@ int main(int argc, char **argv)
 	std::atomic<bool> a_test_left{false};   // (Tab held: as fast as it goes, as VF1-VF3's; its sound dropped)
 	// (gen: the game's run it's from, a_gen; a reset starts another, and what's left of the last one is never shown)
 	std::atomic<uint32_t> a_gen{0};
-	struct Job { uint32_t gen = 0; bool warm = false; bool redraw = false; bool jump = false; bool fv_on = false; float fv[16] = {}; int64_t field = 0; Ta::Frame frame; std::vector<u8> vram; u32 vram_epoch = 0; bool ws_patched = false; int ws_shape = 0; float ws_aspect = 0; bool blur_sides = false; bool on_select = false; TexRecolours recolours; };
+	struct Job { uint32_t gen = 0; bool warm = false; bool redraw = false; bool jump = false; bool fv_on = false; float fv[16] = {}; int64_t field = 0; Ta::Frame frame; std::vector<u8> vram; u32 vram_epoch = 0; std::vector<u32> page_gen; u64 vram_source = 0; bool ws_patched = false; int ws_shape = 0; float ws_aspect = 0; bool blur_sides = false; bool on_select = false; TexRecolours recolours; };
 	bool ws_patched = false;   // the game's aspect is patched to a wider shape (core thread): ws_shape
 	int ws_shape = SHAPE_4_3;
 	float ws_aspect = 4.f / 3.f;   // (the aspect the game's 3D was squeezed for: Fit's changes with the window, a frame keeps its own)
@@ -2109,6 +2214,7 @@ int main(int argc, char **argv)
 				for (Img &img : made)
 				{
 					drawing_img = &img;
+					renderer.vram_page_gen = job->page_gen.size() == 4096 ? job->page_gen.data() : nullptr, renderer.vram_epoch = job->vram_epoch, renderer.vram_source = job->vram_source;
 					renderer.render(job->frame, job->vram.data(), nullptr);
 					drawing_img = nullptr;
 				}
@@ -2179,6 +2285,7 @@ int main(int argc, char **argv)
 				renderer.tag = next_tag;
 				renderer.recolours = src.recolours;
 				drawing_img = &img;
+				renderer.vram_page_gen = src.page_gen.size() == 4096 ? src.page_gen.data() : nullptr, renderer.vram_epoch = src.vram_epoch, renderer.vram_source = src.vram_source;
 				renderer.render(src.frame, src.vram.data(), nullptr);
 				drawing_img = nullptr;
 				built_ms += renderer.stats.build_ms;
@@ -2217,6 +2324,11 @@ int main(int argc, char **argv)
 				lat_field = -1;
 			}
 			double d = std::chrono::duration<double>(clk::now() - a).count();
+			// (tests: every field's drawing, to see its spikes: field, ms, pictures, built, rastered, the GPU's last, textures decoded)
+			if (static const bool draw_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; draw_log)
+				fprintf(stderr, "(draw) %lld %.2f %d %.2f %.2f %.2f %llu\n", (long long)job->field, d * 1000, k, built_ms, rastered_ms, renderer.stats.gpu_ms, (unsigned long long)decoded);
+			if (d > 2 / field_rate.load() && !booting && hitch_said++ < 300)
+				fprintf(stderr, "hitch: field %lld's drawing took %.0f ms (%d picture(s) at %dx: built %.0f, rastered %.0f, %llu texture(s) decoded)\n", (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
 			if (slow_log && d > 0.9 / field_rate.load())   // (tests: which moment's drawing went over its field, to find it again)
 				fprintf(stderr, "(test) slow drawing at %llu ms, field %lld: %.1f ms for %d picture(s) at %dx (built %.1f, rastered %.1f, %llu texture(s) decoded)\n", (unsigned long long)SDL_GetTicks(), (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
 			// The governor, as VF1-VF3 Recomp's: a field's drawing (its render to a texture, its in-betweens and its
@@ -2390,6 +2502,8 @@ int main(int argc, char **argv)
 						p = q;
 					}
 			job->vram_epoch = vp.epoch++;
+			job->page_gen = vp.gen;   // (the marks as this copy was taken, for the textures' hashes: TexCache::set_pages)
+			job->vram_source = vp.id;
 			static const bool check = getenv("VF4PLAY_CHECK_VRAM") != nullptr;   // tests: the copy is exact
 			if (check && memcmp(job->vram.data(), board->vram.data(), board->vram.size()) != 0)
 			{
@@ -2420,6 +2534,9 @@ int main(int argc, char **argv)
 	bool card_restart = booting && !exists(game_dir + "/sram.bin") && board->cart.gdrom &&
 	                    (memcmp(&board->cart.rom[0x134], "BHX", 4) == 0 || memcmp(&board->cart.rom[0x134], "BDM", 4) == 0 ||
 	                     memcmp(&board->cart.rom[0x134], "BFB", 4) == 0);
+	// (the versus defaults still to set: none of the game's record at this start, so the boot sets them, above)
+	bool defaults_waiting = booting && (want_rounds_3 || want_time_45) && !exists(game_dir + "/sram.bin");   // (a first start only)
+	bool gives_on[2] = {};   // (each player's card in, offline on Final Tuned: the game gives its own items, not a win)
 	board->on_field = [&] {
 		ws_shape = a_shape;
 		ws_aspect = shape_aspect(ws_shape);
@@ -2432,6 +2549,33 @@ int main(int argc, char **argv)
 		{   // (Cheats > Infinite time and energy: offline, this field runner's)
 			static Vf4Training training;
 			vf4_training_patch(*board, training, a_inf_time, a_inf_energy);
+		}
+		{   // (tests: VF4PLAY_TEST_POKE=OFF=VALUE,... 32-bit values written into main RAM each field from the 1,100th on,
+			// offline, as vf4shot's VF4_POKE: tools/test/awards.sh's forced mission)
+			static std::vector<std::pair<u32, u32>> pokes;
+			static bool read = false;
+			static uint64_t n = 0;
+			if (!read)
+			{
+				read = true;
+				if (const char *pk = getenv("VF4PLAY_TEST_POKE"); pk && (getenv("VF4PLAY_HIDDEN") || quit_after))   // (test runs only)
+					for (const char *q = pk; *q;)
+					{
+						char *e;
+						const u32 off = u32(strtoul(q, &e, 16));
+						if (*e != '=') break;
+						const u32 val = u32(strtoul(e + 1, &e, 16));
+						if ((off & 0x1FFFFFC) + 4 <= board->ram.size()) pokes.push_back({off & 0x1FFFFFC, val});
+						q = *e == ',' ? e + 1 : e;
+					}
+			}
+			if (!pokes.empty() && ++n >= 1100)
+				for (const auto &pk : pokes)
+					if (memcmp(board->ram.data() + pk.first, &pk.second, 4) != 0)
+					{
+						memcpy(board->ram.data() + pk.first, &pk.second, 4);
+						if (board->cpu.rec) board->cpu.rec->code_written(pk.first, 4);
+					}
 		}
 		{
 			// Final Tuned's own card panels: the players' cards (held: the stick's state and the card as made, from field to field)
@@ -2450,9 +2594,26 @@ int main(int argc, char **argv)
 					memcpy(cards[pl].title_rec, was.title_rec, sizeof was.title_rec);
 					if (title_q_pending[pl]) cards[pl].titles[size_t(was.titles_fighter)] = was.titles_out;   // (till it's in the profile)
 					cards[pl].titles_fighter = was.titles_fighter, cards[pl].titles_out = was.titles_out;
+					cards[pl].money_seen = was.money_seen, cards[pl].made_profile = was.made_profile, cards[pl].made_epoch = was.made_epoch;
+					cards[pl].seen_bits = was.seen_bits, cards[pl].seen_coins = was.seen_coins;
+					cards[pl].seen_valid = was.seen_valid, cards[pl].coins_own = was.coins_own;
 				}
 			}
 			vf4_cards_patch(*board, cards);
+			// (arcade missions and a versus's treasure: offline, with a card in)
+			vf4_missions_patch(*board, (cards[0].on && cards[0].items) || (cards[1].on && cards[1].items));
+			const bool awards_on = vf4_card_awards_on(*board);   // (Final Tuned)
+			for (int pl = 0; pl < 2; pl++) gives_on[pl] = cards[pl].on && cards[pl].items && awards_on;
+			for (int pl = 0; pl < 2; pl++)   // (what the game gave: into the profile the card was made from, on the menu's thread)
+				if (cards[pl].award_new)
+				{
+					cards[pl].award_new = false;
+					const Vf4Card &c = cards[pl];
+					AwardEvent e{pl, c.made_profile, c.made_epoch, c.award_fighter, c.award_items, c.award_coins, c.award_money, {}};
+					for (int k = 0; k < 4; k++) e.lists[size_t(k)] = vf4_custom_items(*board, c.award_fighter, k);
+					std::lock_guard<std::mutex> g(looks_m);
+					award_q.push_back(std::move(e));
+				}
 			if (const uint32_t ph = vf4_fight_phase_at(*board); ph >= 12 && ph + 4 <= board->ram.size())   // (the select: Start + Left / Right picks a profile)
 			{
 				uint32_t mode;
@@ -2463,7 +2624,7 @@ int main(int argc, char **argv)
 				a_at_select = false;
 			static Vf4CardText text;   // (Display > Card text: in the menu's language while there are cards)
 			vf4_card_text(*board, text, a_card_text && (cards[0].on || cards[1].on), -1, a_card_lang);
-			static Vf4ChallengeText chlg;   // (Challenge mode's goals, offline: English unless challenge_text = 0)
+			static Vf4ChallengeText chlg;   // (Challenge mode's goals, offline: always in English)
 			vf4_challenge_text(*board, chlg, cfg.challenge_text != 0 && !online.playing());
 			for (int pl = 0; pl < 2; pl++)   // (a versus's titles: into the player's profile, on the menu's thread)
 				if (cards[pl].titles_new)
@@ -2490,14 +2651,25 @@ int main(int argc, char **argv)
 			// Progress: a match's end (offline only: an online match runs its own field hook)
 			static unlocks::Watch watch;
 			static std::vector<unlocks::Watch::Result> ended;
+			// (the game's ranking match: its flags seen up in it, its own banner shown; kept through the match, so flags
+			// that drop before its end still count, and let go outside one, so one left doesn't stick to a match after)
+			static bool seen_ranked = false, was_in = false;
+			if (watch.in() && !was_in) seen_ranked = false;   // (a match's start: nothing of before it)
+			was_in = watch.in();
+			if (vf4_ranking_now(*board)) seen_ranked = true;
+			else if (!watch.in()) seen_ranked = false;
 			Vf4Fight fight;
 			if (vf4_fight_read(*board, fight) && watch.field(fight, ended))
 			{
 				std::lock_guard<std::mutex> g(earn_m);
+				const bool game_banner = seen_ranked;
+				seen_ranked = false;
 				for (const unlocks::Watch::Result &r : ended)
 				{
 					EarnEvent e{r, {}};
+					e.game_banner = game_banner && r.vs_person;
 					for (int k = 0; k < 4; k++) e.lists[size_t(k)] = vf4_custom_items(*board, r.fighter, k);
+					if (gives_on[r.player & 1]) e.game = vf4_card_awards(*board, r.fighter, false);   // (the treasure's still a win's: it needs two players)
 					earn_q.push_back(std::move(e));
 				}
 			}
@@ -2516,21 +2688,27 @@ int main(int argc, char **argv)
 	// a field's sound to the device. Offline, as VF1-VF3's: played as made, never faster or slower (a pitch that moved
 	// up to 2% as the queue came and went was heard as distortion at 6x, the drawing behind): the queue keeps the
 	// game's clock instead (the main loop's sound_trim). An online match's fields come at the session's pace: there the
-	// queue's kept about three fields deep by playing it up to 2% faster or slower, and dropped if a stall filled it
-	// (over 12 fields), the sound starting again in step. Offline only past half a second: a burst (the fields after the
-	// boot made faster than they're heard); a device that's only slow has the game wait for it at 300 ms instead
+	// queue's kept about three fields deep by playing it a little faster or slower, as the queue is and as the fields
+	// have come of late (SoundSteer: a pace under the clock heard a little lower, not a gap at each frame held; 2%
+	// either way on the queue alone before, 10 Dec, its learned pace from tools/watchpace), and dropped if a stall
+	// filled it (over 12 fields), the sound starting again in step. Offline only past half a second: a burst (the
+	// fields after the boot made faster than they're heard); a device that's only slow has the game wait for it at
+	// 300 ms instead
 	std::atomic<bool> a_sound_steer{false};   // (the main loop's: an online match or a watched one)
+	std::atomic<double> a_pace{1.0};          // (the main loop's: its field clock's pace, 1 less Online::slow_down)
+	SoundSteer sound_steer;
 	std::atomic<int> sound_dry{0};   // (the queue found empty as a field's sound came: a gap heard; the log's)
 	auto play_samples = [&] {
 		if (!audio || samples.empty()) return;
-		const double field_samples = samples.size() / 2.0, target = 3 * field_samples;
+		const double field_samples = samples.size() / 2.0;
 		const bool steer = a_sound_steer.load(std::memory_order_relaxed);
 		if (SDL_GetAudioStreamQueued(audio) == 0) sound_dry++;
 		if (SDL_GetAudioStreamQueued(audio) / 4.0 > (steer ? 12 * field_samples : 0.5 * 44100))
 			SDL_ClearAudioStream(audio);
 		SDL_PutAudioStreamData(audio, samples.data(), (int)(samples.size() * sizeof(int16_t)));
 		const double q = SDL_GetAudioStreamQueued(audio) / 4.0;
-		const double r = steer ? 1 + std::clamp((q - target) / target * 0.01, -0.02, 0.02) : 1.0;
+		if (!steer) sound_steer.reset();
+		const double r = steer ? sound_steer.ratio(q / field_samples, a_pace.load(std::memory_order_relaxed)) : 1.0;
 		SDL_SetAudioStreamFrequencyRatio(audio, (float)r);
 	};
 	int64_t fields = 0;
@@ -2556,9 +2734,10 @@ int main(int argc, char **argv)
 					if (st.number == v) stage = std::string("; stage ") + st.id;
 			}
 		fprintf(stderr, "%s%lld fields, %.1f per second; per field: core %.1f ms, drawing %.1f ms (own thread: built %.1f (lighting %.1f), rastered %.1f, at %dx, %llu texture(s) decoded), showing "
-		        "%.1f ms; frames shown %llu, repeated %llu, dropped %llu, skipped %llu, presents %llu (%d a field%s); sound %.0f samples a field, %.1f fields queued, ran dry %d%s\n",
+		        "%.1f ms; frames shown %llu, repeated %llu (late %llu, sound short %llu, over %llu, steps held %llu), dropped %llu, skipped %llu, presents %llu (%d a field%s); sound %.0f samples a field, %.1f fields queued, ran dry %d%s\n",
 		        online.playing() ? "[online] " : rec && rec->enabled() ? "[recompiled] " : "", (long long)fields, 1.0 / s, t_core / 600 * 1000,
 		        t_draw / 600 * 1000, t_built / 600 * 1000, t_lit / 600 * 1000, t_raster / 600 * 1000, a_scale.load(), (unsigned long long)t_decoded, t_show / 600 * 1000, (unsigned long long)shown, (unsigned long long)repeated,
+		        (unsigned long long)late_pics.exchange(0), (unsigned long long)sound_short.exchange(0), (unsigned long long)sound_over.exchange(0), (unsigned long long)catch_capped.exchange(0),
 		        (unsigned long long)dropped, (unsigned long long)pictures_skipped, (unsigned long long)presents, a_pictures.load(), smooth_busy ? ", busy" : "",
 		        sound_samples / 600.0,
 		        audio ? SDL_GetAudioStreamQueued(audio) / 4.0 / 735.0 : 0.0, sound_dry.exchange(0), stage.c_str());
@@ -2648,10 +2827,14 @@ int main(int argc, char **argv)
 				a_nv_ready = true;
 			}
 			double dc = std::chrono::duration<double>(clk::now() - c0).count();
-			if (card_restart && (card_patched || fields >= 3000))
+			// (a first start's defaults, once the game's made its record: with the card's restart, or one of their own)
+			bool defaults_now = false;
+			if (defaults_waiting && booting && (card_patched || !card_restart) && late_defaults())
+				defaults_waiting = false, defaults_now = true, a_defaults_late = true;
+			if ((card_restart && (card_patched || fields >= 3000)) || defaults_now)
 			{
 				card_restart = false;
-				if (card_patched)
+				if (card_patched || defaults_now)
 				{
 					u8 ee[128], sr[sizeof board->sram];
 					memcpy(ee, board->maple.eeprom, sizeof ee);
@@ -2666,13 +2849,16 @@ int main(int argc, char **argv)
 						rec->game_entry = entry;
 						board->cpu.rec = rec.get();
 					}
-					fprintf(stderr, "vf4play: first start: card and network off, starting again (%lld fields)\n", (long long)fields);
+					fprintf(stderr, "vf4play: first start: %s, starting again (%lld fields)\n",
+					        card_patched ? "card and network off" : "the versus settings set", (long long)fields);
 					fields = 0;
 					continue;
 				}
 			}
-			if (booting && !card_restart && (game_loaded() || fields >= 1800))
+			// (a first start's versus defaults waited for: the boot kept unseen till the game's made its record, 3000 at most)
+			if (booting && !card_restart && !(defaults_waiting && fields < 3000) && (game_loaded() || fields >= 1800))
 			{
+				defaults_waiting = false;   // (none made in this boot: never in a later one (a reset's), over a choice made since)
 				std::lock_guard<std::mutex> lk(mtx);
 				booting = false;
 				ticks = fields + ahead;   // (the display's count of fields starts here)
@@ -2724,6 +2910,11 @@ int main(int argc, char **argv)
 			play_samples();
 			samples.clear();
 
+			// (tests, with the drawing's: a field whose core took over half a field's time)
+			if (static const bool core_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; core_log && dc > 0.008)
+				fprintf(stderr, "(core) %llu %.1f\n", (unsigned long long)fields, dc * 1000);
+			if (dc > 0.05 && !booting && !a_ff && hitch_said++ < 300)
+				fprintf(stderr, "hitch: field %llu's game step took %.0f ms\n", (unsigned long long)fields, dc * 1000);
 			std::lock_guard<std::mutex> lk(mtx);
 			t_core += dc;
 			if (quit_after && fields >= quit_after)
@@ -3083,8 +3274,6 @@ int main(int argc, char **argv)
 		p.items.push_back({tr::D_CARD_STYLE, tr::D_CARD_STYLE_HELP,
 		                   [&] { return std::string(cfg.card_style == 0 ? tr::D_CARD_FOLLOW : cfg.card_style == 1 ? tr::D_CARD_ARCADE : tr::D_CARD_DRAWN); },
 		                   [&](int d) { cfg.card_style = wrap(cfg.card_style + d, 3); cfg_dirty = true; share_looks(); }});
-		p.items.push_back({tr::D_CARD_TEXT, tr::D_CARD_TEXT_HELP, [&] { return std::string(!cfg.card_text ? tr::get(tr::D_CARD_TEXT_JA) : a_card_lang > 0 ? tr::info(tr::current()).name : tr::get(tr::D_CARD_TEXT_EN)); },
-		                   [&](int) { cfg.card_text = !cfg.card_text; cfg_dirty = true; a_card_text = cfg.card_text != 0; }});
 		p.items.push_back({tr::D_SHOW_FPS, tr::D_SHOW_FPS_HELP, [&] { return on_off(cfg.show_fps); },
 		                   [&](int) { cfg.show_fps = !cfg.show_fps; cfg_dirty = true; }});
 		p.items.push_back(back_item());
@@ -3392,6 +3581,39 @@ int main(int argc, char **argv)
 		return &unl.profiles[size_t(prof)].fighters[size_t(f)];
 	};
 	cu.all_open = [&] { return cfg.all_items; };
+	cu.game_gives = [&](int prof, int f, int item) {   // (the card of the player on that profile in, player 1's first)
+		const int pl = book.player[0] == prof ? 0 : book.player[1] == prof ? 1 : -1;
+		if (!cfg.card_panels || cfg.card_style >= 2 || (pl >= 0 && cfg.no_card[pl]) || !preview) return false;
+		const std::vector<uint8_t> g = preview->awards(f);   // (the preview board's lists, made on its own thread)
+		return std::find(g.begin(), g.end(), uint8_t(item)) != g.end();
+	};
+	// The shop (Final Tuned, the owner's, 10 Dec): an item not earned yet for the profile's fight money, priced by where
+	// the game's own tables put it (vf4_item_sources): a versus's treasure 1,000, 2,000 or 4,000 G by its tier (the
+	// commonest first), the game's prizes (missions, coins) 3,000 G, VF.NET's shop, quests and Battle Arena's 8,000 G
+	// (VF.NET's own price for a head item). A challenge run gives about 350-650 G.
+	if (std::string(ver->set) == "vf4tuned")   // (no shop elsewhere: no money there, nor its line in the panel's head)
+	{
+	cu.price = [&](int f, int item) {
+		if (!preview || item <= 0 || item > 255) return 0;
+		const std::vector<uint8_t> src = preview->sources(f);
+		if (src.size() < 256) return 0;
+		static constexpr int PRICE[5] = {8000, 1000, 2000, 4000, 3000};
+		return PRICE[std::min<int>(src[size_t(item)], 4)];
+	};
+	cu.money = [&](int prof) { return prof >= 0 && prof < looks::PROFILES ? unl.profiles[size_t(prof)].money : 0LL; };
+	cu.buy = [&](int prof, int f, int item) {
+		const int g = cu.price(f, item);
+		if (g <= 0 || prof < 0 || prof >= looks::PROFILES || f < 0 || f >= VF4_FIGHTERS || item <= 0 || item > 255) return false;
+		unlocks::Profile &up = unl.profiles[size_t(prof)];
+		if (up.money < g || up.fighters[size_t(f)].owned.test(size_t(item))) return false;
+		up.money -= g;
+		up.fighters[size_t(f)].owned.set(size_t(item));
+		unl_dirty = cfg_dirty = true;
+		share_looks();   // (what's earned goes with the looks: the card's and online's)
+		fprintf(stderr, "shop: profile %d bought fighter %d's item %d for %d G, %lld G left\n", prof + 1, f, item, g, up.money);
+		return true;
+	};
+	}
 	cu.stage_changed = [&](int s) {
 		cfg.customize_stage = s;
 		cfg_dirty = true;
@@ -3572,7 +3794,8 @@ int main(int argc, char **argv)
 		cu.own_hair_eyes = vf4_custom_own_eyes(*board);
 		cu.stages.clear();
 		if (vf4_stage_at(*board))
-			for (const Vf4Stage &st : vf4_stages()) cu.stages.push_back(st.number);
+			for (const Vf4Stage &st : vf4_stages())
+				if (st.number != 18) cu.stages.push_back(st.number);   // (the VIP room: a versus doesn't set it up, it draws garbage)
 		if (std::find(cu.stages.begin(), cu.stages.end(), cfg.customize_stage) == cu.stages.end()) cfg.customize_stage = 0;
 		cu.stage = cfg.customize_stage;
 		preview_said = -1;
@@ -3658,6 +3881,8 @@ int main(int argc, char **argv)
 			choice(tr::A_ENERGY_CPU, tr::A_ENERGY_CPU_HELP, ENERGY_1P, energy);
 			choice(tr::A_ENERGY_VS, tr::A_ENERGY_VS_HELP, ENERGY_VS, energy);
 			choice(tr::A_TIME_LIMIT, tr::A_TIME_LIMIT_HELP, TIME_LIMIT,
+			       [](int v) { return tr::fill(tr::N_SECONDS, {{"n", std::to_string(30 + 15 * v)}}); });
+			choice(tr::A_TIME_VS, tr::A_TIME_VS_HELP, TIME_VS,
 			       [](int v) { return tr::fill(tr::N_SECONDS, {{"n", std::to_string(30 + 15 * v)}}); });
 			choice(tr::A_STAGE_PICK, tr::A_STAGE_PICK_HELP, STAGE_SELECT,
 			       [](int v) { return std::string(v ? tr::A_SELECTIVE : tr::A_RANDOM); });
@@ -4091,10 +4316,15 @@ int main(int argc, char **argv)
 				online.adapter.own_looks[size_t(f)] = unlocks::allowed(unl.profiles[size_t(op)].fighters[size_t(f)], online.adapter.own_looks[size_t(f)]);
 		online.adapter.own_profile = book.profiles[size_t(op)].name;
 		online.default_name = online.adapter.own_profile;   // (the lobby's name when Online > Your name is empty)
+		if (online_menu::clean_name(online.default_name).empty()) online.default_name = "PLAYER";   // (a name of kana only: none of its letters the lobby's)
 		for (int f = 0; f < VF4_FIGHTERS; f++)   // (and each fighter's rank and record, for the card panels)
 		{
 			const unlocks::Fighter &uf = unl.profiles[size_t(op)].fighters[size_t(f)];
-			online.adapter.own_records[size_t(f)] = f == 13 ? vf4net::Adapter::Record{} : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.wins, uf.losses};
+			bool edited = unl.profiles[size_t(op)].edited;
+			for (const unlocks::Fighter &x : unl.profiles[size_t(op)].fighters) edited = edited || !unlocks::plausible(x);
+			online.adapter.own_records[size_t(f)] = f == 13 ? vf4net::Adapter::Record{}
+			                                      : edited ? vf4net::Adapter::Record{0, 0, 0, true}   // (edited: none of it sent, "#!" says why)
+			                                               : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.wins, uf.losses, false};
 		}
 		{   // (and Final Tuned's card, player 1's, as offline: the game's own card panels online too)
 			std::lock_guard<std::mutex> g(looks_m);
@@ -4116,6 +4346,281 @@ int main(int argc, char **argv)
 		return update_check::AVAILABLE && cfg.update_check && update_check::newer(cfg.update_tag, VF4_VERSION) && update_check::page_ok(cfg.update_url, UPDATE_REPO) &&
 		       online.phase() == Online::Phase::off && !online.in_room2() && !nvram_away;
 	};
+	// The Card page: a profile's card in one place (Customize's profile row, Progress and Online > Settings open it): its
+	// name (the profile's, Final Tuned's card name), team, comment, title and emblem, the version's own of them; beside
+	// the rows, and under a name, team or comment as it's typed, the card as others will see it: the letters the game
+	// can't show as spaces (vf4_card_shown), words online's filter catches starred (Adapter::clean_words)
+	static int card_profile = 0;
+	// (field: 0 the name, 1 the team, 2 the comment being typed, -1 none; compact: as it's typed, only that part's). Drawn
+	// as the arcade's character data card was: white, "IN" at the top, the card's name, a blue band with the fighter's
+	// name large and faint behind the player's, the emblem in its corner (aside_art draws it), the fighters played most
+	// under it; nothing of the card's own pictures or makers' marks
+	// (the fighters played most, most first: the first the card's own, as card_of has it; the first even if none played)
+	auto card_most = [&](int prof) {
+		const unlocks::Profile &up = unl.profiles[size_t(prof)];
+		std::vector<int> most;
+		for (int i = 0; i < VF4_FIGHTERS; i++)
+			if (i != 13) most.push_back(i);
+		auto games = [&](int i) { return up.fighters[size_t(i)].wins + up.fighters[size_t(i)].losses; };
+		std::stable_sort(most.begin(), most.end(), [&](int a, int b) { return games(a) > games(b); });
+		return most;
+	};
+	// (the title kind a card shows for its fighter, the game's order (combos, chickens, throws, reversals, aggression,
+	// guarding, punishes): the one picked, else the highest level's; -1 none, or none earned)
+	auto card_best_kind = [&](int prof, int f) {   // (Highest level: the fighter's best title's kind, -1 none yet)
+		const naomi2::Vf4CardTitles &t = unl.profiles[size_t(prof)].fighters[size_t(f)].titles;
+		if (t.god) return 7;   // (the ninth, above them all: the game's pick on the highest, as vf4_patch.cpp's)
+		int best = -1;
+		for (int k = 0; k < 7; k++)
+			if (t.level[k] > 0 && (best < 0 || t.level[k] > t.level[best])) best = k;
+		return best;
+	};
+	auto card_title_kind = [&](int prof, int f) {
+		const looks::Profile &lp = book.profiles[size_t(prof)];
+		if (lp.title >= 8) return -1;
+		if (lp.title >= 1) return lp.title - 1;
+		return card_best_kind(prof, f);
+	};
+	auto card_preview = [&](int prof, int field, const std::string &typed, bool compact) {
+		auto E = [](const std::string &t) { return menu_escape(t); };
+		const looks::Profile &lp = book.profiles[size_t(prof)];
+		const unlocks::Profile &up = unl.profiles[size_t(prof)];
+		const std::string name0 = field == 0 ? typed : lp.name, team0 = field == 1 ? typed : lp.team, comment0 = field == 2 ? typed : lp.comment;
+		const std::string name = vf4net::Adapter::clean_words(vf4_card_name_shown(name0.empty() ? "PLAYER " + std::to_string(prof + 1) : name0));   // (as typed: lower case and kana too, as the game draws them)
+		const std::string team = vf4net::Adapter::clean_words(vf4_card_shown(team0, false));
+		const std::string comment = vf4net::Adapter::clean_words(vf4_card_shown(comment0, true));
+		std::vector<int> most = card_most(prof);
+		auto games = [&](int i) { return up.fighters[size_t(i)].wins + up.fighters[size_t(i)].losses; };
+		const int f = most[0];
+		while (most.size() > 1 && (most.size() > 3 || games(most.back()) == 0)) most.pop_back();
+		const int rank = unlocks::rank_of(up.fighters[size_t(f)].points);
+		std::string big, small;
+		bool word = false;
+		unlocks::rank_badge(rank, big, small, word);
+		const bool tuned = std::string(ver->set) == "vf4tuned", has_comment = tuned || std::string(ver->set) == "vf4evo";
+		std::string ghost = customise::fighter_name(f);
+		ghost = ghost.substr(0, ghost.find(' '));   // (the first name: AKIRA, JEFFRY, LEI-FEI)
+		for (char &c : ghost) c = char(toupper(uint8_t(c)));
+		// (one object, the card: the comment on it as the game shows it under the player's name, the emblem in the band's corner)
+		std::string r = "<div class=\"cprev" + std::string(compact ? " compact" : "") + "\">";
+		if (compact && field == 2) return r + "<div class=\"cpbar alone\">" + (comment.empty() ? std::string("&nbsp;") : E(comment)) + "</div></div>";
+		r += "<div id=\"cpcard\" class=\"cpcard" + std::string(tuned ? " tuned" : "") + std::string(tuned && !compact && card_title_kind(prof, f) >= 0 ? " titled" : "") + std::string(has_comment ? " said" : "") + "\">";
+		if (!compact) r += "<div id=\"cparrow\" class=\"cparrow\"></div><div class=\"cpin\">IN</div><div class=\"cptitle\">VF4 CHARACTER DATA CARD</div>";
+		r += "<div class=\"cpband\"><div class=\"cpghost\">" + E(ghost) + "</div>";
+		r += "<div class=\"cpbadge" + std::string(word ? " word" : "") + "\"><div class=\"big\">" + E(big) + "</div>" + (small.empty() ? "" : "<div class=\"small\">" + E(small) + "</div>") + "</div>";
+		size_t letters = 0;   // (a long name smaller, to fit: the card holds 19 letters)
+		for (unsigned char ch : name) letters += (ch & 0xC0) != 0x80;
+		r += "<div class=\"cpname" + std::string(letters > 15 ? " long" : letters > 12 ? " mid" : "") + "\">" + E(name) + "</div>";
+		if (tuned) r += "<div class=\"cpteam\">" + (team.empty() ? std::string("&nbsp;") : E(team)) + "</div>";
+		if (compact) return r + "</div></div></div>";
+		r += "<div class=\"cprank\">" + E(std::string(customise::fighter_name(f)) + "  \xC2\xB7  " + unlocks::rank_name(rank)) + "</div>";
+		if (tuned)
+		{
+			r += "<div id=\"cpemb\" class=\"cpemb\">" + (lp.emblem > 0 ? std::to_string(lp.emblem) : std::string("\xE2\x80\x93")) + "</div>";   // (its number till its picture's drawn over; none a dash)
+			// (the title shown, left of the emblem: its kind's picture on the gold gem, as the game shows it at a round's
+			// start; card_pictures draws it)
+			if (card_title_kind(prof, f) >= 0) r += "<div id=\"cpticon\" class=\"cpticon\"></div>";
+		}
+		r += "</div>";
+		if (has_comment) r += "<div class=\"cpbar\">" + (comment.empty() ? std::string("&nbsp;") : E(comment)) + "</div>";
+		r += "<div class=\"cpmosth\">" + E(tr::get(tr::CARD_MOST_PLAYED)) + "</div>";
+		for (size_t i = 0; i < most.size(); i++)
+		{
+			const unlocks::Fighter &uf = up.fighters[size_t(most[i])];
+			r += "<div class=\"cpchip c" + std::to_string(i) + "\"><div class=\"who\">" + E(customise::fighter_name(most[i])) + "</div><div class=\"rec\">" +
+			     E(unlocks::rank_name(unlocks::rank_of(uf.points)) + "  \xC2\xB7  " + std::to_string(uf.wins) + "\xE2\x80\x93" + std::to_string(uf.losses)) + "</div></div>";
+		}
+		return r + "<div class=\"cpfoot\"><div class=\"l\">" + E(ver->name) + "</div><div class=\"r\">VF4 Recomp</div></div></div></div>";
+	};
+	// (under the card: its shadow, soft, a little below it: a blurred rounded box made once, stretched by its 9 parts)
+	SDL_Texture *card_shadow = nullptr;
+	auto card_under = [&](SDL_Renderer *r, const std::function<bool(const char *, SDL_FRect &)> &box) {
+		SDL_FRect b;
+		if (!box("cpcard", b)) return;
+		constexpr int S = 96, B = 24, R = 12;   // (the texture's size, the blur, the box's corners: in its pixels, at 1 dp each)
+		if (card_shadow_lost) card_shadow = nullptr, card_shadow_lost = false;   // (the renderer's textures lost: made again)
+		if (!card_shadow)
+		{
+			std::vector<float> a(S * S, 0), t(S * S);
+			for (int y = 0; y < S; y++)
+				for (int x = 0; x < S; x++)
+				{   // (the rounded box, B in from each edge)
+					const float dx = std::max({float(B + R) - x - 0.5f, x + 0.5f - float(S - B - R), 0.0f});
+					const float dy = std::max({float(B + R) - y - 0.5f, y + 0.5f - float(S - B - R), 0.0f});
+					a[size_t(y * S + x)] = std::clamp(R + 0.5f - std::sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+				}
+			for (int pass = 0; pass < 3; pass++)   // (three box blurs across and down: near enough a Gaussian)
+				for (int dir = 0; dir < 2; dir++)
+				{
+					const int rad = B / 3;
+					for (int y = 0; y < S; y++)
+						for (int x = 0; x < S; x++)
+						{
+							float sum = 0;
+							for (int k = -rad; k <= rad; k++)
+							{
+								const int xx = dir ? x : std::clamp(x + k, 0, S - 1), yy = dir ? std::clamp(y + k, 0, S - 1) : y;
+								sum += a[size_t(yy * S + xx)];
+							}
+							t[size_t(y * S + x)] = sum / float(2 * rad + 1);
+						}
+					a.swap(t);
+				}
+			std::vector<uint32_t> px(S * S);
+			for (int i = 0; i < S * S; i++) px[size_t(i)] = uint32_t(std::lround(a[size_t(i)] * 230)) << 24 | 0x180a06u;   // (ABGR8888 as a word: A B G R, a dark navy)
+			card_shadow = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, S, S);
+			if (!card_shadow) return;
+			SDL_UpdateTexture(card_shadow, nullptr, px.data(), S * 4);
+			SDL_SetTextureBlendMode(card_shadow, SDL_BLENDMODE_BLEND);
+			SDL_SetTextureScaleMode(card_shadow, SDL_SCALEMODE_LINEAR);
+		}
+		const float k = b.w / 440;   // (a dp in window pixels: the card's 440 dp across)
+		const float out = float(B) * k;
+		const SDL_FRect d{b.x - out, b.y - out + 14 * k, b.w + 2 * out, b.h + 2 * out};
+		SDL_RenderTexture9Grid(r, card_shadow, nullptr, float(B + R), float(B + R), float(B + R), float(B + R), k, &d);
+	};
+	// (over the card: the "IN" arrow, and the emblem from the game image where its number is)
+	SDL_Texture *title_pics = nullptr;
+	const void *title_pics_rom = nullptr;
+	// (a title's icon as the game draws it: its kind's black and white picture on a gem its level's: 1-5 the white gem
+	// in white, cyan, green, yellow and red, 6 bronze, 7 silver, as the game's own at a round's start under the life
+	// bar; the ninth (kind 7) gold. dim: one not earned, faint; false: none)
+	auto draw_title_icon = [&](SDL_Renderer *r, int kind, int level, const SDL_FRect &b, bool dim = false) {
+		if (title_pics_lost || title_pics_rom != board->cart.rom.data())   // (made again after the renderer's textures were lost, or another game)
+		{
+			if (title_pics && !title_pics_lost) SDL_DestroyTexture(title_pics);
+			title_pics_lost = false;
+			title_pics = std::string(ver->set) == "vf4tuned" ? card_art::title_sheet(r, board->cart.rom) : nullptr;
+			title_pics_rom = board->cart.rom.data();
+		}
+		// (each kind's picture in the sheet, the game's order: as their pictures show them; 7 the ninth title, above
+		// them all, the burst)
+		static constexpr int PIC[8] = {10, 9, 15, 16, 8, 11, 12, 13};
+		if (!title_pics || kind < 0 || kind >= 8) return false;
+		static constexpr Uint8 TINT[5][3] = {{255, 255, 255}, {0, 255, 255}, {0, 255, 0}, {255, 255, 0}, {255, 0, 0}};
+		const int lv = std::clamp(level, 1, 7);
+		const int cell = kind == 7 ? 2 : lv >= 7 ? 6 : lv == 6 ? 0 : 4;   // (the sheet's large gems: 0 bronze, 2 gold, 4 white, 6 silver)
+		const SDL_FRect gem{float(cell * 64), 0, 64, 64}, pic{float(PIC[kind] * 64), 0, 64, 64};
+		if (cell == 4) SDL_SetTextureColorMod(title_pics, TINT[lv - 1][0], TINT[lv - 1][1], TINT[lv - 1][2]);
+		SDL_SetTextureAlphaModFloat(title_pics, dim ? 0.3f : 1.0f);
+		SDL_RenderTexture(r, title_pics, &gem, &b);
+		SDL_SetTextureColorMod(title_pics, 255, 255, 255);
+		const float in = b.w * 0.16f;
+		const SDL_FRect mid{b.x + in, b.y + in, b.w - 2 * in, b.h - 2 * in};
+		SDL_RenderTexture(r, title_pics, &pic, &mid);
+		SDL_SetTextureAlphaModFloat(title_pics, 1.0f);
+		return true;
+	};
+	auto card_pictures = [&](SDL_Renderer *r, const std::function<bool(const char *, SDL_FRect &)> &box) {
+		SDL_FRect b;
+		if (box("cpticon", b))
+		{
+			const int prof = std::clamp(card_profile, 0, looks::PROFILES - 1), f = card_most(prof)[0];
+			const int kind = card_title_kind(prof, f);
+			draw_title_icon(r, kind, kind >= 0 && kind < 7 ? unl.profiles[size_t(prof)].fighters[size_t(f)].titles.level[kind] : 7, b);
+		}
+		if (box("cparrow", b))
+		{
+			const SDL_FColor c{0x1b / 255.f, 0x23 / 255.f, 0x40 / 255.f, 1};
+			const SDL_Vertex v[3] = {{{b.x, b.y + b.h / 2}, c, {}}, {{b.x + b.w, b.y}, c, {}}, {{b.x + b.w, b.y + b.h}, c, {}}};
+			SDL_RenderGeometry(r, nullptr, v, 3, nullptr, 0);
+		}
+		if (box("cpemb", b))
+		{
+			const int n = book.profiles[size_t(std::clamp(card_profile, 0, looks::PROFILES - 1))].emblem;
+			const float in = b.w * 0.08f;
+			const SDL_FRect pic{b.x + in, b.y + in, b.w - 2 * in, b.h - 2 * in};
+			if (n > 0 && draw_emblem(r, n, SDL_FRect{pic.x, pic.y, 0, 0}))   // (its pictures there: drawn over its number)
+			{
+				SDL_SetRenderDrawColor(r, 0x0d, 0x2a, 0x66, 255);
+				SDL_RenderFillRect(r, &pic);
+				draw_emblem(r, n, pic);
+			}
+		}
+	};
+	std::function<menu_page()> card_page;
+	card_page = [&] {
+		const int pr = std::clamp(card_profile, 0, looks::PROFILES - 1);
+		auto prof = [&]() -> looks::Profile & { return book.profiles[size_t(std::clamp(card_profile, 0, looks::PROFILES - 1))]; };
+		auto saved = [&] { looks_dirty = cfg_dirty = true; share_looks(); };
+		// (no letter counts on the rows, 11 Dec: the typing pages' boxes show what's left)
+		const bool tuned = std::string(ver->set) == "vf4tuned", has_comment = tuned || std::string(ver->set) == "vf4evo";
+		menu_page p{tr::M_CARD, "", {}};
+		p.aside = [&, pr] { return card_preview(pr, -1, "", false); };
+		p.aside_art = card_pictures;
+		p.aside_under = card_under;
+		p.items.push_back({tr::CU_PROFILE, "", [prof] { return prof().name; },
+		                   [&](int d) { card_profile = wrap(card_profile + d, looks::PROFILES); menu.replace(card_page(), 0); }});
+		p.items.push_back({tr::CARD_NAME, tr::CARD_NAME_SUB, [prof] { return prof().name; }, {},
+		                   [&, prof, saved] {
+			                   menu.push(online_menu::card_name_page(menu, tr::CU_NAME_PROFILE, tr::CARD_NAME_SUB, prof().name, VF4_CARD_NAME_BYTES, vf4_card_name_bytes,
+			                                                    [prof, saved](const std::string &t, std::string &problem) {
+				                                                    if (t.empty()) { problem = tr::NAME_NEEDS; return false; }
+				                                                    prof().name = t;
+				                                                    saved();
+				                                                    return true;
+			                                                    }));   // (no card under it: the boxes show the name, 10 Dec)
+		                   }});
+		if (tuned)
+			p.items.push_back({tr::PR_TEAM, tr::PR_TEAM_SUB, [prof] { const std::string &t = prof().team; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
+			                   [&, prof, saved] {
+				                   menu.push(online_menu::text_page(menu, tr::PR_NAME_TEAM, tr::PR_TEAM_SUB, prof().team, looks::MAX_TEAM,
+				                                                    [prof, saved](const std::string &t, std::string &) { prof().team = t; saved(); return true; }));   // (no card under it: the boxes show the team)
+			                   }});
+		if (has_comment)
+			p.items.push_back({tr::PR_COMMENT, tr::PR_COMMENT_SUB, [prof] { const std::string &t = prof().comment; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
+			                   [&, prof, saved, pr] {
+				                   menu.push(online_menu::comment_page(menu, tr::PR_NAME_COMMENT, tr::PR_COMMENT_SUB, prof().comment, looks::MAX_COMMENT,
+				                                                       [prof, saved](const std::string &t, std::string &) { prof().comment = t; saved(); return true; },
+				                                                       [&, pr](const std::string &t) { return card_preview(pr, 2, t, true); }));
+			                   }});
+		if (tuned)   // (as Final Tuned's own card panels show them)
+		{
+			p.items.push_back({tr::PR_TITLE, "", [prof] {
+				                   static const tr::text KINDS[] = {tr::PR_TITLE_HIGHEST, tr::PR_TK_COMBOS, tr::PR_TK_CHICKENS, tr::PR_TK_THROWS, tr::PR_TK_REVERSALS,
+				                                                    tr::PR_TK_AGGRESSION, tr::PR_TK_GUARDING, tr::PR_TK_PUNISHES, tr::PR_EMBLEM_NONE};
+				                   return std::string(KINDS[std::clamp(prof().title, 0, 8)]);
+			                   },
+			                   [prof, saved](int d) { prof().title = wrap(prof().title + d, 9); saved(); },
+			                   [&, prof, saved, pr] {   // (A: all of them in a row, the game's own icons)
+				                   static const tr::text KINDS[] = {tr::PR_TITLE_HIGHEST, tr::PR_TK_COMBOS, tr::PR_TK_CHICKENS, tr::PR_TK_THROWS, tr::PR_TK_REVERSALS,
+				                                                    tr::PR_TK_AGGRESSION, tr::PR_TK_GUARDING, tr::PR_TK_PUNISHES, tr::PR_EMBLEM_NONE};
+				                   // (each kind's level for the fighter played most, as the card shows: "Lv 3" under its name; one not
+				                   // earned faint)
+				                   const int mf = card_most(pr)[0];
+				                   const naomi2::Vf4CardTitles &tt = unl.profiles[size_t(pr)].fighters[size_t(mf)].titles;
+				                   std::vector<std::string> names;
+				                   for (int i = 0; i < 9; i++)
+				                   {
+					                   std::string n = tr::get(KINDS[i]);
+					                   if (i >= 1 && i <= 7 && tt.level[i - 1] > 0) n += " \xC2\xB7 Lv " + std::to_string(tt.level[i - 1]);
+					                   names.push_back(n);
+				                   }
+				                   menu.push(online_menu::picture_row_page(menu, tr::get(tr::PR_TITLE), names, prof().title,
+				                                                           [&, pr, mf](SDL_Renderer *r, int i, const SDL_FRect &c) {
+					                                                           const naomi2::Vf4CardTitles &t = unl.profiles[size_t(pr)].fighters[size_t(mf)].titles;
+					                                                           if (i == 0) { const int k = card_best_kind(pr, mf); return draw_title_icon(r, k, k >= 0 && k < 7 ? t.level[k] : 7, c); }
+					                                                           if (i > 7) return false;
+					                                                           return draw_title_icon(r, i - 1, t.level[i - 1], c, t.level[i - 1] == 0);
+				                                                           },
+				                                                           [prof, saved](int i) { prof().title = i; saved(); }));
+			                   }});
+			p.items.push_back({tr::PR_EMBLEM, "", [prof] {
+				                   const int e = prof().emblem;
+				                   return e ? tr::fill(tr::PR_EMBLEM_N, {{"n", std::to_string(e)}}) : std::string(tr::get(tr::PR_EMBLEM_NONE));
+			                   },
+			                   [prof, saved](int d) { prof().emblem = wrap(prof().emblem + d, looks::EMBLEMS + 1); saved(); },
+			                   [&, prof, saved] {   // (A: all of them in a grid, the game's own pictures)
+				                   menu.push(online_menu::emblem_page(menu, tr::get(tr::PR_EMBLEM), looks::EMBLEMS, prof().emblem,
+				                                                      [&](SDL_Renderer *r, int n, const SDL_FRect &c) { return draw_emblem(r, n, c); },
+				                                                      [prof, saved](int n) { prof().emblem = n; saved(); }));
+			                   }});
+		}
+		return p;
+	};
+	auto open_card = [&](int prof) { card_profile = std::clamp(prof, 0, looks::PROFILES - 1); menu.push(card_page()); };
+	online_menu::open_card = [&] { open_card(online_prof()); };
+	cu.open_card = open_card;
 	// Progress: each fighter's rank and items earned, for a profile, on the version being played: always counted
 	// (Cheats > All items open only opens Customize, and the title says when it's on)
 	static int prog_profile = -1;
@@ -4128,60 +4633,9 @@ int main(int argc, char **argv)
 		p.items.push_back({tr::CU_PROFILE, "", [&] { return book.profiles[size_t(prog_profile)].name; },
 		                   [&](int d) { prog_profile = (prog_profile + d + looks::PROFILES) % looks::PROFILES; menu.replace(progress_page(), 0); }});
 		const bool tuned = std::string(ver->set) == "vf4tuned";
-		if (tuned || std::string(ver->set) == "vf4evo")   // (its comment: Final Tuned's and Evolution's bottom bar as the fight starts)
-		p.items.push_back({tr::PR_COMMENT, "", [&] { const std::string &t = book.profiles[size_t(prog_profile)].comment; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
-		                   [&] {
-			                   menu.push(online_menu::comment_page(menu, tr::PR_NAME_COMMENT, tr::PR_COMMENT_SUB, book.profiles[size_t(prog_profile)].comment, looks::MAX_COMMENT,
-			                                                    [&](const std::string &t, std::string &) {
-				                                                    book.profiles[size_t(prog_profile)].comment = t;
-				                                                    looks_dirty = cfg_dirty = true;
-				                                                    share_looks();
-				                                                    return true;
-			                                                    }));
-		                   }});
-		if (tuned)   // (the profile's card: its team and emblem, as Final Tuned's own card panels show them)
-		{
-			p.items.push_back({tr::PR_TEAM, "", [&] { const std::string &t = book.profiles[size_t(prog_profile)].team; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
-			                   [&] {
-				                   menu.push(online_menu::text_page(menu, tr::PR_NAME_TEAM, tr::PR_TEAM_SUB, book.profiles[size_t(prog_profile)].team, looks::MAX_TEAM,
-				                                                    [&](const std::string &t, std::string &) {
-					                                                    book.profiles[size_t(prog_profile)].team = t;
-					                                                    looks_dirty = cfg_dirty = true;
-					                                                    share_looks();
-					                                                    return true;
-				                                                    }));
-			                   }});
-			p.items.push_back({tr::PR_EMBLEM, "", [&] {
-				                   const int e = book.profiles[size_t(prog_profile)].emblem;
-				                   return e ? tr::fill(tr::PR_EMBLEM_N, {{"n", std::to_string(e)}}) : std::string(tr::get(tr::PR_EMBLEM_NONE));
-			                   },
-			                   [&](int d) {
-				                   int &e = book.profiles[size_t(prog_profile)].emblem;
-				                   e = wrap(e + d, looks::EMBLEMS + 1);
-				                   looks_dirty = cfg_dirty = true;
-				                   share_looks();
-			                   },
-			                   [&] {   // (A: all of them in a grid, the game's own pictures)
-				                   menu.push(online_menu::emblem_page(menu, tr::get(tr::PR_EMBLEM), looks::EMBLEMS, book.profiles[size_t(prog_profile)].emblem,
-				                                                      [&](SDL_Renderer *r, int n, const SDL_FRect &c) { return draw_emblem(r, n, c); },
-				                                                      [&](int n) {
-					                                                      book.profiles[size_t(prog_profile)].emblem = n;
-					                                                      looks_dirty = cfg_dirty = true;
-					                                                      share_looks();
-				                                                      }));
-			                   }});
-			p.items.push_back({tr::PR_TITLE, "", [&] {
-				                   static const tr::text KINDS[] = {tr::PR_TITLE_HIGHEST, tr::PR_TK_COMBOS, tr::PR_TK_CHICKENS, tr::PR_TK_THROWS, tr::PR_TK_REVERSALS,
-				                                                    tr::PR_TK_AGGRESSION, tr::PR_TK_GUARDING, tr::PR_TK_PUNISHES, tr::PR_EMBLEM_NONE};
-				                   return std::string(KINDS[std::clamp(book.profiles[size_t(prog_profile)].title, 0, 8)]);
-			                   },
-			                   [&](int d) {
-				                   int &t = book.profiles[size_t(prog_profile)].title;
-				                   t = wrap(t + d, 9);
-				                   looks_dirty = cfg_dirty = true;
-				                   share_looks();
-			                   }});
-		}
+		p.items.push_back({tr::M_CARD, "", {}, {}, [&] { open_card(prog_profile); }});   // (its name, team, comment, title and emblem)
+		if (tuned)   // (the fight money the game's given the profile, all of it: kept for a shop to come)
+			p.items.push_back({tr::UN_CARD_MONEY, "", [&] { return std::to_string(unl.profiles[size_t(prog_profile)].money) + " G"; }});
 		// Reset progress (every fighter's rank, record, items and titles on this profile, all versions) and Delete profile
 		// (that and its name, looks, card and comment: the slot as new), 2 Dec (oneframekill). Pressed twice: the first
 		// says to press again
@@ -4194,6 +4648,7 @@ int main(int argc, char **argv)
 					             if (armed != which || armed_on != prog_profile) { armed = which, armed_on = prog_profile; return; }
 					             armed = armed_on = -1;
 					             unl.profiles[size_t(prog_profile)] = {};
+					             prof_epoch[size_t(prog_profile)]++;   // (a card of it in now gives nothing back: Vf4Card::epoch)
 					             unl_dirty = true;
 					             if (which == 1) { looks::Book fresh; book.profiles[size_t(prog_profile)] = fresh.profiles[size_t(prog_profile)]; looks_dirty = true; }
 					             cfg_dirty = true;
@@ -4350,19 +4805,19 @@ int main(int argc, char **argv)
 		menu.render(false);
 		SDL_RenderPresent(ren);
 	};
-	online.adapter.fresh_rec = [&] {   // (the recompiler's record of the game's start goes with the boot)
-		if (!rec) return;
-		const u32 entry = rec->game_entry;
-		rec = std::make_unique<sh4rec::Rec>(*map);
-		rec->game_entry = entry;
+	online.adapter.fresh_rec = [&] {   // (the recompiler's record of the game's start goes with the boot; its builds of the
+		if (!rec) return;               // game kept, taken back once the boot's loaded it again: Rec::restart, 4.1 s to 3.4)
+		rec->restart();
 		board->cpu.rec = rec.get();
 	};
+	online.adapter.rec_in_game = [&] { if (rec) rec->resume_game(); };   // (a kept boot's state loaded: past the game's entry)
 	online.adapter.on_begin = [&] {
 		if (!nvram_away)   // (this player's own, given back after the match)
 		{
 			memcpy(own_eeprom, board->maple.eeprom, sizeof own_eeprom);
 			memcpy(own_sram, board->sram, sizeof own_sram);
 			nvram_away = true;
+			online.adapter.own_eeprom = own_eeprom, online.adapter.own_sram = own_sram;   // (a room's next blob from these)
 		}
 		{
 			std::lock_guard<std::mutex> lk(mtx);
@@ -4396,6 +4851,40 @@ int main(int argc, char **argv)
 			std::vector<unlocks::Watch::Result> mine;   // (this side's player's matches: Progress, as offline's against a person)
 			const int me = online.adapter.is_host ? 0 : 1;
 			{
+				// A versus's treasure online (both with cards: the game runs it there too): this side's card read as it
+				// stands (it holds no items online), a change kept once it's held 60 fields, far past any rollback, so a
+				// run that's taken back gives nothing; new item bits and fight money to Game > Online profile's, as offline
+				struct Held { bool on = false; int fighter = -1, money = 0; uint64_t bits = 0; };
+				static Held base, pend;
+				static uint64_t pend_at = 0;
+				static const void *for_session = nullptr;
+				if (for_session != online.session_key()) base = pend = Held{}, for_session = online.session_key();
+				Held now;
+				if (!online.adapter.watching && online.adapter.cards_on)   // (a watcher's none: no prize of theirs)
+					now.on = vf4_card_prize_read(*board, me, now.fighter, now.bits, now.money);
+				const uint64_t at = online.adapter.frame;
+				auto same = [](const Held &x, const Held &y) { return x.on == y.on && x.fighter == y.fighter && x.bits == y.bits && x.money == y.money; };
+				if (!now.on || !base.on || now.fighter != base.fighter) base = now, pend = Held{};   // (no card, or another fighter's: a new start)
+				else if (same(now, base)) pend = Held{};
+				else if (!same(now, pend)) pend = now, pend_at = at;
+				else if (at >= pend_at + 60)
+				{
+					AwardEvent e{me, net_prof, net_prof >= 0 ? prof_epoch[size_t(net_prof)] : 0, now.fighter, {}, -1, 0, {}};
+					if (const uint64_t fresh = now.bits & ~base.bits)
+						for (int i = 1; i < 200; i++)
+							if (const int b = vf4_card_item_bit(*board, now.fighter, i); b >= 0 && (fresh >> b & 1)) e.items.push_back(uint8_t(i));
+					if (now.money > base.money) e.money = 50 * (now.money - base.money);
+					base = now, pend = Held{};
+					if (net_prof >= 0 && (!e.items.empty() || e.money > 0))
+					{
+						for (int k = 0; k < 4; k++) e.lists[size_t(k)] = vf4_custom_items(*board, e.fighter, k);
+						fprintf(stderr, "Items: online treasure for this side: %zu items, %d G\n", e.items.size(), e.money);
+						std::lock_guard<std::mutex> g(looks_m);
+						award_q.push_back(std::move(e));
+					}
+				}
+			}
+			{
 				std::lock_guard<std::mutex> g(screen_m);
 				if (net_watch_reset) { watch.reset(); net_watch_reset = false; }
 				if (read && watch.field(fight, ended))
@@ -4412,7 +4901,7 @@ int main(int argc, char **argv)
 			static bool net_seen_ranked = false;
 			if (online.adapter.frame < 2) net_seen_ranked = false;   // (a match's start: nothing of the one before)
 			if (vf4_ranking_now(*board)) net_seen_ranked = true;
-			const bool net_ranked = online.adapter.ranking >= 2 || net_seen_ranked;
+			const bool net_ranked = online.adapter.ranking >= 2 || net_seen_ranked, net_game_banner = net_seen_ranked;
 			if (!mine.empty()) net_seen_ranked = false;
 			if (!mine.empty())   // (scored for the profile it was played with: Player 1's, as the handshake sent)
 			{
@@ -4423,6 +4912,7 @@ int main(int argc, char **argv)
 					e.r.player = 0;   // (against a person or, the other side gone, the computer: as the game had it)
 					e.profile = net_prof;   // (Game > Online profile's, as sent)
 					e.r.ranked = net_ranked;   // (the room's ranking matches: this one one, or not)
+					e.game_banner = net_game_banner && r.vs_person;
 					for (int k = 0; k < 4; k++) e.lists[size_t(k)] = vf4_custom_items(*board, r.fighter, k);
 					earn_q.push_back(std::move(e));
 				}
@@ -4503,7 +4993,9 @@ int main(int argc, char **argv)
 				memcpy(board->maple.eeprom, own_eeprom, sizeof own_eeprom);
 				memcpy(board->sram, own_sram, sizeof own_sram);
 				nvram_away = false;
+				online.adapter.own_eeprom = online.adapter.own_sram = nullptr;
 			}
+			online.adapter.forget_boots();   // (online left: the kept boots' memory back)
 			u8 ee[128], sr[sizeof board->sram];
 			memcpy(ee, board->maple.eeprom, sizeof ee);
 			memcpy(sr, board->sram, sizeof sr);
@@ -4781,6 +5273,11 @@ int main(int argc, char **argv)
 			menu.set_notice(tr::fill(tr::BANNER_WAITING_FOR, {{"name", online.opponent()}}), tr::fill(tr::NOTICE_DROPPED, {{"n", std::to_string(online.hold_left())}}),
 			                tr::NOTICE_CARRIES_ON);
 		else if (r2_next_vs || (online.in_room2() && online.watch_between())) menu.set_notice("");   // (said in the versus screen's line; between the room's matches nothing)
+		// (10 Dec, foops: a room's watcher whose two left before their match began kept STARTING THE MATCH, "Getting the
+		// match...", up over the room page, the two fighting for the top. In a Rooms 2 room it's said only while a match
+		// is on at its table, and never over its page: the room page says what's going on)
+		else if (online.in_room2() && online.watching() && (menu.is_open() || !(r2m && (r2m->phase == "CONNECTING" || r2m->phase == "PLAYING"))))
+			menu.set_notice("");
 		else if (online.starting()) menu.set_notice(tr::NOTICE_STARTING, online.status());
 		else if (online.watch_between()) menu.set_notice(tr::MATCH_OVER, online.watch_status());
 		else menu.set_notice("");
@@ -4945,13 +5442,19 @@ int main(int argc, char **argv)
 	double tick_acc = 0;
 	auto next_tick = clk::now();
 	int sub_phase = 0;   // (smooth motion: the pictures of this field shown so far)
+	bool smooth_fast = false;   // (smooth motion: the screen fast enough for in-betweens)
 	// Smooth motion's pictures each refresh (a_pic_rate), as VF1-VF3's: the passes' clock, moved by the whole refreshes
 	// each pass took and pulled a tenth of the way to the real clock (a hitch, more than 2 refreshes off: taken whole),
 	// in pictures (pic_clock's whole part: the pictures due); the presents' time apart over many (the screen's real
 	// rate: 59.94 for a screen that says 60)
-	// (passes_apart: the passes' time apart over many, any way they're paced: a window whose presents wait for the
-	// screen with vsync off, as a Mac's, gives 120 at most, a frame limit of 144 or not)
-	double pic_clock = 0, even_real = 0, even_shown = 0, pass_avg = 0, presents_apart = 0, passes_apart = 0;
+	// (pass_rate, below: the passes' rate, any way they're paced: a window whose presents wait for the screen with vsync
+	// off, as a Mac's, gives 120 at most, a frame limit of 144 or not)
+	double pic_clock = 0, even_real = 0, even_shown = 0, pass_avg = 0, presents_apart = 0;
+	// (the passes' rate as counted over whole seconds while smooth motion's on: the first second after it comes on left
+	// out (its first passes often slow), and any second with a stall in it (a pass over 0.1 s) not counted; 0 till one)
+	double pass_win_t = 0, pass_rate = 0;
+	int pass_win_n = 0, pass_wins = 0;
+	bool pass_win_stall = false;
 	auto pass_t = clk::now();
 	Img img;
 	auto fps_t0 = clk::now();
@@ -5082,6 +5585,8 @@ int main(int argc, char **argv)
 		while (SDL_PollEvent(&e))
 		{
 			if (e.type == SDL_EVENT_QUIT) { fprintf(stderr, "the window was closed (quit event)\n"); running = false; continue; }
+			// (a Mac's open-URL event, as SDL gives it: a link from the web, the game running or just started by it)
+			if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && links::is_link(e.drop.data)) arg_link = std::string(e.drop.data).substr(0, 64);
 			// (a Rooms 2 room's ready check on this player: Start, the keyboard's or a pad's, says ready, whatever's on:
 			// watching, the game alone, or the room's page; the press goes on to whatever else takes it. No key or button
 			// sets AWAY while getting ready: Esc or B opens the menu as ever, its SKIP THIS TURN the way)
@@ -5096,6 +5601,7 @@ int main(int argc, char **argv)
 				menu.textures_lost();
 				art_lost = true;   // (the card panels' graphics too)
 				emblems_lost = true;
+				title_pics_lost = card_shadow_lost = true;
 				blur_lost = true;
 				if (tex) { SDL_DestroyTexture(tex); tex = nullptr; tex_w = tex_h = 0; }
 			}
@@ -5255,12 +5761,33 @@ int main(int argc, char **argv)
 				std::lock_guard<std::mutex> g(earn_m);
 				evs.swap(earn_q);
 			}
+			// an item's unlock card: its number in its place's list, as Customize numbers it, over the place; its name, or
+			// "Item 07" (earned for both costumes, the costume played not known: B's name too where the same number is
+			// another thing on B)
+			auto item_card = [&](int fighter, uint8_t it, const std::array<std::vector<uint8_t>, 4> &lists) {
+				static const tr::text PLACES[4] = {tr::CU_HEAD, tr::CU_FACE, tr::CU_UPPER, tr::CU_LOWER};
+				game_menu::unlock_card card;
+				for (int k = 0; k < 4 && card.badge.empty(); k++)
+					for (size_t i = 0; i < lists[size_t(k)].size(); i++)
+						if (lists[size_t(k)][i] == it)
+						{
+							card.badge = (i + 1 < 10 ? "0" : "") + std::to_string(i + 1);
+							card.badge_small = tr::get(PLACES[k]);
+							break;
+						}
+				const char *nm = customise::item_name(fighter, it, 0), *nb = customise::item_name(fighter, it, 1);
+				card.title = nm ? nm : tr::fill(tr::CU_ITEM, {{"n", card.badge}});
+				if (nm && nb && strcmp(nm, nb) != 0) card.title += std::string(" / ") + nb;
+				card.label = tr::get(tr::UN_CARD_ITEM);
+				card.sub = customise::fighter_name(fighter);
+				menu.show_unlock(card, 5);
+			};
 			for (const EarnEvent &ev : evs)
 			{
 				if (ev.profile < 0 && cfg.no_card[ev.r.player & 1]) continue;   // (No card: no profile to score into; its hidden one may be the other player's now)
 				const int prof = std::clamp(ev.profile >= 0 ? ev.profile : book.player[size_t(ev.r.player)], 0, looks::PROFILES - 1);
 				unlocks::Fighter &uf = unl.profiles[size_t(prof)].fighters[size_t(ev.r.fighter)];
-				const unlocks::Earned e = unlocks::played(uf, ev.r.fighter, ev.r.won, ev.r.vs_person, ev.lists, ev.r.ranked);
+				const unlocks::Earned e = unlocks::played(uf, ev.r.fighter, ev.r.won, ev.r.vs_person, ev.lists, ev.r.ranked, ev.game);
 				fprintf(stderr, "Items: player %d (profile %d) %s %s as fighter %d: %d points, rank %d to %d, %zu items\n", ev.r.player + 1, prof + 1,
 				        ev.r.won ? "won" : "lost", ev.r.vs_person ? "against a person" : "against the computer", ev.r.fighter, uf.points,
 				        e.rank_was, e.rank_now, e.items.size());
@@ -5268,7 +5795,13 @@ int main(int argc, char **argv)
 				// an unlock card each, as a platform's achievements, queued: the new rank, then what came with it (Final
 				// Tuned's VF1 model at 1st dan, its change moves' option 2 at 1st kyu), then each item
 				const std::string who = customise::fighter_name(ev.r.fighter);
-				if (e.rank_now > e.rank_was)
+				// (Evolution and Final Tuned: the arcade's own rank-up banner over the game, its pieces from the game
+				// image (card_art), unless the game's ranking match showed its own; else the card)
+				if (e.rank_now > e.rank_was && promo_art)
+				{
+					if (!ev.game_banner) promo = {e.rank_now, SDL_GetTicks()};
+				}
+				else if (e.rank_now > e.rank_was)
 				{
 					game_menu::unlock_card card;
 					unlocks::rank_badge(e.rank_now, card.badge, card.badge_small, card.word);
@@ -5283,30 +5816,42 @@ int main(int argc, char **argv)
 				if (vf4_custom_moves(*board) && crossed(unlocks::MOVES_RANK))
 					menu.show_unlock({"2", tr::get(tr::CU_MOVES), tr::get(tr::UN_CARD_UNLOCKED),
 					                  std::string(tr::get(tr::CU_MOVES)) + " · " + tr::fill(tr::CU_OPTION_N, {{"n", "2"}}), who, false}, 5);
-				static const tr::text PLACES[4] = {tr::CU_HEAD, tr::CU_FACE, tr::CU_UPPER, tr::CU_LOWER};
-				for (uint8_t it : e.items)
-				{
-					// its number in its place's list, as Customize numbers it, over the place; its name, or "Item 07"
-					// (earned for both costumes, the costume played not known: B's name too where the same number is another
-					// thing on B)
-					game_menu::unlock_card card;
-					for (int k = 0; k < 4 && card.badge.empty(); k++)
-						for (size_t i = 0; i < ev.lists[size_t(k)].size(); i++)
-							if (ev.lists[size_t(k)][i] == it)
-							{
-								card.badge = (i + 1 < 10 ? "0" : "") + std::to_string(i + 1);
-								card.badge_small = tr::get(PLACES[k]);
-								break;
-							}
-					const char *nm = customise::item_name(ev.r.fighter, it, 0), *nb = customise::item_name(ev.r.fighter, it, 1);
-					card.title = nm ? nm : tr::fill(tr::CU_ITEM, {{"n", card.badge}});
-					if (nm && nb && strcmp(nm, nb) != 0) card.title += std::string(" / ") + nb;
-					card.label = tr::get(tr::UN_CARD_ITEM);
-					card.sub = who;
-					menu.show_unlock(card, 5);
-				}
+				for (uint8_t it : e.items) item_card(ev.r.fighter, it, ev.lists);
 			}
-			if (!evs.empty()) share_looks();   // (an item earned may be one a look has on)
+			// Final Tuned's own awards, offline: what its missions, challenge coins and treasure gave a card, kept in the
+			// profile it was made from (items, the coins as the game left them, fight money added up) and shown as a win's
+			std::vector<AwardEvent> aws;
+			{
+				std::lock_guard<std::mutex> g(looks_m);
+				aws.swap(award_q);
+			}
+			for (const AwardEvent &a : aws)
+			{
+				if (a.profile < 0 || a.profile >= looks::PROFILES || a.fighter < 0 || a.fighter >= VF4_FIGHTERS) continue;
+				if (a.epoch != prof_epoch[size_t(a.profile)]) continue;   // (the profile reset since its card was made: nothing back)
+				unlocks::Profile &up = unl.profiles[size_t(a.profile)];
+				unlocks::Fighter &uf = up.fighters[size_t(a.fighter)];
+				const std::string who = customise::fighter_name(a.fighter);
+				for (uint8_t it : a.items)
+					if (!uf.owned.test(it)) uf.owned.set(it), item_card(a.fighter, it, a.lists);
+				if (a.coins >= 0)
+				{
+					if (a.coins > uf.coins)   // (one more; at 4 an item instead, the count back to 0)
+						menu.show_unlock({std::to_string(a.coins), tr::get(tr::UN_BADGE_COIN), tr::get(tr::UN_CARD_COIN),
+						                  tr::fill(tr::UN_COINS_N, {{"n", std::to_string(a.coins)}}), who, false}, 5);
+					uf.coins = a.coins;
+				}
+				if (a.money > 0)
+				{
+					up.money += a.money;
+					menu.show_unlock({"G", "", tr::get(tr::UN_CARD_MONEY), "+" + std::to_string(a.money) + " G",
+					                  tr::fill(tr::UN_MONEY_TOTAL, {{"g", std::to_string(up.money)}}), false}, 5);
+				}
+				fprintf(stderr, "Items: the game gave player %d (profile %d) as fighter %d: %zu items, coins %d, %d G (%lld G in all)\n", a.player + 1,
+				        a.profile + 1, a.fighter, a.items.size(), a.coins, a.money, up.money);
+				unl_dirty = cfg_dirty = true;
+			}
+			if (!evs.empty() || !aws.empty()) share_looks();   // (an item earned may be one a look has on)
 			{
 				std::vector<TitleEvent> tq;
 				{
@@ -5316,6 +5861,7 @@ int main(int argc, char **argv)
 				for (const TitleEvent &e : tq)
 				{
 					const int prof = std::clamp(e.profile >= 0 ? e.profile : book.player[size_t(e.player)], 0, looks::PROFILES - 1);
+					if (unl.profiles[size_t(prof)].edited) continue;   // (its card had no titles on it (card_of): none to read back over the profile's)
 					Vf4CardTitles &kept = unl.profiles[size_t(prof)].fighters[size_t(std::clamp(e.fighter, 0, VF4_FIGHTERS - 1))].titles;
 					if (!e.online) kept = e.t;
 					else   // (an online card carried the levels, not the points: the game's points this game added to the profile's)
@@ -5384,13 +5930,74 @@ int main(int argc, char **argv)
 			cfg.update_seen = cfg.update_tag;
 			cfg_dirty = true;
 		}
+		if (a_defaults_late.exchange(false))   // (a first start's versus defaults set in its boot: kept as done)
+		{
+			Config::add_set(cfg.vs_rounds_3, ver->set);
+			Config::add_set(cfg.vs_time_45, ver->set);
+			cfg_dirty = true;
+		}
+		// (a save that failed: dirty again, tried in 3 s)
+		if (!saver_busy.load())
+			if (const int again = save_again.exchange(0))
+			{
+				looks_dirty = looks_dirty || (again & 1), unl_dirty = unl_dirty || (again & 2);
+				cfg_dirty = true;
+				dirty_since = SDL_GetTicksNS();
+			}
 		if (cfg_dirty && !menu.is_open() && (menu_closed || SDL_GetTicksNS() - dirty_since >= 3000000000ull))
 		{
-			if (looks_dirty) book.save(looks_path), looks_dirty = false;
-			if (unl_dirty) unl.save(unlocks_path), unl_dirty = false;
-			cfg.save(settings_path);
-			cfg_dirty = false;
-			dirty_since = 0;
+			// (on a thread of its own, from copies: each file is flushed to the disk before it's swapped in, 5-50 ms a
+			// file on Windows, and this comes 3 s after a match's awards, in the next round. One at a time: while one's
+			// still writing, this waits for the next pass)
+			if (!saver_busy.load())
+			{
+				if (saver.joinable()) saver.join();
+				saver_busy = true;
+				saver = std::thread([&saver_busy, &save_again, looks_path, unlocks_path, settings_path, b = looks_dirty ? std::make_unique<looks::Book>(book) : nullptr,
+				                     u = unl_dirty ? std::make_unique<unlocks::Book>(unl) : nullptr, c = cfg]() mutable {
+					// (one that didn't save, a file locked or the disk full: tried again, the next pass sets it dirty)
+					int failed = 0;
+					if (b && !b->save(looks_path)) failed |= 1;
+					if (u && !u->save(unlocks_path)) failed |= 2;
+					if (!c.save(settings_path)) failed |= 4;   // (the settings: dirty again, as they are whenever one is)
+					save_again |= failed;
+					saver_busy = false;
+				});
+				looks_dirty = unl_dirty = false;
+				cfg_dirty = false;
+				dirty_since = 0;
+			}
+		}
+		// a link (the command line, a Mac's open-URL event, or handed over by another copy): once the game's up, into the
+		// room or the match, as Online > Enter code (only the link's own form: links::parse), as VF1-VF3's. A room of
+		// another version: said, as each version plays only its own (Game > Version starts the game again)
+		if (frame % 60 == 0) { std::string handed; if (links::take(data, handed)) arg_link = handed; }
+		if (!arg_link.empty() && frame >= 60 && menu.ready())
+		{
+			links::Link l;
+			const std::string url = arg_link;
+			arg_link.clear();
+			if (!links::parse(url, l)) fprintf(stderr, "links: not a link this game takes: %s\n", Online::log_masked(url.substr(0, 40)).c_str());
+			else if (const tr::line no = online_menu::link_refused(online); !no.empty()) { menu.toast(no.str()); fprintf(stderr, "links: %s %s: not now (%s)\n", l.action.c_str(), l.code.c_str(), no.en().c_str()); }
+			else if (l.game != ver->set)
+			{
+				const games::Version *v = games::find(l.game);
+				menu.toast(tr::fill(tr::LINK_IS_VERSION, {{"version", v ? v->name : l.game}}));
+				fprintf(stderr, "links: %s %s: a room of %s, this is %s\n", l.action.c_str(), l.code.c_str(), l.game.c_str(), ver->set);
+			}
+			else
+			{
+				online_page();   // (the identity, as opening the Online page sets it)
+				tr::line err;
+				const bool ok = online_menu::follow_link(online, cfg.online, menu, [&] { cfg_dirty = true; }, l.action, l.code, [&] {
+					if (menu.is_open()) menu.close();
+					menu.open(main_page());
+					menu.select_row(online_row);
+					menu.push(online_page());
+				}, err);
+				fprintf(stderr, "links: %s %s%s%s\n", l.action.c_str(), l.code.c_str(), ok ? "" : (": " + err.en()).c_str(), ok && cfg.online.name.empty() && l.action != "watch" ? " (a name asked for first)" : "");
+				SDL_RaiseWindow(win);
+			}
 		}
 		// (tests: VF4PLAY_HOST=port hosts a match by address at pass 60, VF4PLAY_JOIN=address:port joins one, as
 		// Online > Play by address; VF4PLAY_NAME the player's name, TEST if none)
@@ -5648,6 +6255,11 @@ int main(int argc, char **argv)
 		double sound_trim = 1;
 		int sound_low = 0;
 		bool sound_full = false;
+		// (a match: ahead of the other side, the field clock a little slower till it's caught up (up to 6%), as VF1-VF3's;
+		// none here before, 10 Dec, the side ahead kept so all match (testers' logs 1-2 frames, a slower PC's rollbacks
+		// the longer for it), held back only by a frame waited at 2.5 ahead, or by stalls)
+		const double pace = match_on ? 1 - online.slow_down() : 1.0;
+		a_pace.store(pace, std::memory_order_relaxed);
 		{
 			const bool steer = match_on || online.watching();
 			a_sound_steer.store(steer, std::memory_order_relaxed);
@@ -5679,14 +6291,43 @@ int main(int argc, char **argv)
 		{
 			const double fr = field_rate.load(), cap = pace_cap();
 			const double base = std::min(per_refresh ? present_hz() : 1e9, cap < 1e8 ? cap : 4 * fr);
-			const double real = presents_apart > 0 ? 1 / presents_apart : 0, passes = passes_apart > 0 ? 1 / passes_apart : 0;
+			const double real = presents_apart > 0 ? 1 / presents_apart : 0, passes = pass_rate;
 			double want = per_refresh && real > 0 && std::fabs(real / base - 1) < 0.02 ? real : base;
 			if (passes > 0 && passes < want * 0.95) want = passes;   // (the passes come no faster: one picture each)
-			if (smooth_now && !smooth_busy && !lockstep && !a_ff && want >= 0.9 * fr)   // (Tab: as before, the fields as fast as they go)
+			// (only on a screen faster than the game: at 60 Hz there's nothing to go between, and pictures paced to the
+			// screen's 60 against the game's 59.8 cost the drawing for nothing, as smooth motion off. On from 1.1x the
+			// field rate (72, 75, 85 Hz and up), off again only under 1.05x, so a rate measured near the line doesn't
+			// switch it back and forth)
+			// (and off because the passes came too slowly for it (a screen fast enough, the PC not): tried again only after
+			// 10 s, then 20, 40 ... 5 minutes, since off the passes aren't measured and it would come straight back on)
+			static double smooth_retry_at = 0, smooth_backoff = 10;
+			const double now_s = double(SDL_GetTicks()) / 1000;
+			static double smooth_on_since = 0;
+			if (want >= 1.1 * fr)
+			{
+				if (!smooth_fast && now_s >= smooth_retry_at) smooth_fast = true, smooth_on_since = now_s;
+				if (smooth_fast && now_s - smooth_on_since > 60) smooth_backoff = 10;   // (a minute on without trouble: the wait back to 10 s)
+			}
+			else if (want < 1.05 * fr)
+			{
+				if (smooth_fast && passes > 0 && base >= 1.1 * fr)
+				{
+					smooth_retry_at = now_s + smooth_backoff;
+					smooth_backoff = std::min(smooth_backoff * 2, 300.0);
+					fprintf(stderr, "smooth motion: off, the passes too slow for it (%.1f a second); tried again in %.0f s\n", passes, smooth_retry_at - now_s);
+				}
+				smooth_fast = false;
+			}
+			if (smooth_now && !smooth_busy && !lockstep && !a_ff && smooth_fast)   // (Tab: as before, the fields as fast as they go)
 				pic_rate = std::min(4 * fr, want);
 			a_pic_rate = pic_rate;
 			if (pic_rate > 0)   // (pictures a field, for the governor, Customise's preview and the log: 2 at 120 Hz)
-				if (const int k = std::clamp(int(pic_rate / fr + 0.15), 1, 4); k != a_pictures) a_pictures = k;
+				if (const int k = std::clamp(int(pic_rate / fr + 0.15), 1, 4); k != a_pictures)
+				{
+					if (!booting && hitch_said++ < 300)
+						fprintf(stderr, "smooth motion: %d picture(s) a field, from %d (the passes %.0f a second, the screen's %.0f)\n", k, a_pictures.load(), passes, base < 1e8 ? base : 0.0);
+					a_pictures = k;
+				}
 		}
 		if (pic_rate > 0)
 		{
@@ -5696,15 +6337,28 @@ int main(int argc, char **argv)
 				const auto due = pass_t + std::chrono::nanoseconds((long long)((1 - pic_clock) / pic_rate * 1e9));
 				if (due > now) std::this_thread::sleep_until(due), now = due;
 			}
-			const auto step = std::chrono::nanoseconds((long long)(1e9 / (field_rate.load() * sound_trim)));
+			const auto step = std::chrono::nanoseconds((long long)(1e9 / (field_rate.load() * sound_trim * pace)));
 			while (next_tick <= now) next_tick += step, n++;
 			if (n > 6) n = 1, next_tick = now + step;   // far behind (a stall): don't try to catch up
 			double dt = std::chrono::duration<double>(now - pass_t).count();
+			// (tests, with the drawing's: a pass of the display loop that took over 30 ms)
+			if (static const bool pass_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; pass_log && dt > 0.03)
+				fprintf(stderr, "(pass) %.1f ms at %llu\n", dt * 1000, (unsigned long long)SDL_GetTicks());
 			pass_t = now;
 			// (only while the passes come evenly, a whole number of pictures' time apart on average, by vsync or the
 			// frame limit: not when they come as they can, a minimised or covered window)
 			pass_avg += (std::min(dt, 0.25) - pass_avg) * 0.05;
-			if (dt < 0.25) passes_apart = passes_apart > 0 ? passes_apart + (dt - passes_apart) * 0.01 : dt;
+			{   // (the passes counted over each whole second: pass_rate)
+				const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
+				if (pass_win_t == 0) pass_win_t = t, pass_win_n = 0, pass_win_stall = false;
+				pass_win_n++;
+				pass_win_stall = pass_win_stall || dt > 0.1;
+				if (t - pass_win_t >= 1)
+				{
+					if (pass_wins++ > 0 && !pass_win_stall) pass_rate = pass_win_n / (t - pass_win_t);
+					pass_win_t = t, pass_win_n = 0, pass_win_stall = false;
+				}
+			}
 			const double per = pass_avg * pic_rate, whole = std::round(per);
 			if (whole >= 1 && std::fabs(per - whole) < 0.12 && dt < 0.25)
 			{
@@ -5732,8 +6386,8 @@ int main(int argc, char **argv)
 			auto now = clk::now();
 			pass_t = now;
 			pic_clock = 0;
-			passes_apart = 0;
-			const auto step = std::chrono::nanoseconds((long long)(1e9 / (field_rate.load() * sound_trim) / kk));
+			pass_win_t = 0, pass_rate = 0, pass_wins = 0;
+			const auto step = std::chrono::nanoseconds((long long)(1e9 / (field_rate.load() * sound_trim * pace) / kk));
 			if (per_refresh == 0 && next_tick > now)
 				std::this_thread::sleep_until(next_tick), now = next_tick;
 			while (next_tick <= now)
@@ -5746,8 +6400,12 @@ int main(int argc, char **argv)
 			if (lockstep) n = 1, subs = 1, sub_phase = 0;   // (one field a pass, its picture waited for below)
 		}
 		(void)tick_acc;
-		if (sound_full) n = 0;
-		else if (sound_low > n) n = sound_low;
+		if (sound_full) n = 0, sound_over++;
+		else if (sound_low > n) n = sound_low, sound_short++;
+		// (a match: two steps a pass at most. A late pass asked for up to six at once, each with its rollback: 60-90 ms
+		// in one pass on a slower PC, the next pass late for it too. The fields not run leave this side behind, which
+		// the session's time sync evens out: the other side's clock a little slower (slow_down), as for any lead)
+		if (match_on && n > 2) n = 2, catch_capped++;
 		if (!match_on && !online.watching() && (menu.is_open() || booting || p_paused))   // paused (or the boot running on its own): the display asks for no fields
 		{
 			n = subs = 0;
@@ -5844,8 +6502,17 @@ int main(int argc, char **argv)
 			// sixth of the catching up's time)
 			else if (subs > 0 && images.empty() && !booting && !(online.watching() && online.watch_catching()))
 			{
+				// (half a refresh. VF4PLAY_TEST_SLACK_WAIT, a trial: more where the presents are seen to wait for the screen,
+				// up to that idle time less 1.5 ms, 0.85 of a refresh at most, so a picture a little late is shown this
+				// refresh. Hidden-window runs at 120 Hz, 11 Dec: late pictures 35 to 24-30 in 600 fields, but as many
+				// shown twice (a longer wait missing its refresh): off till it's tried on a real screen)
+				static const bool half_only = getenv("VF4PLAY_TEST_SLACK_WAIT") == nullptr;
 				const double hz = std::max(per_refresh ? present_hz() : 0.0, field_rate.load());
-				cv.wait_for(lk, std::chrono::microseconds((long long)(0.5e6 / hz)), [&] { return !images.empty() || quit; });
+				double budget = 0.5 / hz;
+				if (per_refresh && slack_avg > 0 && !half_only) budget = std::clamp(slack_avg - 0.0015, budget, 0.85 / hz);
+				const auto w0 = clk::now();
+				if (!cv.wait_for(lk, std::chrono::microseconds((long long)(budget * 1e6)), [&] { return !images.empty() || quit; })) late_pics++;
+				pic_waited = std::chrono::duration<double>(clk::now() - w0).count();
 			}
 			for (int i = 0; i < subs; i++)   // (a picture for each step due: the field's in-betweens, then its frame)
 			{
@@ -6077,7 +6744,7 @@ int main(int argc, char **argv)
 			const int own = match_on && !online.adapter.is_host ? 1 : 0;   // (online, the player this side is)
 			// (Final Tuned offline, Display > Card style the game's own: it draws them, from the players' cards)
 			const bool game_cards = (match_on ? online.adapter.cards_on : cfg.card_panels && cfg.card_style < 2) && vf4_cards_supported(*board);
-			struct Side { bool on = false; std::string name; bool rec = false; int rank = 0, wins = 0, losses = 0; };
+			struct Side { bool on = false; std::string name; bool rec = false; int rank = 0, wins = 0, losses = 0; bool edited = false; };   // (edited: shown as EDITED, no rank or record)
 			Side side[2];
 			for (int pl = 0; pl < 2 && show && sc.screen; pl++)
 			{
@@ -6093,7 +6760,7 @@ int main(int argc, char **argv)
 					if (fighter_ok)
 					{
 						const vf4net::Adapter::Record &r = online.adapter.peer_records[size_t(f)];
-						d.rec = r.rank >= 0, d.rank = std::clamp(r.rank, 0, unlocks::RANKS - 1), d.wins = r.wins, d.losses = r.losses;
+						d.rec = r.rank >= 0, d.rank = std::clamp(r.rank, 0, unlocks::RANKS - 1), d.wins = r.wins, d.losses = r.losses, d.edited = r.edited;
 					}
 				}
 				else
@@ -6105,6 +6772,7 @@ int main(int argc, char **argv)
 					{
 						const unlocks::Fighter &uf = unl.profiles[size_t(prof)].fighters[size_t(f)];
 						d.rec = true, d.rank = unlocks::rank_of(uf.points), d.wins = uf.wins, d.losses = uf.losses;
+						d.edited = unl.profiles[size_t(prof)].edited || !unlocks::plausible(uf);
 					}
 				}
 				if (match_on && fighter_ok && (online.adapter.watching || pl != (online.adapter.is_host ? 0 : 1) || (cfg.online_profile < 0 && cfg.no_card[0])))   // (this session's online matches, the other side's: this side's are scored in its profile now)
@@ -6118,6 +6786,7 @@ int main(int argc, char **argv)
 				c.on = d.on;
 				c.name = d.name;
 				if (!d.rec) continue;
+				if (d.edited) { c.record = "EDITED"; continue; }   // (progress changed outside the program: no rank or record of it shown; in English, as the card's text)
 				const int games = d.wins + d.losses;
 				unlocks::rank_badge(d.rank, c.badge, c.badge_small, c.word);
 				c.rank = unlocks::rank_name(d.rank);
@@ -6134,6 +6803,7 @@ int main(int argc, char **argv)
 				art.load(ren, board->cart.rom);
 			}
 			if (art_lost) { art_lost = false; art.load(ren, board->cart.rom); }
+			promo_art = art.ok() && art.has_promotion();
 			const bool framed = vf4_custom_vf1(*board);   // (Final Tuned's select has the frames)
 			if (art.ok() && !game_cards)
 			{
@@ -6145,7 +6815,8 @@ int main(int argc, char **argv)
 					ap[pl].streak = match_on && online.in_room2() ? online.room2_streak(pl) : 0;   // (played or watched)
 					ap[pl].card = cfg.card_panels;   // (off: a room's run of wins only)
 					if (!side[pl].rec) continue;
-					ap[pl].rank = side[pl].rank;
+					ap[pl].rank = side[pl].edited ? -1 : side[pl].rank;
+					ap[pl].edited = side[pl].edited;
 					ap[pl].rank_text = unlocks::rank_name(side[pl].rank);
 					ap[pl].wins = side[pl].wins;
 					ap[pl].losses = side[pl].losses;
@@ -6158,6 +6829,35 @@ int main(int argc, char **argv)
 			if (!cfg.card_panels) for (game_menu::card_panel &c : cp) c.on = false;   // (Display > Card panels off)
 			if (game_cards) for (game_menu::card_panel &c : cp) c.on = false;   // (the game's own: Display > Card style)
 			menu.set_panels(sc.screen, sc.round_start, cp, shown, framed);
+			// the arcade's rank-up banner: 3.5 s, in over a quarter second and out over 0.4 (not with the HUD off, the
+			// free camera on or the menu open, as the panels)
+			{
+				// (tests: VF4PLAY_TEST_PROMO=rank,ms: the banner for that rank (unlocks.h's 0-30) that long after the start)
+				static const char *tp = getenv("VF4PLAY_TEST_PROMO");
+				static bool tp_done = false;
+				if (tp && !tp_done && SDL_GetTicks() >= Uint64(atoi(strchr(tp, ',') ? strchr(tp, ',') + 1 : "0")))
+				{
+					tp_done = true;
+					fprintf(stderr, "(test) promo: art %d, its banner %d\n", int(art.ok()), int(art.has_promotion()));
+					if (promo_art) promo = {atoi(tp), SDL_GetTicks()};
+				}
+				// (VF4PLAY_TEST_UNLOCK=ms: an item's and fight money's unlock cards that long after the start)
+				static const char *tu = getenv("VF4PLAY_TEST_UNLOCK");
+				static bool tu_done = false;
+				if (tu && !tu_done && SDL_GetTicks() >= Uint64(atoi(tu)))
+				{
+					tu_done = true;
+					menu.show_unlock({"07", tr::get(tr::CU_HEAD), tr::get(tr::UN_CARD_ITEM), "Navy Blue Bandana", customise::fighter_name(0), false}, 8);
+					menu.show_unlock({"G", "", tr::get(tr::UN_CARD_MONEY), "+50 G", tr::fill(tr::UN_MONEY_TOTAL, {{"g", "1250"}}), false}, 8);
+				}
+			}
+			if (promo.rank >= 0)
+			{
+				const float t = float(SDL_GetTicks() - promo.at) / 1000.0f;
+				if (t >= 3.5f || !promo_art) promo.rank = -1;
+				else if (!cfg.hud || fc.on || menu.is_open()) promo.at = SDL_GetTicks();   // (waits till it can be seen: the menu open, the HUD off)
+				else art.promotion(ren, promo.rank, shown, std::min({1.0f, t / 0.25f, (3.5f - t) / 0.4f}));
+			}
 		}
 		menu.render(cfg.show_fps);
 		for (auto &s : test_shots)   // (the first picture at or past its time, frames or ms as the keys: then done)
@@ -6236,17 +6936,22 @@ int main(int argc, char **argv)
 			const auto pr1 = clk::now();
 			const double iv = std::chrono::duration<double>(pr1 - last).count(), w = std::chrono::duration<double>(pr1 - pr0).count();
 			last = pr1;
+			if (iv > 0.05 && iv < 5 && !booting && !menu.is_open() && hitch_said++ < 300)
+				fprintf(stderr, "hitch: %.0f ms from one picture shown to the next (the present itself waited %.0f)\n", iv * 1000, w * 1000);
 			if (per_refresh && iv < 0.25 && !menu.is_open())
 			{
 				apart += (iv - apart) * 0.05;
 				waited += (w - waited) * 0.05;
+				// (only presents that waited count as the screen's: one that came straight back says nothing of the refresh)
+				slack_avg = waited > apart * 0.2 ? slack_avg + (w + pic_waited - slack_avg) * 0.05 : 0;
 				// (smooth motion's pictures a second: a refresh's time, from presents a whole number of them apart)
 				const double want = a_pic_rate > 0 ? a_pic_rate.load() : present_hz(), whole = std::max(1.0, std::round(iv * want));
 				if (std::fabs(iv * want - whole) < 0.25)
 					presents_apart = presents_apart > 0 ? presents_apart + (iv / whole - presents_apart) * 0.01 : iv / whole;
 			}
 			else if (!per_refresh)
-				presents_apart = 0;
+				presents_apart = 0, slack_avg = 0;
+			pic_waited = 0;
 			if (std::chrono::duration<double>(pr1 - looked).count() >= 1)
 			{
 				static clk::time_point trust_until;   // (the screen seen taking a picture each refresh: no look again till then)
@@ -6292,6 +6997,7 @@ int main(int argc, char **argv)
 	// (each step said as it's done: a report of a quit that hangs or crashes says where; 1 Dec, Windows, in a match)
 	if (online.phase() != Online::Phase::off) { online.stop(); fprintf(stderr, "quitting: online stopped\n"); }   // (the other side told)
 	Online::flush(300);
+	links::stopped(data);   // (links no longer handed to this copy)
 	fprintf(stderr, "quitting: the lobby's requests let go (%d still on their way)\n", vfnet::http::active());
 	{
 		std::lock_guard<std::mutex> lk(mtx);
@@ -6337,6 +7043,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Arcade: the game's settings changed, saved for its next start\n");
 	save_file(game_dir + "/eeprom.bin", board->maple.eeprom, sizeof board->maple.eeprom);
 	save_file(game_dir + "/sram.bin", board->sram, sizeof board->sram);
+	if (saver.joinable()) saver.join();   // (a save under way: done before the last one, the same files)
+	if (const int again = save_again.exchange(0)) looks_dirty = looks_dirty || (again & 1), unl_dirty = unl_dirty || (again & 2);
 	if (looks_dirty) book.save(looks_path);
 	if (unl_dirty) unl.save(unlocks_path);
 	remember_window();

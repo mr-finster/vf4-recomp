@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cstddef>
@@ -159,7 +160,8 @@ struct Gen
 		: rec(r), cpu(c), ram(ram), mirror(mirror), lo(lo), hi(hi), is_code(is_code), pages(pages) {}
 
 	bool compiled(u32 off) const { return off >= lo && off < hi && !(off & 1) && is_code[(off - lo) >> 1]; }
-	void call(sljit_s32 types, void *fn) { sljit_emit_icall(C, SLJIT_CALL, types, SLJIT_IMM, SLJIT_FUNC_ADDR(fn)); }
+	bool called = false;   // (a call out emitted since it was last cleared: insn's, for the slice's end folded into the timing)
+	void call(sljit_s32 types, void *fn) { called = true; sljit_emit_icall(C, SLJIT_CALL, types, SLJIT_IMM, SLJIT_FUNC_ADDR(fn)); }
 	static sljit_sw imm(u32 v) { return (sljit_sw)(int32_t)v; }
 
 	// The counters every instruction touches live in saved registers while the native code runs: the cycles left
@@ -177,7 +179,7 @@ struct Gen
 	void flush()
 	{
 		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S0), o_cc, CC, 0);
-		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S0), o_lu, LU, 0);
+		sljit_emit_op1(C, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S0), o_lu, LU, 0);   // (its low byte, the unit: LU_OF; the field's other bytes stay 0)
 		if (!COUNTERS_IN_REGS) return;
 		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S0), o_mo, MO, 0);
 		sljit_emit_op2(C, SLJIT_ADD, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_MEM1(SLJIT_S0), o_ins, IC, 0);
@@ -186,7 +188,10 @@ struct Gen
 	void reload()
 	{
 		sljit_emit_op1(C, SLJIT_MOV_S32, CC, 0, SLJIT_MEM1(SLJIT_S0), o_cc);
-		sljit_emit_op1(C, SLJIT_MOV_S32, LU, 0, SLJIT_MEM1(SLJIT_S0), o_lu);
+		sljit_emit_op1(C, SLJIT_MOV_U32, LU, 0, SLJIT_MEM1(SLJIT_S0), o_lu);
+		sljit_emit_op2(C, SLJIT_AND, LU, 0, LU, 0, SLJIT_IMM, 7);
+		sljit_emit_op2(C, SLJIT_SHL, LU, 0, LU, 0, SLJIT_IMM, 2);
+		sljit_emit_op1(C, SLJIT_MOV_U32, LU, 0, SLJIT_MEM1(LU), (sljit_sw)LU_OF);
 		if (COUNTERS_IN_REGS) sljit_emit_op1(C, SLJIT_MOV_S32, MO, 0, SLJIT_MEM1(SLJIT_S0), o_mo);
 	}
 
@@ -200,9 +205,22 @@ struct Gen
 	void set_t(sljit_s32 cond) { sljit_emit_op_flags(C, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S0), o_t, cond); }
 
 	// ---- timing: the interpreter's Cpu::cost, inline, for the instruction op ----
-	void timing(u16 op)
+	// The last unit in LU is kept as that unit in its low byte and, above it, the units that pay their cycles after it
+	// (a bit each): every one after CO; after another, CO and that unit again (MT never: two of them pair). So whether
+	// an instruction pays is one bit tested, not the unit compared twice. The state's last_unit is the unit alone
+	// (flush writes the low byte, reload looks the rest up).
+	// (8 entries, the last two CO's: reload keeps a state's last_unit to 3 bits, so one that isn't a unit, from a state
+	// made elsewhere, reads inside the table)
+	static constexpr u32 LU_OF[8] = {0x2000 | sh4::MT, 0x2200 | sh4::EX, 0x2400 | sh4::BR, 0x2800 | sh4::LS, 0x3000 | sh4::FE, 0x3F00 | sh4::CO,
+	                                 0x3F00 | sh4::CO, 0x3F00 | sh4::CO};
+	static_assert(sh4::MT == 0 && sh4::EX == 1 && sh4::BR == 2 && sh4::LS == 3 && sh4::FE == 4 && sh4::CO == 5, "the units' numbers, as LU_OF has them");
+	// out: where to leave by when the slice ends at this instruction (given: tail's own check isn't needed after;
+	// every path through checks once: by the subtract's flags where cycles come off, else by a compare)
+	void timing(u16 op, std::vector<sljit_jump *> *out = nullptr)
 	{
 		const auto &t = op_timing[op];
+		if (COUNTERS_IN_REGS) sljit_emit_op2(C, SLJIT_ADD, IC, 0, IC, 0, SLJIT_IMM, 1);
+		else sljit_emit_op2(C, SLJIT_ADD, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_IMM, 1);
 		if (t.memop)
 		{
 			// count before the increment, signed: the first three (and every one while the count is negative) cost 2 more
@@ -211,34 +229,41 @@ struct Gen
 			sljit_set_label(no, sljit_emit_label(C));
 			sljit_emit_op2(C, SLJIT_ADD32, mo_r(), mo_w(), mo_r(), mo_w(), SLJIT_IMM, 1);
 		}
+		// (the cycles taken off and the slice's end seen in one: the count at or under what's taken is at or under 0 after)
+		// (no cycles taken off: the slice may still be over, the instruction having started so)
+		auto over = [&] { if (out) out->push_back(sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, CC, 0, SLJIT_IMM, 0)); };
+		auto pay = [&] {
+			if (!t.issue) { over(); return; }
+			if (!out) { op2i(SLJIT_SUB32, CC, CC, t.issue); return; }
+			sljit_emit_op2(C, SLJIT_SUB32 | SLJIT_SET_SIG_LESS_EQUAL, CC, 0, CC, 0, SLJIT_IMM, t.issue);
+			out->push_back(sljit_emit_jump(C, SLJIT_SIG_LESS_EQUAL));
+		};
 		if (t.unit == CO)
 		{
-			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, CO);
-			if (t.issue) op2i(SLJIT_SUB32, CC, CC, t.issue);
+			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, LU_OF[CO]);
+			pay();
 		}
 		else
 		{
-			sljit_jump *p1 = sljit_emit_cmp(C, SLJIT_EQUAL | SLJIT_32, LU, 0, SLJIT_IMM, CO);
-			sljit_jump *p2 = t.unit != MT ? sljit_emit_cmp(C, SLJIT_EQUAL | SLJIT_32, LU, 0, SLJIT_IMM, t.unit) : nullptr;
-			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, CO);   // paired: free, and the next can't pair
+			sljit_emit_op2u(C, SLJIT_AND32 | SLJIT_SET_Z, LU, 0, SLJIT_IMM, 0x100 << t.unit);
+			sljit_jump *paired = sljit_emit_jump(C, SLJIT_ZERO);
+			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, LU_OF[t.unit]);
+			pay();
 			sljit_jump *done = sljit_emit_jump(C, SLJIT_JUMP);
-			sljit_label *paid = sljit_emit_label(C);
-			sljit_set_label(p1, paid);
-			if (p2) sljit_set_label(p2, paid);
-			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, t.unit);
-			if (t.issue) op2i(SLJIT_SUB32, CC, CC, t.issue);
+			sljit_set_label(paired, sljit_emit_label(C));
+			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, LU_OF[CO]);   // paired: free, and the next can't pair
+			over();   // (free, but it may have started with the slice over: seen 133 times in 2.9 M slice ends, 11 Dec)
 			sljit_set_label(done, sljit_emit_label(C));
 		}
-		if (COUNTERS_IN_REGS) sljit_emit_op2(C, SLJIT_ADD, IC, 0, IC, 0, SLJIT_IMM, 1);
-		else sljit_emit_op2(C, SLJIT_ADD, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_IMM, 1);
 	}
 
 	// ---- flow ----
 
 	// After an instruction whose flow is known: the end of the slice, then on to next (at RAM offset)
-	void tail(u32 next, bool next_follows, bool stored = false)
+	// (checked: the slice's end was seen where the cycles were taken off, timing's out)
+	void tail(u32 next, bool next_follows, bool stored = false, bool checked = false)
 	{
-		stubs.push_back({sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, CC, 0, SLJIT_IMM, 0), mirror | next});
+		if (!checked) stubs.push_back({sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, CC, 0, SLJIT_IMM, 0), mirror | next});
 		if (stored)
 		{
 			// a store hit compiled code: the code may now be stale
@@ -405,7 +430,7 @@ struct Gen
 			switch (op & 0xF)
 			{
 			case 0x4: case 0x5: case 0x6: case 0x7: case 0xC: case 0xD: case 0xE: return true;
-			case 0x3: return ((op >> 4) & 0xF) == 0x8;   // pref
+			case 0x3: return ((op >> 4) & 0xF) >= 0x8 && ((op >> 4) & 0xF) <= 0xB;   // pref; ocbi, ocbp, ocbwb (nothing but their cycles)
 			case 0x8: return op == 0x0008 || op == 0x0018;
 			case 0x9: return op == 0x0009 || (op & 0xFF) == 0x29;
 			case 0xA: return ((op >> 4) & 0xF) <= 2;   // sts mach, macl, pr
@@ -416,7 +441,7 @@ struct Gen
 		case 0x3:
 			switch (op & 0xF)
 			{
-			case 0x0: case 0x2: case 0x3: case 0x6: case 0x7: case 0x8: case 0xA: case 0xC: case 0xE: return true;
+			case 0x0: case 0x2: case 0x3: case 0x5: case 0x6: case 0x7: case 0x8: case 0xA: case 0xC: case 0xD: case 0xE: return true;
 			}
 			return false;
 		case 0x4:
@@ -500,6 +525,7 @@ struct Gen
 			}
 			case 0x3:   // pref: a store-queue address sends the queue
 			{
+				if (((op >> 4) & 0xF) != 0x8) return false;   // (ocbi, ocbp, ocbwb: no cache here, as the interpreter's)
 				ld(SLJIT_R1, R(n));
 				op2i(SLJIT_LSHR32, SLJIT_R0, SLJIT_R1, 26);
 				sljit_jump *no = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0x38);
@@ -562,6 +588,17 @@ struct Gen
 			case 0x0: cmp_rr(n, m, SLJIT_SET_Z, SLJIT_EQUAL); return false;                       // cmp/eq
 			case 0x2: cmp_rr(n, m, SLJIT_SET_GREATER_EQUAL, SLJIT_GREATER_EQUAL); return false;    // cmp/hs
 			case 0x3: cmp_rr(n, m, SLJIT_SET_SIG_GREATER_EQUAL, SLJIT_SIG_GREATER_EQUAL); return false;   // cmp/ge
+			case 0x5: case 0xD:   // dmulu.l, dmuls.l: the 64-bit product, its halves to MACH and MACL
+			{
+				const sljit_s32 mv = (op & 0xF) == 0xD ? SLJIT_MOV_S32 : SLJIT_MOV_U32;
+				sljit_emit_op1(C, mv, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), R(n));
+				sljit_emit_op1(C, mv, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), R(m));
+				op2(SLJIT_MUL, SLJIT_R0, SLJIT_R0, SLJIT_R1);
+				st(o_macl, SLJIT_R0);
+				op2i(SLJIT_LSHR, SLJIT_R0, SLJIT_R0, 32);
+				st(o_mach, SLJIT_R0);
+				return false;
+			}
 			case 0x6: cmp_rr(n, m, SLJIT_SET_GREATER, SLJIT_GREATER); return false;                // cmp/hi
 			case 0x7: cmp_rr(n, m, SLJIT_SET_SIG_GREATER, SLJIT_SIG_GREATER); return false;        // cmp/gt
 			case 0x8: rr(SLJIT_SUB32, n, m); return false;
@@ -1123,9 +1160,24 @@ struct Gen
 			if (!nofp && fp(off, op)) { natives++; return; }
 			if (simple(op))
 			{
+				called = false;
 				bool w = body(off, op);
-				timing(op);
-				tail(off + 2, next_follows, w);
+				// (an instruction that touches no memory and calls nothing out: the count changes only by its own cycles,
+				// so the slice's end is seen as they're taken off, the subtract's own flags; one that takes none off compares
+				// as before. VF4_REC_NOFOLD=1: the compare after every instruction)
+				static const bool nofold = getenv("VF4_REC_NOFOLD") != nullptr;
+				if (!nofold && !called && !op_timing[op].memop)
+				{
+					std::vector<sljit_jump *> outs;
+					timing(op, &outs);
+					for (sljit_jump *j : outs) stubs.push_back({j, mirror | (off + 2)});
+					tail(off + 2, next_follows, w, true);
+				}
+				else
+				{
+					timing(op);
+					tail(off + 2, next_follows, w);
+				}
 				natives++;
 				return;
 			}
@@ -1278,6 +1330,27 @@ Rec::~Rec()
 {
 	if (code) sljit_free_code(code, nullptr);
 	for (Kept &k : kept) sljit_free_code(k.code, nullptr);
+	for (Kept &k : parked) sljit_free_code(k.code, nullptr);
+}
+
+void Rec::restart()
+{
+	keep();   // (the build running, the game's: kept; the boot's: dropped)
+	if (game_started || !game_entry)
+	{
+		for (Kept &k : parked) sljit_free_code(k.code, nullptr);
+		parked.swap(kept);
+	}
+	else   // (a restart again before the game's entry (Reset in the boot, a match's begin just after): the game's builds
+		for (Kept &k : kept) sljit_free_code(k.code, nullptr);   // parked before kept, not swapped for the boot's none)
+	kept.clear();
+	game_started = false;
+	mismatched = 0;
+	bad.clear();
+	std::fill(pages.begin(), pages.end(), 0);
+	watch_lost++;   // (the save states' watch on RAM went with it, as at a build)
+	last_change = last_check = pending_hash = last_recall = 0;   // (the instruction count from 0 again)
+	recall_gap = QUIET / 10;
 }
 
 namespace {
@@ -1322,6 +1395,19 @@ void Rec::keep()
 		sljit_free_code(kept.front().code, nullptr);
 		kept.erase(kept.begin());
 	}
+}
+
+void Rec::resume_game()
+{
+	if (!game_entry || game_started) return;
+	game_started = true;
+	for (Kept &k : kept) sljit_free_code(k.code, nullptr);   // (the boot's builds: not coming back)
+	kept.clear();
+	kept.swap(parked);   // (the game's from before a restart: taken back once its program's in RAM again)
+	if (code) sljit_free_code(code, nullptr), code = nullptr;
+	built_ = false;
+	pending_hash = 0;
+	last_check = 0;
 }
 
 bool Rec::in_ram(const Kept &k) const
@@ -1394,7 +1480,14 @@ bool Rec::build(Cpu &c)
 	Gen g(*this, c, c.ram, map_.mirror, lo, hi, is_code, pages.data());
 	Stats st;
 	if (!g.build(addrs, st))
+	{
+		// (said, a few times: the game goes on interpreted, far slower; a program SLJIT won't compile is most likely not
+		// the game's own, its files read wrong: issue #4)
+		static int said = 0;
+		if (said++ < 3) fprintf(stderr, "rec: a build failed at PC %08X (%zu instructions): interpreted till the next\n", c.s.pc, addrs.size());
+		failed_program = program_hash(c.ram, addrs);
 		return false;
+	}
 	code = g.result;
 	program = program_hash(c.ram, addrs);
 	recall_gap = QUIET / 10;   // (the next swap's walks a field apart again)
@@ -1416,15 +1509,7 @@ bool Rec::run(Cpu &c)
 {
 	const u32 pc = c.s.pc;
 	if (game_entry && !game_started && pc == game_entry)
-	{
-		game_started = true;   // (the game's own program from here: built again with its seeds)
-		for (Kept &k : kept) sljit_free_code(k.code, nullptr);   // (the boot's builds: not coming back)
-		kept.clear();
-		if (code) sljit_free_code(code, nullptr), code = nullptr;
-		built_ = false;
-		pending_hash = 0;
-		last_check = 0;
-	}
+		resume_game();   // (the game's own program from here: built again with its seeds)
 	if (!built_ || mismatched)
 	{
 		// (re)build once the program, as RAM now holds it, has stayed the same: at a seed, every QUIET instructions the
@@ -1450,7 +1535,7 @@ bool Rec::run(Cpu &c)
 				if (!ok && full)
 				{
 					last_check = c.s.instructions;
-					ok = h == pending_hash && build(c);
+					ok = h == pending_hash && h != failed_program && build(c);   // (one that failed: left interpreted, not tried every walk)
 					pending_hash = h;
 				}
 			}
@@ -1572,10 +1657,19 @@ struct Watch
 	Cpu *cpu;
 	bool ok = true;
 	std::vector<Spin::Access> acc;
+	u32 timer = 0;            // a timer wait's counter: its reads are let through, counted, and not kept
+	int timer_reads = 0;
+	s32 timer_cc = 0;         // the cycles left at the read
 	static void hook(void *ctx, u32 a, u32 size, bool write, u32 v)
 	{
 		Watch &w = *(Watch *)ctx;
 		if (!w.ok) return;
+		if (w.timer && a == w.timer && size == 4 && !write)
+		{
+			w.timer_reads++;
+			w.timer_cc = w.cpu->s.cycle_counter;
+			return;
+		}
 		if (!Cpu::in_ram(a) && (write || (a & 0x1FFFFFFF) != MDST)) { w.ok = false; return; }
 		const u32 now = mem_value(*w.cpu, a, size);
 		if (write && now != v) { w.ok = false; return; }   // a store that changes memory
@@ -1603,6 +1697,70 @@ bool same_state(const State &a, const State &b, bool but_unit = false)
 
 bool charged(s64 count) { return count < 3; }
 
+// A timer wait: Final Tuned's at its interrupt flag (0x0C020C3A), as compiled:
+//     loop: jsr @r10 ; nop                  r0 = elapsed()
+//           cmp/gt r9,r0 ; bt out           past the time-out (r9): out
+//           mov.l @r8,r1 ; tst r1,r1 ; bt loop   the flag still 0: again
+// elapsed() is the game's own routine: (int)((float)(start - TCNT0) * scale), start and scale in RAM. Within a slice
+// only the CPU runs, so every round reads the flag and the start the same; TCNT0 only counts down; so the round is
+// the same each time but for TCNT0's value and what follows from it: r0, r4, r5, FPUL, FR1, FR2, each written before
+// it's read in the round (so dead at the head). Whole rounds before the time-out can be skipped as a wait loop's are,
+// those registers aside, then set as the last skipped round leaves them (timer_skip).
+// The code is checked exactly (instructions and literal pools), else it's an ordinary loop.
+struct Code
+{
+	const u8 *ram;
+	u16 at(u32 a) const { u16 v; memcpy(&v, ram + (a & 0x1FFFFFF), 2); return v; }
+	u32 lit(u32 pc) const   // mov.l @(disp,PC): its literal
+	{
+		const u32 a = (pc & ~3u) + 4 + (at(pc) & 0xFF) * 4;
+		u32 v; memcpy(&v, ram + (a & 0x1FFFFFF), 4); return v;
+	}
+	// halfwords as given; 0xD0nn/0xD1nn: that load (any literal)
+	bool is(u32 a, std::initializer_list<u16> ops) const
+	{
+		if (!Cpu::in_ram(a) || !Cpu::in_ram(a + 2 * (u32)ops.size())) return false;
+		for (u16 o : ops)
+		{
+			const u16 v = at(a);
+			if ((o & 0xFF) == 0 && (o >> 8 == 0xD0 || o >> 8 == 0xD1) ? (v >> 8) != (o >> 8) : v != o) return false;
+			a += 2;
+		}
+		return true;
+	}
+};
+
+bool timer_wait(const u8 *ram, u32 head, u32 fn, Spin &sp)
+{
+	const Code k{ram};
+	if (!k.is(head, {0x4A0B, 0x0009, 0x3097, 0x8902, 0x6182, 0x2118, 0x89F8})) return false;
+	if (!k.is(fn, {0x2FE6, 0x4F22, 0xD000, 0x400B, 0x6EF3, 0xD100, 0x6503, 0xD000, 0x400B, 0x6412, 0x6403, 0xD000,
+	               0x400B, 0x0009, 0x6FE3, 0x4F26, 0x000B, 0x6EF6}))
+		return false;
+	const u32 rd = k.lit(fn + 4), start = k.lit(fn + 10), sub = k.lit(fn + 14), scale_fn = k.lit(fn + 22);
+	if (!k.is(rd, {0x2FE6, 0x6EF3, 0xD100, 0x6012, 0x6FE3, 0x000B, 0x6EF6}) || k.lit(rd + 4) != 0xFFD8000C) return false;
+	if (!k.is(sub, {0x2FE6, 0x6EF3, 0x6043, 0x3058, 0x6FE3, 0x000B, 0x6EF6})) return false;
+	if (!k.is(scale_fn, {0x2FE6, 0x6EF3, 0x445A, 0xF12D, 0xD100, 0xF218, 0xF122, 0xF13D, 0x005A, 0x6FE3, 0x000B, 0x6EF6}))
+		return false;
+	const u32 scale = k.lit(scale_fn + 8);
+	if (!Cpu::in_ram(start) || !Cpu::in_ram(scale)) return false;
+	sp.timer_fn = fn;
+	sp.timer_start = start;
+	sp.timer_scale = scale;
+	return true;
+}
+
+// The state as a timer wait's round leaves it, its dead registers aside
+bool same_live(const State &a, const State &b, bool but_unit = false)
+{
+	State t = b;
+	t.r[0] = a.r[0]; t.r[4] = a.r[4]; t.r[5] = a.r[5];
+	t.fpul = a.fpul; t.fr[1] = a.fr[1]; t.fr[2] = a.fr[2];
+	return same_state(a, t, but_unit);
+}
+
+constexpr u32 TCNT0 = 0xFFD8000C;
+
 // How many whole rounds of cyc cycles and m memory instructions can be skipped from count b0 with the cycles left:
 // each leaves at least one cycle (the last, partial round runs), and the count before every memory instruction in
 // them stays on the proof's side of the charge without wrapping
@@ -1628,6 +1786,79 @@ void skip(State &s, Spin &sp, const Spin::Proof &p, s64 k)
 	sp.skipped += (u64)k;
 }
 
+// Across slices: a wait loop's rounds go on past the end of the slice while the slice ends to come do nothing but move
+// the clock on (no device event due, no interrupt pending: Cpu::slice_end then only adds 448 cycles, and the scheduler
+// takes 448 off its countdown). The cycles a skip may use: the slice's and those slices' (64 at most); after it, the
+// slice ends passed are passed as they would have been.
+constexpr s64 SLICE = sh4::SLICE;
+s64 budget(Cpu &c)
+{
+	static const bool nocross = getenv("VF4_REC_NOCROSS") != nullptr;   // (debugging) within a slice only
+	if (nocross || c.s.interrupt_pend) return c.s.cycle_counter;
+	return c.s.cycle_counter + SLICE * std::min<s64>(c.bus->slices_free(), 64);
+}
+// (only after a skip of k > 0 rounds, its k from budget(): the count is then at least 1 past the free slices'. A wait
+// loop reached with the slice already over (the count at or below 0) and nothing skipped is left to the real slice end:
+// its events, due or not, are the slice end's to run)
+void settle(Cpu &c, s64 k)
+{
+	if (k <= 0 || c.s.cycle_counter > 0) return;
+	const s32 j = (s32)((SLICE - c.s.cycle_counter) / SLICE);   // (the slice ends passed: the count back above 0)
+	c.s.cycle_counter += j * (s32)SLICE;
+	c.bus->slices_pass(j);
+}
+
+// A timer wait's rounds skipped: as a wait loop's, but none past the time-out, and the dead registers set as the last
+// skipped round would leave them. Between the first skipped round's TCNT0 read and the last's the counter only counts
+// down (it doesn't underflow, or timer_at says no), so start - TCNT0 only grows, and so does elapsed() (a positive
+// scale): the last round's elapsed() not past the time-out, none is. Its registers are worked out as the round does
+// it, in the host's float in the SH-4's mode (as the interpreter and the native code: float, fmul, ftrc), on numbers
+// far from the edges (normal, well inside int range), so they come out bit for bit.
+// A proof of two rounds (the unit alternating) doesn't say where each read is: then one whole round is left before the
+// end of the slice (it sets the registers itself), and the time-out checked against the counter at the end of the
+// skipped rounds with a margin past any rounding.
+struct TimerRound { u32 tcnt, diff, e; float f; };
+
+bool timer_round(Cpu &c, const Spin &sp, s64 cc_read, TimerRound &r)
+{
+	if (cc_read < INT32_MIN || cc_read > INT32_MAX || !c.bus->timer_at(TCNT0, (s32)cc_read, r.tcnt)) return false;
+	const u32 start = mem_value(c, sp.timer_start, 4), sb = mem_value(c, sp.timer_scale, 4);
+	float scale;
+	memcpy(&scale, &sb, 4);
+	if (!std::isnormal(scale) || scale <= 0) return false;
+	r.diff = start - r.tcnt;
+	if ((s32)r.diff < 0) return false;
+	r.f = (float)(s32)r.diff * scale;
+	if (!(r.f == 0 || std::isnormal(r.f)) || !(r.f < 1e9f)) return false;
+	r.e = (u32)(s32)r.f;
+	return true;
+}
+
+void timer_skip(Cpu &c, Spin &sp, const Spin::Proof &p)
+{
+	const s64 cc = c.s.cycle_counter, all = budget(c);
+	const bool exact = p.read_at >= 0;
+	s64 k = skippable(exact ? all : all - p.cyc, p.cyc, p.mops, c.s.mem_ops, p.charged);
+	TimerRound first, last;
+	if (k <= 0 || !timer_round(c, sp, exact ? cc - p.read_at : cc, first)) return;
+	for (; k > 0; k /= 2)   // (fewer, if the time-out comes first)
+	{
+		if (!timer_round(c, sp, exact ? cc - p.read_at - (k - 1) * p.cyc : cc - k * p.cyc, last)) continue;
+		if ((s32)last.diff < (s32)first.diff) continue;
+		if (exact ? (s32)last.e <= (s32)c.s.r[9] : (double)last.f <= (double)(s32)c.s.r[9] - 1.0) break;
+	}
+	if (k <= 0) return;
+	skip(c.s, sp, p, k);
+	settle(c, k);
+	if (exact)
+	{
+		c.s.r[0] = last.e; c.s.r[4] = last.diff; c.s.r[5] = last.tcnt;
+		c.s.fpul = last.e; c.s.fr[1] = last.f;
+		const u32 sb = mem_value(c, sp.timer_scale, 4);
+		memcpy(&c.s.fr[2], &sb, 4);
+	}
+}
+
 } // namespace
 
 bool Rec::spin(Spin &sp)
@@ -1636,6 +1867,19 @@ bool Rec::spin(Spin &sp)
 		return false;
 	Cpu &c = *cpu;
 	c.s.pc = sp.head;   // (the native code doesn't keep PC)
+	static const bool notimer = getenv("VF4_REC_NOTIMER") != nullptr;   // (debugging) timer waits as plain loops
+	// (checked again while it's plain and r10 changes: the head may first be reached before r10 holds the routine)
+	if (sp.kind != 2 && !notimer && (sp.kind == 0 || c.s.r[10] != sp.timer_fn))
+	{
+		sp.timer_fn = c.s.r[10];
+		sp.kind = timer_wait(c.ram, sp.head, c.s.r[10], sp) ? 2 : 1;
+	}
+	if (sp.kind == 0) sp.kind = 1;
+	const bool timer = sp.kind == 2;
+	if (timer && c.s.r[10] != sp.timer_fn) return false;   // (another routine: left to the native code)
+	auto same = [timer](const State &a, const State &b, bool but_unit = false) {
+		return timer ? same_live(a, b, but_unit) : same_state(a, b, but_unit);
+	};
 
 	// A proof that still holds: skip, and go on natively at the head
 	static const bool noskip = getenv("VF4_REC_NOSKIP") != nullptr;   // (debugging) check rounds, skip none
@@ -1646,23 +1890,35 @@ bool Rec::spin(Spin &sp)
 			bool holds = true;   // (the few memory values first: cheaper than the state)
 			for (size_t i = 0; holds && i < p.acc.size(); i++)
 				holds = mem_value(c, p.acc[i].addr, p.acc[i].size) == p.acc[i].value;
-			holds = holds && same_state(c.s, p.at);
+			holds = holds && same(c.s, p.at);
 			if (holds)
 			{
 				sp.proofs_used++;
-				skip(c.s, sp, p, skippable(c.s.cycle_counter, p.cyc, p.mops, c.s.mem_ops, p.charged));
+				if (timer) timer_skip(c, sp, p);
+				else
+				{
+					const s64 k = skippable(budget(c), p.cyc, p.mops, c.s.mem_ops, p.charged);
+					skip(c.s, sp, p, k);
+					settle(c, k);
+				}
 				return false;
 			}
 			p.proven = false;
 		}
 
+	// (reached with the slice already over, as the first instruction after the host stopped the CPU at a field's end:
+	// the interpreter runs that one instruction and then ends the slice, so it's left to the native code, whose own
+	// check ends the slice after it. A round started here ran nothing and ended the slice an instruction short: 2
+	// slice ends in 2.9 M against the interpreter's state at each, 121 with every round checked, 12 Dec)
+	if (c.s.cycle_counter <= 0) return false;
 	// Else a round on the interpreter, watched. The pairing of the first instruction depends on the last, so a
 	// loop can come back with its unit alternating: then a second round, and the two are proved together.
 	State before = c.s;
 	Watch w{&c};
+	if (timer) w.timer = TCNT0;
 	c.watch = Watch::hook;
 	c.watch_ctx = &w;
-	int n = 0;
+	int n = 0, rounds_run = 0;
 	for (int round = 1;; round++)
 	{
 		for (;;)
@@ -1673,19 +1929,27 @@ bool Rec::spin(Spin &sp)
 			if (Cpu::in_ram(pc)) memcpy(&op, c.ram + (pc & 0x1FFFFFF), 2);
 			else { w.ok = false; break; }
 			if ((op >> 12) == 0xF && (op & 0xF) >= 0x6 && (op & 0xF) <= 0xB)
-				w.ok = false;   // an FPU load or store (not watched)
+			{
+				// an FPU load or store (not watched): a timer wait's fmov.s @Rm,FRn from RAM kept as the watch would
+				const u32 a = c.s.r[(op >> 4) & 0xF];
+				if (timer && (op & 0xF) == 0x8 && !(c.s.fpscr & sh4::FPSCR_SZ) && Cpu::in_ram(a) && w.acc.size() < 64)
+					w.acc.push_back({a, 4, mem_value(c, a, 4)});
+				else
+					w.ok = false;
+			}
 			c.step_handler(pc, op);
 			n++;
 			if (c.s.pc == sp.head) break;
 		}
-		if (!w.ok || same_state(before, c.s) || round == 2 || !same_state(before, c.s, true))
+		rounds_run = round;
+		if (!w.ok || same(before, c.s) || round == 2 || !same(before, c.s, true))
 			break;
 	}
 	c.watch = nullptr;
 	sp.rounds++;
 	const bool watched_ok = w.ok;
 	if (w.ok)
-		w.ok = same_state(before, c.s);
+		w.ok = same(before, c.s) && (!timer || w.timer_reads == rounds_run);
 	static const char *dbg = getenv("VF4_REC_SPINDBG");   // (debugging) why a loop's checks fail: its head, hex
 	if (dbg && !w.ok && strtoul(dbg, nullptr, 16) == sp.head && sp.fails < 12)
 	{
@@ -1725,8 +1989,17 @@ bool Rec::spin(Spin &sp)
 		p.cyc = cyc;
 		p.mops = m;
 		p.ins = c.s.instructions - before.instructions;
+		p.read_at = timer && rounds_run == 1 ? (s64)before.cycle_counter - w.timer_cc : -1;
 		if (!noskip)
-			skip(c.s, sp, p, skippable(c.s.cycle_counter, cyc, m, c.s.mem_ops, p.charged));
+		{
+			if (timer) timer_skip(c, sp, p);
+			else
+			{
+				const s64 k = skippable(budget(c), cyc, m, c.s.mem_ops, p.charged);
+				skip(c.s, sp, p, k);
+				settle(c, k);
+			}
+		}
 	}
 	return true;
 }

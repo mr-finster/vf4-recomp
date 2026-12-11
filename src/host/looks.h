@@ -13,7 +13,7 @@ namespace looks {
 
 constexpr int SLOTS = 6;      // looks per fighter in a profile
 constexpr int PROFILES = 4;
-constexpr size_t MAX_NAME = 12;   // (a look's or a profile's name: online_menu's name letters)
+constexpr size_t MAX_NAME = 12, MAX_PROFILE_NAME = 64;   // (a look's name: online_menu's name letters; a profile's, its card's: 19 of the card's bytes (vf4_card_name_bytes), kept to 64 of UTF-8)
 constexpr size_t MAX_TEAM = 16;   // (a profile's team)
 constexpr size_t MAX_COMMENT = 24;   // (its comment: Final Tuned's bottom bar as the fight starts)
 constexpr int EMBLEMS = 174;      // (Final Tuned's)
@@ -45,7 +45,7 @@ struct Book
 	Book();
 	// looks.ini; false if there was none (the book as it was: the defaults, to be filled from the old look_N lines)
 	bool load(const std::string &path);
-	void save(const std::string &path) const;
+	bool save(const std::string &path) const;   // (false: not saved, the file as it was)
 	// What player 0 or 1 wears, by fighter; and whether anything's set at all (none: the game's code left as it was)
 	std::array<naomi2::Vf4Look, naomi2::VF4_FIGHTERS> worn_by(int player) const;
 	bool any() const;

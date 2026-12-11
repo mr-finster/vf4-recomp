@@ -59,6 +59,8 @@ public:
 
 	// for the board: the store-queue target area (QACR0/1 bits 2-4)
 	u32 sq_area(int queue) const { return qacr[queue] & 0x1C; }
+	// for the recompiler (sh4::Bus::timer_at): a TCNT's value at another point of this slice, if it hasn't underflowed
+	bool timer_at(u32 addr, int32_t cycle_counter, u32 &v) const;
 	template <class IO> void state_io(IO &io)   // save states (state_io.h): the banks' values and the timers' and SCIF's
 	{
 		for (Bank *b : {&ccn, &ubc, &bsc, &dmac, &cpg, &rtc, &intc, &tmu, &sci, &scif}) io.pod(b->values);

@@ -431,4 +431,65 @@ div { display: block; }
 	color: #8f9ac8;
 }
 .em.on { border-color: #f2d14b; }
+.emname { position: absolute; text-align: center; font-size: 15dp; color: #9aa3d6; }   /* (a picture row's names: picture_row_page) */
+.emname.sel { color: #ffffff; }
 .em.selected, .row.em.selected { decorator: none; background-color: transparent; border: 3dp #ffffff; color: #ffffff; }
+
+/* Under a typed name, team or comment (online_menu::text_page's and comment_page's preview): the Card page's preview
+   (menu.rcss), the same, as it's typed */
+.cprev { width: 440dp; margin-top: 20dp; }
+/* the card: white, as the arcade's character data card, with its blue band (the fighter's name large and faint behind),
+   the emblem in the band's corner (drawn over #cpemb by the host), the fighters played most under it */
+.cprev .cpcard { position: relative; margin-top: 6dp; height: 270dp; border-width: 1dp; border-color: #ffffff; border-radius: 12dp;
+                 background-color: #f3f4f0; }
+.cprev .cpcard.said { height: 302dp; }
+.cprev .cparrow { position: absolute; left: 16dp; top: 12dp; width: 10dp; height: 14dp; }
+.cprev .cpin { position: absolute; left: 30dp; top: 6dp; height: 26dp; line-height: 26dp; font-size: 19dp; font-weight: 600; color: #1b2340; }
+.cprev .cptitle { position: absolute; right: 16dp; top: 4dp; height: 30dp; line-height: 30dp; font-size: 24dp; font-weight: 700; font-style: italic;
+                  color: #262c44; letter-spacing: 0.5dp; white-space: nowrap; }
+.cprev .cpband { position: absolute; left: 0; right: 0; top: 36dp; height: 132dp; overflow: hidden; decorator: horizontal-gradient(#0b2560 #3a82e2); }
+.cprev .cpghost { display: block; margin-left: -6dp; padding-top: 30dp; height: 102dp; line-height: 112dp; font-size: 118dp; font-weight: 700;
+                  font-style: italic; color: #ffffff1e; white-space: nowrap; overflow: hidden; }   /* (in the band's flow: clipped by it) */
+.cprev .cpbadge { position: absolute; left: 14dp; top: 14dp; width: 52dp; height: 52dp; border-radius: 4dp; text-align: center;
+                  decorator: vertical-gradient(#ffd23f #ff8f1f); color: #0b1026; }
+.cprev .cpbadge div { display: block; font-weight: 700; font-style: italic; }
+.cprev .cpbadge .big { font-size: 28dp; line-height: 32dp; }
+.cprev .cpbadge .small { font-size: 12dp; line-height: 14dp; letter-spacing: 1dp; font-style: normal; }
+.cprev .cpbadge.word .big { font-size: 15dp; line-height: 52dp; }
+.cprev .cpname { position: absolute; left: 80dp; right: 14dp; top: 10dp; height: 38dp; line-height: 38dp; font-size: 34dp; font-weight: 700;
+                 font-style: italic; color: #ffffff; font-effect: outline(2dp #b01818); white-space: nowrap; overflow: hidden; }
+.cprev .cpname.mid { font-size: 28dp; }   /* (a long name: 13-15 letters, 16 and more) */
+.cprev .cpname.long { font-size: 23dp; }
+.cprev .cpteam { position: absolute; left: 80dp; right: 14dp; top: 48dp; height: 22dp; line-height: 22dp; font-size: 19dp; color: #d6e2ff;
+                 white-space: nowrap; overflow: hidden; }
+.cprev .cpcard.tuned .cpname, .cprev .cpcard.tuned .cpteam { right: 86dp; }
+.cprev .cpcard.titled .cpname, .cprev .cpcard.titled .cpteam { right: 150dp; }
+.cprev.compact .cpcard .cpname, .cprev.compact .cpcard .cpteam { right: 14dp; }
+.cprev .cpcard.tuned .cprank { right: 150dp; }
+.cprev .cprank { position: absolute; left: 14dp; right: 14dp; top: 96dp; height: 24dp; line-height: 24dp; font-size: 21dp; font-weight: 700;
+                 font-style: italic; color: #ffd23f; white-space: nowrap; overflow: hidden; }
+.cprev .cpemb { position: absolute; right: 14dp; top: 14dp; width: 56dp; height: 56dp; border-width: 2dp; border-color: #ffffff;
+                background-color: #0d2a66; text-align: center; line-height: 56dp; font-size: 20dp; font-weight: 600; color: #ffffff; }
+/* (Final Tuned's title, left of the emblem: its kind's picture on the gold gem, drawn over #cpticon by the host) */
+.cprev .cpticon { position: absolute; right: 80dp; top: 14dp; width: 60dp; height: 60dp; }
+.cprev .cpmosth { position: absolute; left: 16dp; top: 176dp; height: 18dp; line-height: 18dp; font-size: 15dp; font-weight: 500; color: #7a8099;
+                  white-space: nowrap; }
+.cprev .cpchip { position: absolute; top: 196dp; width: 120dp; height: 44dp; padding-left: 8dp; border-left-width: 3dp; border-left-color: #2a6fd0; }
+.cprev .cpchip.c0 { left: 16dp; }
+.cprev .cpchip.c1 { left: 155dp; }
+.cprev .cpchip.c2 { left: 294dp; }
+.cprev .cpchip .who { height: 22dp; line-height: 22dp; font-size: 18dp; font-weight: 600; color: #1b2340; white-space: nowrap; overflow: hidden; }
+.cprev .cpchip .rec { height: 20dp; line-height: 20dp; font-size: 15dp; font-weight: 500; color: #5a6380; white-space: nowrap; overflow: hidden; }
+.cprev .cpfoot { position: absolute; left: 16dp; right: 16dp; bottom: 8dp; height: 18dp; line-height: 18dp; font-size: 13dp; font-weight: 500; color: #8a90a6; }
+.cprev .cpfoot .l { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.cprev .cpfoot .r { position: absolute; right: 0; top: 0; white-space: nowrap; }
+/* the comment, on the card under the band as the game's bar under a name; and the parts below it lower */
+.cprev .cpbar { position: absolute; left: 0; right: 0; top: 168dp; height: 30dp; line-height: 30dp; padding: 0 14dp; font-size: 20dp; color: #ffffff;
+                white-space: nowrap; overflow: hidden; decorator: horizontal-gradient(#0b1026 #0b102660); }
+.cprev .cpbar.alone { position: relative; top: 0; margin-top: 6dp; border-radius: 6dp; decorator: horizontal-gradient(#0b1026f0 #0b102690); }
+.cprev .cpcard.said .cpmosth { top: 208dp; }
+.cprev .cpcard.said .cpchip { top: 228dp; }
+/* (as it's typed: the band alone) */
+.cprev.compact .cpcard, .cprev.compact .cpcard.tuned { height: 96dp; background-color: #0b2560; border-color: #3a82e2; }
+.cprev.compact .cpband { top: 0; height: 96dp; }
+.cprev.compact .cpghost { padding-top: 0; height: 96dp; line-height: 100dp; }

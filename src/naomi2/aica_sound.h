@@ -11,6 +11,7 @@
 // RAM writes and every value the CPUs can read back must come out the same, sample for sample.
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace naomi2 {
@@ -23,6 +24,8 @@ public:
 	uint32_t *ram_gen = nullptr;              // (save states: each 4 KB page the DSP writes marked *ram_gen_now)
 	const uint32_t *ram_gen_now = nullptr;
 
+	AicaSound();
+	~AicaSound();
 	void init();                              // tables, once
 	void reset();                             // power-on, after the register file has been cleared
 
@@ -44,12 +47,21 @@ public:
 	uint32_t music_base = 0;                  // 0: not added up
 	int32_t music_left = 0, music_right = 0;
 
+	// The DSP's program compiled to native code (sljit) once it has run this many passes unchanged (interpreted
+	// till then; the same results either way); -1 never (VF4_DSP_NOJIT=1). Compiled programs are kept, so a state
+	// loaded (a rollback) finds its program's code again.
+	int dsp_jit_after = 64;
+	bool dsp_jit_fail = false;                // (tools/sndcheck --jit-fail: every compile fails, as with no executable memory)
+	uint64_t dsp_jit_tries = 0, dsp_changes = 0;   // (tools/sndcheck: compiles tried; programs changed or loaded)
+
 	uint64_t table_hash() const;              // fingerprint of the tables init() built (for tools/sndcheck)
 	template <class IO> void state_io(IO &io)   // save states (state_io.h): the channels and the DSP as they are
 	{
 		io.bytes(ch, sizeof ch);
 		io.pod(enabled_mask);
 		io.bytes(&dsp, sizeof dsp);
+		if constexpr (IO::loading)
+			dsp_program_changed();
 	}
 
 	// (tests: a channel's start address, and whether it plays: vf4shot's VF4_KEYON)
@@ -164,6 +176,12 @@ private:
 	void decode_dsp();
 	void run_dsp();
 	template <bool FRC, bool YREG, bool ADRS> void run_dsp_t();
+	void dsp_write(uint32_t addr, int32_t shifted);   // MWT
+	struct DspJit;                            // the compiled programs (aica_sound.cpp)
+	std::unique_ptr<DspJit> jit;
+	void dsp_program_changed();               // the decoded program is another (or may be): its code looked up again
+	void *dsp_compile();
+	static void dsp_jit_written(AicaSound *s, uint32_t a);   // (tools/sndcheck)
 };
 
 } // namespace naomi2

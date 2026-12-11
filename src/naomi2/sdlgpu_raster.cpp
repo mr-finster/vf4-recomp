@@ -530,7 +530,15 @@ private:
 			d.compare_mask = rmask;
 			d.write_mask = wmask;
 		}
+		// (timed: a pipeline made while a frame's drawn holds that frame up, 5-50 ms on some drivers; one that takes 2 ms
+		// or more says so in the log, with how many have been made, so a tester's log shows whether these are hitches
+		// worth making ahead; VF4_PIPE_LOG: every one)
+		const Uint64 pt0 = SDL_GetTicksNS();
 		SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(dev, &ci);
+		const double pms = double(SDL_GetTicksNS() - pt0) / 1e6;
+		static const bool pipe_log = getenv("VF4_PIPE_LOG") != nullptr;
+		if (pms >= 2 || pipe_log)
+			fprintf(stderr, "sdl gpu: pipeline %zu made in %.1f ms\n", pipes.size() + 1, pms);
 		if (!p)
 			fprintf(stderr, "sdl gpu: pipeline: %s\n", SDL_GetError());
 		pipes[key] = p;

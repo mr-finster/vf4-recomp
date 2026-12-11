@@ -10,6 +10,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace arm7 {
 
@@ -63,6 +64,8 @@ struct Bus
 class Cpu
 {
 public:
+	Cpu();
+	~Cpu();
 	u32 r[R_COUNT] = {};
 	int mode = 0x13;
 	bool irq_enable = true, fiq_enable = false;
@@ -71,6 +74,12 @@ public:
 	int ticks = 0;          // the reference's arm7ClockTicks: negative while there is time left
 	Bus *bus = nullptr;
 	std::function<void(u32 pc, u32 op)> on_exec;   // for traces: before each instruction, PC slot set
+	// run() through the code compiled from the instructions it has run (arm7_jit.cpp, sljit), with Bus::code set
+	// and no trace: the same results as the interpreter's, instruction for instruction. Off: VF4_ARM_NOJIT=1.
+	bool jit_on = true;
+	using Handler = void (*)(Cpu &, u32);
+	static Handler handler(u32 op);    // the interpreter's for an instruction (the condition not tested)
+	bool jit_test(u32 op);             // (tools/armcheck) execute(op) through compiled code; false: not compiled
 
 	void reset();
 	void set_enabled(bool on);         // reset when coming out of reset
@@ -107,6 +116,10 @@ public:
 
 private:
 	friend struct Exec;                // the handlers execute() dispatches to (arm7.cpp)
+	struct Jit;
+	friend struct JitBuilder;
+	std::unique_ptr<Jit> jit;
+	void run_jit();
 	void step_inline();
 	void execute_inline(u32 op);
 	// Data accesses: Bus::ram directly when it covers the address, the Bus calls otherwise

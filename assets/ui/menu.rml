@@ -19,5 +19,6 @@
 		</div>
 		<div id="ver"></div>
 	</div>
+	<div id="aside"></div>
 </body>
 </rml>

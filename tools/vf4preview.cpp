@@ -130,6 +130,9 @@ int main(int argc, char **argv)
 					for (uint8_t it : pv.items(ff, k)) printf(" %d", it);
 					printf("\n");
 				}
+				printf("awards %d:", ff);   // (Final Tuned's own: vf4_card_awards)
+				for (uint8_t it : pv.awards(ff)) printf(" %d", it);
+				printf("\n");
 			}
 		if (getenv("VF4PREVIEW_FIRST"))   // (only the first picture: the same moment for every look)
 		{

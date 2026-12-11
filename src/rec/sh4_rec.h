@@ -66,6 +66,10 @@ struct Spin
 	u8 disabled = 0;      // failed too often (8 more than 4 times its passes and proofs used): native code only
 	u32 fails = 0, passes = 0;   // rounds that changed something, and that didn't
 	u64 rounds = 0, skipped = 0, proofs_used = 0;
+	// A timer wait (Final Tuned's, at its interrupt flag: see timer_wait in sh4_rec.cpp): the loop polls TCNT0 through a
+	// routine of its own, so a round reads a value that changes; checked once, its code exactly as expected
+	u8 kind = 0;                       // 0 not checked yet, 1 a plain wait loop, 2 a timer wait
+	u32 timer_fn = 0, timer_start = 0, timer_scale = 0;   // the elapsed-time routine; its start time and scale's addresses
 	// the proofs: two, as a loop can arrive at its head with either of two units (pairing alternates)
 	struct Access { u32 addr; u32 size; u32 value; };
 	struct Proof
@@ -75,6 +79,7 @@ struct Spin
 		std::vector<Access> acc;
 		s64 cyc = 0, mops = 0;
 		u64 ins = 0;
+		s64 read_at = -1;   // a timer wait's proof of one round: the cycles from the head to its TCNT0 read
 	} proof[2];
 	int next_slot = 0;
 };
@@ -96,6 +101,14 @@ public:
 
 	// Compiles the program as RAM holds it now (run() does this when RAM under the map is quiet)
 	bool build(sh4::Cpu &cpu);
+	// The board reset (an online match's power-on, Reset): as a recompiler made afresh, the boot walked and built as
+	// its own, but the game's builds kept, taken back once the boot's put their program in RAM as it was (Kept builds,
+	// below) rather than run on the interpreter for QUIET twice and compiled again. Native code runs exactly as the
+	// interpreter, so the board's state is the same either way (tools/vf4net --rejoin)
+	void restart();
+	// The game's entry reached; or, after restart, a state from past it loaded (an online match's boot kept,
+	// vf4net::Adapter): the game's program running, its kept builds to be taken back
+	void resume_game();
 	static constexpr u64 QUIET = 30000000;   // instructions (about ten fields of the game)
 	u64 builds = 0;
 	bool built() const { return built_; }
@@ -147,11 +160,13 @@ private:
 		Stats stats;
 	};
 	std::vector<Kept> kept;           // (most recent last)
+	std::vector<Kept> parked;         // (restart's: the game's builds, kept once the boot's done, at the game's entry)
 	static constexpr size_t KEEP = 2;
 	void keep();                      // the build now into kept, none left running
 	bool recall(u64 h);               // the kept build of program h made the one running
 	bool in_ram(const Kept &k) const; // every instruction it was made from in RAM as it was
 	u64 last_change = 0;              // the instruction count when RAM under compiled code last changed
+	u64 failed_program = 0;   // (a program whose build failed: not built again, it would only fail again)
 	u64 last_check = 0, pending_hash = 0, last_recall = 0;   // while off: when the program was last walked, and what it held then
 	u64 recall_gap = QUIET / 10;      // (instructions between walks for a kept build: doubled each time one finds none)
 	u64 walks = 0;

@@ -13,6 +13,8 @@
 #include "../src/naomi2/vf4_patch.h"
 #include "../src/naomi2/vf4_settings.h"
 #include "../src/naomi2/romset.h"
+#include "../src/naomi2/state_io.h"
+#include "../src/naomi2/naomi_eeprom.h"
 #include "../src/rec/sh4_rec.h"
 #include "../src/host/unlocks.h"
 
@@ -222,6 +224,9 @@ int main(int argc, char **argv)
 		if (FILE *f = fopen((std::string(nv) + ".eeprom").c_str(), "rb")) { if (fread(board.maple.eeprom, 1, 128, f) != 128) {} fclose(f); }
 		if (FILE *f = fopen((std::string(nv) + ".sram").c_str(), "rb")) { if (fread(board.sram, 1, sizeof board.sram, f) != sizeof board.sram) {} fclose(f); }
 	}
+	// VF4_FREE_PLAY=1: free play, as vf4play's Play style PC (naomi_eeprom_free_play), after any VF4_NVLOAD
+	if (getenv("VF4_FREE_PLAY")) naomi_eeprom_free_play(board.maple.eeprom, board.cart.rom, true);
+
 	// the recompiler's map for this version (a disc's, else the Evolution cart's)
 	const sh4rec::Map *rec_map = sh4rec::disc_map(game.substr(game.find_last_of('/') + 1, game.size() - game.find_last_of('/') - 5));
 	sh4rec::Rec rec(rec_map ? *rec_map : sh4rec::vf4_map);
@@ -535,6 +540,8 @@ int main(int argc, char **argv)
 		seen.push_back(key);
 		fprintf(stderr, "rwatch %u %08X %08X %u %c %08X\n", trace_field, rw_cpu->s.pc, a, size, write ? 'w' : 'r', v);
 	};
+	static double sound_secs = 0;
+	static const u32 sound_time = getenv("VF4SHOT_SOUNDTIME") ? (u32)atoi(getenv("VF4SHOT_SOUNDTIME")) : 0;
 	board.on_field = [&] {
 		field++;
 		trace_field = field;
@@ -748,6 +755,60 @@ int main(int argc, char **argv)
 						}
 				}
 			}
+			// VF4_CARD_ITEMS=1: the cards carry their items and coins and the game's own awards are read back, as offline
+			// (Vf4Card::items); =F:I,I,...[:C][;F:...]: each player's fighter F owning those items (and C coins); with
+			// VF4_MISSIONS=1 arcade missions and treasure on (vf4_missions_patch). Each award printed ("award FIELD ...")
+			static bool items_read = false;
+			if (const char *ci = getenv("VF4_CARD_ITEMS"); ci && !items_read)
+			{
+				items_read = true;
+				for (int p = 0; p < 2; p++) cards[p].items = true, cards[p].profile = cards[p].made_profile = p;
+				for (const char *q = ci; *q;)
+				{
+					char *e;
+					const long f = strtol(q, &e, 10);
+					if (*e != ':') break;
+					q = e + 1;
+					while (*q && *q != ';' && *q != ':')
+					{
+						const long it = strtol(q, &e, 10);
+						if (e == q) break;
+						if (f >= 0 && f < VF4_FIGHTERS && it > 0 && it < 256) for (int p = 0; p < 2; p++) cards[p].owned[size_t(f)].set(size_t(it));
+						q = *e == ',' ? e + 1 : e;
+					}
+					if (*q == ':') { const long cn = strtol(q + 1, &e, 10); if (f >= 0 && f < VF4_FIGHTERS) for (int p = 0; p < 2; p++) cards[p].coins[size_t(f)] = uint8_t(cn & 3); q = e; }
+					if (*q == ';') q++;
+				}
+			}
+			if (getenv("VF4_MISSIONS")) vf4_missions_patch(board, true);
+			// VF4_CARD_RESET=FIELD: at that field player 1's profile reset (Progress > Reset progress: its items and coins
+			// gone, its epoch on); VF4_CARD_SWAP=FROM,TO: player 1 on another profile (7, owning Akira's 32 and 161) from
+			// FROM to TO, as Start + Left / Right at a continue's select, then back
+			if (const char *cr = getenv("VF4_CARD_RESET"); cr && field == (u32)atoi(cr))
+			{
+				cards[0].owned = {}, cards[0].coins = {}, cards[0].epoch++;
+				fprintf(stderr, "card reset %u\n", field);
+			}
+			if (const char *cw = getenv("VF4_CARD_SWAP"))
+			{
+				static std::array<std::bitset<256>, VF4_FIGHTERS> mine;
+				static std::array<uint8_t, VF4_FIGHTERS> mine_coins;
+				static int mine_profile = 0;
+				u32 from = 0, to = 0;
+				sscanf(cw, "%u,%u", &from, &to);
+				if (field == from)
+				{
+					mine = cards[0].owned, mine_coins = cards[0].coins, mine_profile = cards[0].profile;
+					cards[0].profile = 7, cards[0].owned = {}, cards[0].coins = {};
+					cards[0].owned[0].set(32), cards[0].owned[0].set(161);
+					fprintf(stderr, "card swap %u to profile 7\n", field);
+				}
+				if (field == to)
+				{
+					cards[0].profile = mine_profile, cards[0].owned = mine, cards[0].coins = mine_coins;
+					fprintf(stderr, "card swap %u back\n", field);
+				}
+			}
 			if (const char *cm = getenv("VF4_COMMENTS"))   // VF4_COMMENTS=P1's;P2's: the cards' comments
 			{
 				const std::string all = cm;
@@ -764,6 +825,15 @@ int main(int argc, char **argv)
 				const bool on = ct[0] == '+' ? field >= (u32)atoi(ct + 1) : !(off && field >= (u32)atoi(ct));
 				vf4_card_text(board, text, on, -1, vf4_card_text_lang(getenv("VF4_CARD_LANG")));   // (VF4_CARD_LANG=de, es, fr ...: its language)
 			}
+			for (int p = 0; p < 2; p++)
+				if (cards[p].award_new)
+				{
+					cards[p].award_new = false;
+					fprintf(stderr, "award %u player %d fighter %d: items", field, p + 1, cards[p].award_fighter);
+					for (uint8_t it : cards[p].award_items) fprintf(stderr, " %d", it);
+					fprintf(stderr, " coins %d money %d profile %d%s\n", cards[p].award_coins, cards[p].award_money, cards[p].made_profile,
+					        cards[p].made_epoch != cards[p].epoch ? " (dropped: reset since)" : "");
+				}
 			for (int p = 0; p < 2; p++)
 				if (cards[p].titles_new)
 				{
@@ -795,6 +865,23 @@ int main(int argc, char **argv)
 			{
 				memcpy(board.ram.data() + pk.first, &pk.second, 4);
 				if (board.cpu.rec) board.cpu.rec->code_written(pk.first, 4);
+			}
+		}
+		// VF4_CHAMP=SIDE,WINS: a Rooms 2 room's run of wins put in the fight, as Adapter::champion_patch does online (Final
+		// Tuned: once, at the first round's Ready of a versus fight whose count is still 0), to see the game show it
+		if (const char *ch = getenv("VF4_CHAMP"))
+		{
+			int side = 0, wins = 0;
+			Vf4Fight f;
+			u32 n;
+			memcpy(&n, board.ram.data() + 0x2925DC, 4);
+			if (sscanf(ch, "%d,%d", &side, &wins) == 2 && n == 0 && vf4_fight_read(board, f) && f.phase == 9 && f.rounds[0] == 0 &&
+			    f.rounds[1] == 0 && f.human[0] && f.human[1])
+			{
+				const u32 s = u32(side & 1), w = u32(wins);
+				memcpy(board.ram.data() + 0x2925D4, &s, 4);
+				memcpy(board.ram.data() + 0x2925DC, &w, 4);
+				fprintf(stderr, "champ put in at field %u\n", field);
 			}
 		}
 		for (auto &pk : pokes8)
@@ -1053,9 +1140,44 @@ int main(int argc, char **argv)
 			       (unsigned long long)s.textures_decoded, s.build_ms, s.raster_ms);
 			fflush(stdout);
 		}
+		// VF4SHOT_STATEHASH=N: every N fields the whole save state hashed, and its sound part (sound RAM, the AICA's
+		// registers, channels, DSP and ARM7) on its own: "state FIELD ALL SOUND" (two builds' runs compared)
+		static const u32 hash_every = getenv("VF4SHOT_STATEHASH") ? (u32)atoi(getenv("VF4SHOT_STATEHASH")) : 0;
+		if (hash_every && field % hash_every == 0)
+		{
+			static std::vector<u8> st, snd;
+			st.clear();
+			board.save_state(st);
+			snd.clear();
+			StateWriter w(snd, nullptr, true);
+			board.aica.state_io(w);
+			printf("state %u %016llx %016llx %016llx\n", field,
+			       (unsigned long long)state_hash(st.data() + Board::STATE_HEADER, st.size() - Board::STATE_HEADER),
+			       (unsigned long long)state_hash(board.aram.data(), board.aram.size()),
+			       (unsigned long long)state_hash(snd.data(), snd.size()));
+		}
+		// VF4SHOT_SOUNDTIME=N: every N fields the time the run and the sound chip (the AICA's sample step and its
+		// ARM7) took over them: "soundtime FIELD RUN_MS SOUND_MS" (ms a field)
+		if (sound_time && field % sound_time == 0)
+		{
+			static auto was = std::chrono::steady_clock::now();
+			static double sound_was = 0;
+			const auto now = std::chrono::steady_clock::now();
+			printf("soundtime %u %.3f %.3f\n", field, std::chrono::duration<double>(now - was).count() * 1000 / sound_time,
+			       (sound_secs - sound_was) * 1000 / sound_time);
+			was = now, sound_was = sound_secs;
+		}
 		if (field >= fields)
 			board.cpu.stop();
 	};
+	// (the sound chip timed: VF4SHOT_SOUNDTIME)
+	if (sound_time)
+		board.sched.set_callback(S_AICA, [&board](int, int) {
+			const auto a = std::chrono::steady_clock::now();
+			const int r = board.aica.tick();
+			sound_secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+			return r;
+		});
 	auto t0 = std::chrono::steady_clock::now();
 	while (field < fields)
 		board.cpu.run();
@@ -1075,6 +1197,9 @@ int main(int argc, char **argv)
 	sh4rec::print_profile(stdout);   // (VF4_REC_PROFILE=1: what the native code left to the interpreter)
 	printf("%u fields in %.1f s; %llu frames drawn, mean %.2f ms (build %.2f), max %.2f ms\n", field, secs,
 	       (unsigned long long)frames, frames ? total_ms / frames : 0, frames ? build_ms / frames : 0, max_ms);
+	if (sound_time)
+		printf("sound %.1f s, %.3f ms a field (%.1f%% of the run)\n", sound_secs, field ? sound_secs * 1000 / field : 0,
+		       secs > 0 ? sound_secs * 100 / secs : 0);
 	// VF4_NVDUMP=PREFIX: the EEPROM and battery RAM as the run left them (PREFIX.eeprom, PREFIX.sram), for finding
 	// where a game keeps a setting (game data: keep the files out of the repo)
 	if (const char *nv = getenv("VF4_NVDUMP"))

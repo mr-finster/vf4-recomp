@@ -48,6 +48,10 @@ std::string clip_get()
 	return t;
 }
 int prof = 0;                       // (the profile whose looks are changed: player 1's as the screen opens)
+// (the shop's first press: the item it's for and when; a second on it buys. Forgotten as the screen opens and when the
+// profile, fighter or costume changes)
+int armed_prof = -1, armed_fighter = -1, armed_costume = -1, armed_cat = -1, armed_t = -1;
+uint64_t armed_at = 0;
 
 int wrap(int i, int n) { return ((i % n) + n) % n; }
 
@@ -207,6 +211,7 @@ void steer(float dt)
 menu_page page(Host &h)
 {
 	prof = std::clamp(h.book.player[0], 0, looks::PROFILES - 1);
+	armed_prof = -1;
 	if (cat >= cats_shown(h)) cat = 0;   // (Moves shown last on Final Tuned, Hair and Eyes before it: another version has none)
 	auto profile = [&h]() -> looks::Profile & { return h.book.profiles[size_t(prof)]; };
 	// (the look as the costume shown wears it, and a change put back to that costume only: Type A and Type B each made
@@ -231,6 +236,18 @@ menu_page page(Host &h)
 		return c == C_MOVES && t % 2 == 1 && rank() < unlocks::MOVES_RANK;
 	};
 	auto vf1_locked = [earned, rank] { return earned() && rank() < unlocks::VF1_RANK; };
+	// (a locked item's price, the shop's: 0 not for sale, or not locked)
+	auto price_of = [&h, all, locked](int c, int t) {
+		if (!h.price || !h.money || !h.buy || !is_place(c) || !locked(c, t)) return 0;
+		const std::vector<uint8_t> a = all(c);
+		return t > 0 && t <= int(a.size()) ? h.price(fighter(), a[t - 1]) : 0;
+	};
+	auto gold = [&h] { return h.money ? h.money(prof) : 0LL; };
+	auto game_item = [&h, all](int c, int t) {
+		if (!is_place(c) || !h.game_gives) return false;
+		const std::vector<uint8_t> a = all(c);
+		return t > 0 && t <= int(a.size()) && h.game_gives(prof, fighter(), a[t - 1]);
+	};
 	// the categories shown: the version's, and with the VF1 model on only Moves (it has no items, colors, hair or eyes)
 	auto vf1_model = [&h, look, vf1_locked] { return h.vf1 && look().vf1 && !vf1_locked(); };
 	auto cat_shown = [&h, vf1_model](int c) { return c >= 0 && c < cats_shown(h) && (c == C_MOVES || !vf1_model()); };
@@ -318,7 +335,7 @@ menu_page page(Host &h)
 		                                   [&h, slot](const std::string &t, std::string &) { slot().name = t; h.changed(); return true; }));
 	};
 	auto rename_profile = [&h, profile] {
-		h.menu.push(online_menu::text_page(h.menu, tr::CU_NAME_PROFILE, tr::CU_NAME_SUB, profile().name, looks::MAX_NAME,
+		h.menu.push(online_menu::card_name_page(h.menu, tr::CU_NAME_PROFILE, tr::CARD_NAME_SUB, profile().name, naomi2::VF4_CARD_NAME_BYTES, naomi2::vf4_card_name_bytes,   // (the profile's name is its card's)
 		                                   [&h, profile](const std::string &t, std::string &problem) {
 			                                   if (t.empty()) { problem = tr::NAME_NEEDS; return false; }
 			                                   profile().name = t;
@@ -427,7 +444,7 @@ menu_page page(Host &h)
 	for (int c = 0; c < CATS; c++) p.items[CAT + c].activate = [&h, c] { cat = c; h.menu.refresh(); };
 	p.items[PREV].activate = [step_fighter] { step_fighter(-1); };
 	p.items[PROFILE].change = [&h, show](int d) { prof = wrap(prof + d, looks::PROFILES); show(); h.menu.refresh(); };
-	p.items[PROFILE].activate = rename_profile;
+	p.items[PROFILE].activate = [&h, rename_profile] { if (h.open_card) h.open_card(prof); else rename_profile(); };   // (its card: the name with the rest)
 	for (int k = 0; k < looks::SLOTS; k++)
 		p.items[SLOT + k].activate = [&h, profile, show, k] {
 			profile().active[size_t(fighter())] = uint8_t(k);
@@ -440,9 +457,31 @@ menu_page page(Host &h)
 	p.items[STAGE].activate = [step_stage] { step_stage(+1); };
 	p.items[NEXT].activate = [step_fighter] { step_fighter(+1); };
 	for (int t = 0; t < TILES; t++) {
-		p.items[TILE + t].activate = [&h, put_on, custom, locked, t] {
+		p.items[TILE + t].activate = [&h, put_on, custom, locked, price_of, gold, all, t] {
 			if (cat == C_COLOURS && t % ROW == h.colours) { custom(t / ROW); return; }
 			if (cat == C_HAIR && (t == 3 || t == 20)) { custom(t == 3 ? 5 : 4); return; }
+			// (for sale: the first press says the price, a second on the same item buys it and puts it on)
+			if (const int g = price_of(cat, t); g > 0) {
+				// (again: the same item, the same profile, fighter and costume, a third of a second to 8 s after: never a
+				// double click, nor one press after the screen was left)
+				const uint64_t since = SDL_GetTicks() - armed_at;
+				const bool again = armed_prof == prof && armed_fighter == fighter() && armed_costume == costume && armed_cat == cat && armed_t == t &&
+				                   since >= 300 && since < 8000;
+				const std::string price = std::to_string(g) + " G", have = std::to_string(gold()) + " G";
+				if (gold() < g) { h.menu.toast(tr::fill(tr::CU_BUY_SHORT, {{"price", price}, {"have", have}}), 3); armed_prof = -1; return; }
+				if (!again) {
+					armed_prof = prof, armed_fighter = fighter(), armed_costume = costume, armed_cat = cat, armed_t = t, armed_at = SDL_GetTicks();
+					h.menu.toast(tr::fill(tr::CU_BUY_CONFIRM, {{"price", price}, {"have", have}}), 4);
+					return;
+				}
+				armed_prof = -1;
+				const std::vector<uint8_t> a = all(cat);
+				if (!h.buy(prof, fighter(), a[t - 1])) return;
+				h.menu.toast(tr::fill(tr::CU_BOUGHT, {{"price", price}, {"have", std::to_string(gold()) + " G"}}), 3);
+				put_on(cat, t);
+				h.menu.refresh();
+				return;
+			}
 			if (locked(cat, t)) {
 				h.menu.toast(cat == C_MOVES ? tr::fill(tr::CU_FROM_RANK, {{"rank", unlocks::rank_name(unlocks::MOVES_RANK)}}) : std::string(tr::CU_LOCKED), 2);
 				return;
@@ -606,7 +645,7 @@ menu_page page(Host &h)
 		if (h.picture) h.picture(r, box);
 	};
 
-	p.screen = [&h, look, all, tiles, exists, is_on, profile, slot_name, earned, progress, rank, locked, vf1_locked, owned_in, cat_shown, fix_cat](int sel, bool pad) {
+	p.screen = [&h, look, all, tiles, exists, is_on, profile, slot_name, earned, progress, rank, locked, game_item, vf1_locked, owned_in, cat_shown, fix_cat, price_of, gold](int sel, bool pad) {
 		const int f = fighter();
 		fix_cat();   // (a look, fighter or pasted code with the VF1 model on: Moves)
 		std::string r = "<div class=\"cu\">";
@@ -675,7 +714,8 @@ menu_page page(Host &h)
 		r += "<div class=\"cu-panel\"><div class=\"cu-head\"><div class=\"cu-headname\">" + E(CAT_NAME[cat]) + "</div><div class=\"cu-headcount\">";
 		if (is_place(cat) && !loading)
 			r += E(!h.items_work ? std::string(tr::CU_DISC_ONLY)
-			       : earned() ? tr::fill(tr::CU_EARNED_N, {{"n", std::to_string(owned_in(cat))}, {"all", std::to_string(tiles(cat) - 1)}})
+			       : earned() ? tr::fill(tr::CU_EARNED_N, {{"n", std::to_string(owned_in(cat))}, {"all", std::to_string(tiles(cat) - 1)}}) +
+			                        (h.price && h.money ? "   \xC2\xB7   " + std::to_string(gold()) + " G" : std::string())
 			                  : tr::fill(tr::CU_ITEMS_N, {{"n", std::to_string(tiles(cat) - 1)}}));
 		r += "</div></div>";
 		if (is_place(cat) && !h.items_work)
@@ -713,10 +753,14 @@ menu_page page(Host &h)
 				const char *nm = t > 0 && t <= int(a.size()) ? item_name(f, a[t - 1], costume) : nullptr;
 				const bool lk = locked(cat, t);
 				const std::string name = t == 0 ? E(tr::CU_NONE) : lk ? std::string("???") : nm ? E(nm) : E(tr::fill(tr::CU_ITEM, {{"n", two(t)}}));
-				r += "<div " + menu_row(TILE + t, sel, "cu-item" + std::string(is_on(cat, t) ? " on" : "") + (lk ? " locked" : "")) + " style=\"left: " + std::to_string(col * cw) +
+				r += "<div " + menu_row(TILE + t, sel, "cu-item" + std::string(is_on(cat, t) && !lk ? " on" : "") + (lk ? " locked" : "")) + " style=\"left: " + std::to_string(col * cw) +
 				     "dp; top: " + std::to_string(rw * rh) + "dp; height: " + std::to_string(rh - 3) + "dp; line-height: " + std::to_string(rh - 3) + "dp;\">";
 				r += "<div class=\"cu-inum\">" + (t == 0 ? std::string("–") : two(t)) + "</div><div class=\"cu-iname\">" + name + "</div>";
-				if (is_on(cat, t)) r += "<div class=\"cu-ion\">" + E(tr::CU_ON) + "</div>";
+				if (const int g = lk ? price_of(cat, t) : 0; g > 0)   // (for sale: its price, dim if there's not enough)
+					r += "<div class=\"cu-iprice" + std::string(gold() < g ? " short" : "") + "\">" + std::to_string(g) + " G</div>";
+				// (not a locked one's: a look can name an item not earned yet, which isn't worn (as the line under the list
+				// has it), and its "On" sat over its price)
+				if (is_on(cat, t) && !lk) r += "<div class=\"cu-ion\">" + E(tr::CU_ON) + "</div>";
 				r += "</div>";
 			}
 			r += "</div>";
@@ -768,7 +812,8 @@ menu_page page(Host &h)
 				// (its name where it has one: "Head · 03 Hyper Wild Hair")
 				const std::vector<uint8_t> a = all(cat);
 				const char *nm = t > 0 && t <= int(a.size()) ? item_name(f, a[t - 1], costume) : nullptr;
-				what = E(CAT_NAME[cat]) + " · " + (t == 0 ? E(tr::CU_NONE) : locked(cat, t) ? two(t) + "  " + E(tr::CU_LOCKED)
+				what = E(CAT_NAME[cat]) + " · " + (t == 0 ? E(tr::CU_NONE) : locked(cat, t) ? two(t) + "  " + E(tr::CU_LOCKED) +
+				                                       (price_of(cat, t) > 0 ? "   \xC2\xB7   " + std::to_string(price_of(cat, t)) + " G" : std::string())
 				                                   : nm ? two(t) + "  " + E(nm) : E(tr::fill(tr::CU_ITEM, {{"n", two(t)}})));
 				where = std::to_string(t) + " / " + std::to_string(tiles(cat) - 1);
 			}
@@ -828,11 +873,15 @@ menu_page page(Host &h)
 		                      : sel == STAGE ? tr::CU_HELP_STAGE
 		                      : sel >= SLOT && sel < OPTIONS ? tr::CU_HELP_SLOT
 		                      : sel == OPTIONS ? tr::CU_HELP_OPTIONS
-		                      : sel >= TILE && locked(cat, sel - TILE) && cat != C_MOVES ? tr::CU_HELP_LOCKED
+		                      : sel >= TILE && locked(cat, sel - TILE) && cat != C_MOVES ? (game_item(cat, sel - TILE) ? tr::CU_HELP_LOCKED_GAME : tr::CU_HELP_LOCKED)
 		                      : is_place(cat) ? (h.items_work ? tr::CU_HELP_ITEM : h.hair_eyes ? tr::CU_HELP_CART : tr::CU_HELP_CART_COLOURS)
 		                      : cat == C_COLOURS ? (sel >= TILE && (sel - TILE) % ROW == h.colours ? tr::CU_HELP_CUSTOM : tr::CU_HELP_COLOUR)
 		                      : cat == C_MOVES ? tr::CU_HELP_MOVES : tr::CU_HELP_HAIR;
-		r += "<div class=\"cu-foot\"><div class=\"cu-help\">" + E(help) + "</div><div class=\"cu-hints\">";
+		// (an item for sale: its price and the profile's money, and how to buy it)
+		const int for_sale = sel >= TILE ? price_of(cat, sel - TILE) : 0;
+		const std::string help_text = for_sale > 0 ? tr::fill(tr::CU_HELP_BUY, {{"price", std::to_string(for_sale) + " G"}, {"have", std::to_string(gold()) + " G"}})
+		                                           : std::string(tr::get(help));
+		r += "<div class=\"cu-foot\"><div class=\"cu-help\">" + E(help_text) + "</div><div class=\"cu-hints\">";
 		if (pad) r += hint("Y", tr::HINT_RANDOM) + hint("X", tr::HINT_REMOVE) + hint("B", tr::HINT_BACK) + hint("A", tr::HINT_PUT_ON);
 		else r += hint("R", tr::HINT_RANDOM) + hint("Del", tr::HINT_REMOVE) + hint("Esc", tr::HINT_BACK) + hint("Enter", tr::HINT_PUT_ON);
 		r += "</div></div></div>";

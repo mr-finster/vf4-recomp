@@ -47,6 +47,8 @@ static void climb(const std::string &ini, bool vs_person, int pool)
 		check(e.rank_now - e.rank_was <= 1, std::string("one rank at a time ") + how);
 		if (!won) check(f.points >= before.points - 1 && e.rank_now == e.rank_was, "a loss takes no rank");
 		if (!won && e.rank_was < unlocks::FIRST_DAN) check(f.points == before.points, "a loss at a kyu rank takes no points");
+		// (play as it comes is never taken for an edited save: online, one implausible fighter zeroes a card's records)
+		check(unlocks::plausible(f) && unlocks::plausible(unlocks::rank_of(f.points), f.wins), "real play always plausible, match " + std::to_string(m) + " " + how);
 		if (e.rank_now > e.rank_was) reached[size_t(e.rank_now)]++;
 		wins += won;
 		const size_t want = std::min<size_t>(size_t((won ? 1 : 0) + e.rank_now - e.rank_was), size_t(pool - items));
@@ -119,6 +121,38 @@ int main(int argc, char **argv)
 	check(!w.field(fight(15, 1, 1), r), "a draw for no one");
 	w.field(fight(9, 0, 0, 13), r);
 	check(!w.field(fight(15, 2, 0, 13), r), "Dural for no one");
+
+	// Final Tuned's own awards, offline with a card: the items the game gives never drawn for a win; coins and money
+	// kept in unlocks.ini, and a file from before them read the same
+	{
+		const auto lists = lists_of(40);
+		std::vector<uint8_t> game;
+		for (int i = 1; i <= 40; i += 2) game.push_back(uint8_t(i));
+		unlocks::Fighter f;
+		for (int m = 0; m < 200; m++) unlocks::played(f, 0, true, false, lists, true, game);
+		bool none = true;
+		for (uint8_t i : game) none = none && !f.owned.test(i);
+		check(none && int(f.owned.count()) == 20, "a win draws only the items the game can't give");
+		const std::string ini = dir + "/unlocktest-awards.ini";
+		{
+			FILE *o = fopen(ini.c_str(), "w");
+			fprintf(o, "fighter = 1 3 25 12 4 %s\nshop = 1 7 9\n", std::string(62, '0').append("0A").c_str());
+			fclose(o);
+		}
+		unlocks::Book old;
+		check(old.load(ini), "an unlocks.ini from before coins and money read");
+		const unlocks::Fighter &of = old.profiles[1].fighters[3];
+		check(of.points == 25 && of.wins == 12 && of.losses == 4 && of.owned.count() == 2 && of.owned.test(1) && of.owned.test(3) &&
+		      of.coins == 0 && old.profiles[1].money == 0, "...unchanged, nothing lost");
+		old.profiles[1].fighters[3].coins = 3;
+		old.profiles[1].money = 123450;
+		old.save(ini);
+		unlocks::Book back;
+		check(back.load(ini) && back.profiles[1].fighters[3] == old.profiles[1].fighters[3] && back.profiles[1].money == 123450 &&
+		      back.profiles[0].money == 0, "coins and money (past the card's 3,150 G) kept");
+		check(back.other.size() == 1 && back.other[0] == "shop = 1 7 9", "a later build's line kept as it was");
+		std::remove(ini.c_str());
+	}
 
 	if (fails) { fprintf(stderr, "unlocktest: %d failed\n", fails); return 1; }
 	printf("unlocktest: every rank from 10th kyu to Champion once, items and saves right\n");

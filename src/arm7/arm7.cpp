@@ -299,6 +299,11 @@ void Cpu::run(int cycles)
 			step_inline();
 		return;
 	}
+	if (jit_on)
+	{
+		run_jit();
+		return;
+	}
 	// step_inline() with what cannot change inside the loop (the code pointer, no trace) taken out of it
 	const u32 code_mask = bus->code_mask;
 	while (ticks < 0)
@@ -428,6 +433,11 @@ struct Exec
 };
 
 constexpr std::array<Exec::Handler, 4096> exec_table = Exec::make(std::make_index_sequence<4096>());
+
+Cpu::Handler Cpu::handler(u32 op)
+{
+	return exec_table[((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)];
+}
 
 inline void Cpu::execute_inline(u32 op)
 {

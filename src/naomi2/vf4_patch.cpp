@@ -1210,6 +1210,91 @@ const CardsAt *cards_at(const Board &board)
 } // namespace
 
 bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr; }
+
+std::string vf4_card_shown(const std::string &text, bool comment)
+{
+	std::string o;
+	for (const char ch : text)
+	{
+		const unsigned char c = comment ? (unsigned char)ch : (unsigned char)toupper((unsigned char)ch);
+		o += c >= 0x20 && c < 0x7F && !(comment && strchr(BORROWED, c)) ? char(c) : ' ';
+	}
+	return o;
+}
+namespace {
+// (the next UTF-8 letter at i: its code, i past it; a broken one 0xFFFD, one byte)
+uint32_t next_utf8(const std::string &s, size_t &i)
+{
+	const unsigned char c = (unsigned char)s[i];
+	int n = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+	if (n < 0 || i + size_t(n) >= s.size() + (n ? 0 : 1)) { i++; return 0xFFFD; }
+	uint32_t v = n == 0 ? c : n == 1 ? c & 0x1F : n == 2 ? c & 0x0F : c & 0x07;
+	for (int k = 1; k <= n; k++)
+	{
+		const unsigned char d = (unsigned char)s[i + size_t(k)];
+		if ((d & 0xC0) != 0x80) { i++; return 0xFFFD; }
+		v = v << 6 | (d & 0x3F);
+	}
+	i += size_t(n) + 1;
+	return v;
+}
+// (a kana's two EUC bytes; 0 if none)
+uint16_t euc_of(uint32_t c)
+{
+	if (c >= 0x3041 && c <= 0x3093) return uint16_t(0xA4A1 + (c - 0x3041));   // (hiragana ぁ-ん)
+	if (c >= 0x30A1 && c <= 0x30F6) return uint16_t(0xA5A1 + (c - 0x30A1));   // (katakana ァ-ヶ)
+	if (c == 0x30FC) return 0xA1BC;   // ー
+	if (c == 0x30FB) return 0xA1A6;   // ・
+	return 0;
+}
+// the name's bytes on the card (to 19, a kana that doesn't fit left off; a letter it can't hold a space)
+std::string card_name_euc(const std::string &utf8)
+{
+	std::string o;
+	for (size_t i = 0; i < utf8.size();)
+	{
+		const uint32_t c = next_utf8(utf8, i);
+		if (const uint16_t e = euc_of(c))
+		{
+			if (o.size() + 2 > size_t(VF4_CARD_NAME_BYTES)) break;
+			o += char(e >> 8), o += char(e & 0xFF);
+		}
+		else
+		{
+			if (o.size() + 1 > size_t(VF4_CARD_NAME_BYTES)) break;
+			o += c >= 0x20 && c < 0x7F ? char(c) : ' ';
+		}
+	}
+	return o;
+}
+} // namespace
+
+bool vf4_card_name_letter(uint32_t code) { return (code >= 0x20 && code < 0x7F) || euc_of(code) != 0; }
+
+int vf4_card_name_bytes(const std::string &utf8)
+{
+	int n = 0;
+	for (size_t i = 0; i < utf8.size();)
+	{
+		const uint32_t c = next_utf8(utf8, i);
+		if (!vf4_card_name_letter(c)) return -1;
+		n += euc_of(c) ? 2 : 1;
+	}
+	return n;
+}
+
+std::string vf4_card_name_shown(const std::string &utf8)
+{
+	std::string o;
+	for (size_t i = 0; i < utf8.size();)
+	{
+		const size_t at = i;
+		const uint32_t c = next_utf8(utf8, i);
+		o += vf4_card_name_letter(c) ? utf8.substr(at, i - at) : std::string(" ");
+	}
+	return o;
+}
+
 int vf4_cards_format(const Board &board) { const CardsAt *a = cards_at(board); return a ? a->format : 0; }
 
 namespace {
@@ -1257,6 +1342,39 @@ void card_progress(const Vf4CardFighter &d, int level, const uint8_t *ram, uint3
 	if (t[0] > 0) exp = uint8_t(std::min(t[0] - 1, 15) << 4);
 	if (t[1] > 0) point = uint8_t(std::min<int>(t[1] - 1, 127));
 }
+// Final Tuned's card items (docs/ITEMS-RESEARCH.md): a fighter's item number to its bit on the card, 200 bytes a
+// fighter (0xFF: not one a card holds), read at run time; in place once fighter 0's bits are each under 64, none twice
+constexpr uint32_t FT_ITEM_BITS = 0x18A870;
+bool item_bits_ok(const uint8_t *ram)
+{
+	if (!ram) return false;
+	uint64_t seen = 0;
+	for (int i = 0; i < 200; i++)
+	{
+		const uint8_t b = ram[FT_ITEM_BITS + i];
+		if (b == 0xFF) continue;
+		if (b >= 64 || (seen >> b & 1)) return false;
+		seen |= uint64_t(1) << b;
+	}
+	return seen != 0;
+}
+int item_bit(const uint8_t *ram, int f, int item)
+{
+	if (f < 0 || f >= VF4_FIGHTERS || item <= 0 || item >= 200) return -1;
+	const uint8_t b = ram[FT_ITEM_BITS + 200u * uint32_t(f) + uint32_t(item)];
+	return b < 64 ? b : -1;
+}
+// (the card's 64 bits for what's owned, and Final Tuned's extra win poses always: items 121-127, the game's own table
+// giving each fighter but Dural their bits. VF.NET gave them; without them the winner's P+K+G and P+G with a direction
+// come out as the plain poses. Written and seen alike, so never read back as an award)
+uint64_t owned_bits(const uint8_t *ram, int f, const std::bitset<256> &owned)
+{
+	uint64_t v = 0;
+	for (int i = 1; i < 200; i++)
+		if (owned.test(size_t(i)) || (i >= 121 && i <= 127 && f != 13))
+			if (const int b = item_bit(ram, f, i); b >= 0) v |= uint64_t(1) << b;
+	return v;
+}
 void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const CardsAt &at)
 {
 	memset(out, 0, 128);
@@ -1290,7 +1408,19 @@ void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const Car
 		if (t.god) marks |= 1u << 14;
 		p[22] = uint8_t(marks), p[23] = uint8_t(marks >> 8);
 	}
-	card_text(p + body + 18, c.name, 20);
+	if (ft && c.items && item_bits_ok(ram))   // (offline: the items the profile owns, the record's 64 bits, and its coins, bits 3-4 of +18)
+	{
+		const uint64_t bits = owned_bits(ram, f, c.owned[size_t(f)]);
+		for (int i = 0; i < 8; i++) p[9 + i] = uint8_t(bits >> (8 * i));
+		p[18] |= uint8_t((c.coins[size_t(f)] & 3) << 3);
+	}
+	if (c.name_typed)   // (the name as typed, lower case and kana too: the game draws them, as the arcade's cards had them)
+	{
+		const std::string e = card_name_euc(c.name);
+		memset(p + body + 18, 0, 20);
+		memcpy(p + body + 18, e.data(), std::min(e.size(), size_t(VF4_CARD_NAME_BYTES)));
+	}
+	else card_text(p + body + 18, c.name, 20);
 	const uint16_t poly = ft ? 0x8005 : 0x1021;
 	const int head = ft ? 22 : 24, copy = ft ? 84 : 82, body_n = ft ? 58 : 54;
 	const uint16_t h = card_crc(p + 2, head, poly);
@@ -1304,6 +1434,137 @@ void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const Car
 void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram)
 {
 	card_make(c, out, ram, FT_CARDS);
+}
+
+bool vf4_card_awards_on(const Board &board)
+{
+	const CardsAt *a = cards_at(board);
+	const uint8_t *r = board.ram.data();
+	if (!a || a->format != 4 || !item_bits_ok(r)) return false;
+	return true;
+}
+
+bool vf4_card_prize_read(const Board &board, int player, int &fighter, uint64_t &bits, int &money)
+{
+	const CardsAt *a = cards_at(board);
+	const uint8_t *r = board.ram.data();
+	if (!a || a->format != 4 || !item_bits_ok(r) || player < 0 || player > 1) return false;
+	const uint8_t *img = r + a->images + a->image * uint32_t(player);
+	if (img[2] != 0xB3 || r[a->records + a->record * uint32_t(player) + 0x104] != 1) return false;   // (read in, its player in)
+	fighter = img[3] & 15;
+	if (fighter == 13) return false;   // (Dural: none of hers)
+	memcpy(&bits, img + 0x0A, 8);
+	uint16_t m;
+	memcpy(&m, img + 0x52, 2);
+	money = (m & 63) + (m >> 6 & 63);
+	return true;
+}
+
+int vf4_card_item_bit(const Board &board, int fighter, int item)
+{
+	const CardsAt *a = cards_at(board);
+	if (!a || a->format != 4 || !item_bits_ok(board.ram.data())) return -1;
+	return item_bit(board.ram.data(), fighter, item);
+}
+
+std::vector<uint8_t> vf4_item_sources(const Board &board, int fighter)
+{
+	const CardsAt *a = cards_at(board);
+	const uint8_t *r = board.ram.data();
+	if (!a || a->format != 4 || !item_bits_ok(r) || fighter < 0 || fighter >= VF4_FIGHTERS) return {};
+	std::vector<uint8_t> s(256, 0);
+	auto word = [&](uint32_t off) { int32_t x; memcpy(&x, r + off, 4); return x; };
+	auto at = [&](int32_t ptr, uint32_t &off) { off = uint32_t(ptr) - 0x0C000000u; return (uint32_t(ptr) & 0xFF000000u) == 0x0C000000u && off + 4 <= board.ram.size(); };
+	// (a versus's treasure, three tiers of 19 lists (pointers at 0x0C1997C8), each to -1: as vf4_card_awards reads them)
+	for (uint32_t t = 0; t < 3; t++)
+		if (uint32_t l; at(word(0x1997C8 + 4 * (19 * t + uint32_t(fighter))), l))
+			for (int k = 0; k < 64 && l + 4 * uint32_t(k) + 4 <= board.ram.size(); k++)
+			{
+				const int32_t i = word(l + 4 * uint32_t(k));
+				if (i < 0) break;
+				if (i > 0 && i < 256 && !s[size_t(i)]) s[size_t(i)] = uint8_t(1 + t);
+			}
+	for (uint8_t i : vf4_card_awards(board, fighter, false))
+		if (!s[i]) s[i] = 4;
+	return s;
+}
+
+std::vector<uint8_t> vf4_card_awards(const Board &board, int fighter, bool treasure)
+{
+	std::vector<uint8_t> v;
+	const CardsAt *a = cards_at(board);
+	const uint8_t *r = board.ram.data();
+	if (!a || a->format != 4 || !item_bits_ok(r) || fighter < 0 || fighter >= VF4_FIGHTERS) return v;
+	const uint32_t f = uint32_t(fighter);
+	auto word = [&](uint32_t off) { int32_t x; memcpy(&x, r + off, 4); return x; };
+	auto at = [&](int32_t ptr, uint32_t &off) { off = uint32_t(ptr) - 0x0C000000u; return (uint32_t(ptr) & 0xFF000000u) == 0x0C000000u && off + 4 <= board.ram.size(); };
+	auto add = [&](int32_t i) { if (i > 0 && i < 200 && item_bit(r, fighter, i) >= 0 && std::find(v.begin(), v.end(), uint8_t(i)) == v.end()) v.push_back(uint8_t(i)); };
+	// challenge mode's coin items, 2 a fighter (0x0C19C328), and after both the fighter's list (its pointer at
+	// 0x0C2A0900, the counts at 0x0C19C714)
+	for (uint32_t k = 0; k < 2; k++) add(word(0x19C328 + 8 * f + 4 * k));
+	uint32_t list;
+	if (at(word(0x2A0900), list))
+	{
+		uint32_t from = 0;
+		for (uint32_t g = 0; g < f; g++) from += uint32_t(std::clamp(word(0x19C714 + 4 * g), 0, 64));
+		const int n = std::clamp(word(0x19C714 + 4 * f), 0, 64);
+		for (int k = 0; k < n && list + 4 * (from + uint32_t(k)) + 4 <= board.ram.size(); k++) add(word(list + 4 * (from + uint32_t(k))));
+	}
+	// the arcade missions' prizes, 19 a prize type (0x0C199958: types 7-9 an item, -1 none)
+	for (uint32_t t = 0; t < 10; t++) add(word(0x199958 + 76 * t + 4 * f));
+	// a versus's treasure, three tiers of 19 lists (pointers at 0x0C1997C8), each to -1
+	for (uint32_t t = 0; t < 3 && treasure; t++)
+		if (uint32_t l; at(word(0x1997C8 + 4 * (19 * t + f)), l))
+			for (int k = 0; k < 64 && l + 4 * uint32_t(k) + 4 <= board.ram.size(); k++)
+			{
+				const int32_t i = word(l + 4 * uint32_t(k));
+				if (i < 0) break;
+				add(i);
+			}
+	std::sort(v.begin(), v.end());
+	return v;
+}
+
+void vf4_missions_patch(Board &board, bool on)
+{
+	const CardsAt *a = cards_at(board);
+	if (!a || a->format != 4) return;
+	// Each one instruction, checked with the call before it (its pointer in its literal pool) and put back when off:
+	// - the event check (0x0C098360): jsr to the network-ready test (0x0C07E6C0); tst r0,r0; bf on; mov #1,r11
+	//   (failed): that mov made a nop. The test itself stays as made, for the card code's other uses.
+	// - then its free-play test (0x0C07E740: the free play setting's copy, 0x0C370BC0, at 1); tst r0,r0; bt on;
+	//   mov #1,r11: the tst made sett, so it goes on (the arcade gave no card events on free play; Play style PC is
+	//   always free play here)
+	// - challenge mode's reward at a run's end (0x0C0A2B80): the same free-play test, on free play a flat 50 G and no
+	//   coin: tst made sett
+	struct Op { uint32_t at; uint16_t was, now; uint32_t lit, call; };
+	static const Op OPS[] = {
+		{0x983F2, 0xEB01, 0x0009, 0x98454, 0x0C07E6C0},
+		{0x983FA, 0x2008, 0x0018, 0x98458, 0x0C07E740},
+		{0xA2BF8, 0x2008, 0x0018, 0xA2CB0, 0x0C07E740},
+	};
+	const uint8_t *r = board.ram.data();
+	for (const Op &o : OPS)
+	{
+		uint16_t w;
+		uint32_t call;
+		memcpy(&w, r + o.at, 2);
+		memcpy(&call, r + o.lit, 4);
+		if (call != o.call || (w != o.was && w != o.now)) continue;   // (not the game's code in place: left alone)
+		const uint16_t want = on ? o.now : o.was;
+		ram_set(board, o.at, &want, 2);
+	}
+	// and ticket_get (0x0C2A0134, read only by its getter 0x0C07F100, itself only by challenge mode's reward: the coin's
+	// chance out of 100 times it): VF.NET's power-on reply set it, the revival server's 100; with no server the game
+	// keeps its own 8. Offline 100 (coins nearly every run), the game's 8 put back when off
+	uint32_t lit, ticket;
+	memcpy(&lit, r + 0x7F110, 4);
+	memcpy(&ticket, r + 0x2A0134, 4);
+	if (lit == 0x0C2A0134 && (ticket == 8 || ticket == 100))
+	{
+		const uint32_t want = on ? 100 : 8;
+		ram_set(board, 0x2A0134, &want, 4);
+	}
 }
 
 bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
@@ -1426,6 +1687,62 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 			card_make(c, k.data, r, a);
 			memcpy(c.made, k.data, sizeof c.made);
 			k.inserted = true;
+			c.money_seen = 0, c.made_profile = c.profile, c.made_epoch = c.epoch;   // (the card as made: no money on it)
+			c.seen_valid = c.coins_own = 0;
+			if (c.items && a.format == 4 && item_bits_ok(r))   // (and the items and coins card_make wrote, its fighter's)
+			{
+				const int f = std::clamp(c.fighter, 0, VF4_FIGHTERS - 1);
+				c.seen_bits[size_t(f)] = owned_bits(r, f, c.owned[size_t(f)]);
+				c.seen_coins[size_t(f)] = uint8_t(c.coins[size_t(f)] & 3);
+				c.seen_valid = c.coins_own = 1u << f;
+			}
+		}
+		// Offline, what the game gave the card's player (an arcade mission's prize, challenge coins, a versus's treasure)
+		// read back from the record as it happens: while the card's the game's (written since it was made: the pick on),
+		// read in (formatted) and its player in (the player record's +0x104). Items: the record's bits beyond those it last showed (seen_bits: as made, as follow wrote them,
+		// as last read); coins: bits 3-4 of +0x1A, changed since; fight money: +0x52's two 6-bit counts (50 G each) up
+		// since last seen. They go to the profile the card was made from, whichever the player has picked since (the host
+		// drops them if that profile's been reset since: made_epoch)
+		if (c.items && a.format == 4 && item_bits_ok(r))
+		{
+			const uint8_t *img = r + a.images + a.image * p;
+			const int f = img[3] & 15;
+			if (k.inserted && memcmp(k.data, c.made, sizeof c.made) != 0 && img[2] == 0xB3 && r[a.records + a.record * p + 0x104] == 1 &&
+			    f != 13 && c.made_profile >= 0)
+			{
+				if (!c.award_new) c.award_items.clear(), c.award_coins = -1, c.award_money = 0;
+				bool got = false;
+				uint64_t have;
+				memcpy(&have, img + 0x0A, 8);
+				const uint8_t coins = (img[0x1A] >> 3) & 3;
+				if (!(c.seen_valid >> f & 1))   // (a fighter the card hasn't shown yet: what it holds now is the start)
+					c.seen_bits[size_t(f)] = have, c.seen_coins[size_t(f)] = coins, c.seen_valid |= 1u << f, c.coins_own &= ~(1u << f);
+				if (const uint64_t fresh = have & ~c.seen_bits[size_t(f)])
+					for (int i = 1; i < 200; i++)
+						if (const int b = item_bit(r, f, i); b >= 0 && (fresh >> b & 1))
+						{
+							if (c.profile == c.made_profile) c.owned[size_t(f)].set(size_t(i));
+							c.award_items.push_back(uint8_t(i));
+							got = true;
+						}
+				c.seen_bits[size_t(f)] = have;
+				if (coins != c.seen_coins[size_t(f)])
+				{
+					c.seen_coins[size_t(f)] = coins;
+					if (c.coins_own >> f & 1)   // (the count the card started from its own profile's: kept)
+					{
+						if (c.profile == c.made_profile) c.coins[size_t(f)] = coins;
+						c.award_coins = coins;
+						got = true;
+					}
+				}
+				uint16_t m;
+				memcpy(&m, img + 0x52, 2);
+				const int money = (m & 63) + (m >> 6 & 63);
+				if (money > c.money_seen) { c.award_money += 50 * (money - c.money_seen); got = true; }
+				c.money_seen = money;
+				if (got) c.award_new = true, c.award_fighter = f;
+			}
 		}
 		if (a.titles)
 		{
@@ -1541,6 +1858,24 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		card_progress(d, h[2], r, a.thresholds, e[0], e[1]);
 		ram_set(board, a.images + a.image * p + 32, e, 2);
 		ram_set(board, a.records + a.record * p + 32, e, 2);
+		// (offline: the items and coins the profile has for that fighter, as card_make's, and seen so. Only the card's own
+		// profile's, not reset since: another picked at a continue's select (the card the game's) puts none of theirs on
+		// this card, which shows none for the fighter then, and its coins aren't read back)
+		if (c.items && a.format == 4 && item_bits_ok(r))
+		{
+			const bool own = c.profile == c.made_profile && c.made_epoch == c.epoch;
+			const uint64_t bits = owned_bits(r, f, own ? c.owned[size_t(f)] : std::bitset<256>{});   // (another profile's: only the win poses every card has)
+			const uint8_t coins = own ? uint8_t(c.coins[size_t(f)] & 3) : 0;
+			for (const uint32_t rec : {a.images + a.image * p, a.records + a.record * p})
+			{
+				ram_set(board, rec + 0x0A, &bits, 8);
+				const uint8_t w = uint8_t((r[rec + 0x1A] & ~0x18) | coins << 3);
+				ram_set(board, rec + 0x1A, &w, 1);
+			}
+			c.seen_bits[size_t(f)] = bits, c.seen_coins[size_t(f)] = coins, c.seen_valid |= 1u << f;
+			if (own) c.coins_own |= 1u << f;
+			else c.coins_own &= ~(1u << f);
+		}
 	}
 	// The comment: the player's own line in the bottom bar as the fight's intro starts (where VF.NET's PR was
 	// said), in the game's half-width letters. Two of its messages never said offline hold them (31, Evolution's copy

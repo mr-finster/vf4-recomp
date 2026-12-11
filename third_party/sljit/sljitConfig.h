@@ -110,14 +110,16 @@ extern "C" {
 
 /* Return with error when an invalid argument is passed. */
 #ifndef SLJIT_ARGUMENT_CHECKS
-/* Disabled by default */
-#define SLJIT_ARGUMENT_CHECKS 0
+/* VF4 Recomp, 11 Dec: on (SLJIT's own default is off), with the debug checks below off: an argument SLJIT won't take
+   fails that one compilation (the caller runs the code interpreted) instead of stopping the whole program, as the
+   debug checks' abort() did in a release build (its issue #4: three crashes, each in a recompiler's build). */
+#define SLJIT_ARGUMENT_CHECKS 1
 #endif /* SLJIT_ARGUMENT_CHECKS */
 
 /* Debug checks (assertions, etc.). */
 #ifndef SLJIT_DEBUG
-/* Enabled by default */
-#define SLJIT_DEBUG 1
+/* VF4 Recomp, 11 Dec: off (SLJIT's own default is on): see above. -DSLJIT_DEBUG=1 for a debug build. */
+#define SLJIT_DEBUG 0
 #endif /* SLJIT_DEBUG */
 
 /* Verbose operations. */

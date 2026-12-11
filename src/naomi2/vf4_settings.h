@@ -7,11 +7,13 @@
 namespace naomi2 {
 
 enum Setting { ENEMY_LEVEL, ENERGY_1P, ENERGY_VS, MATCH_1P, MATCH_VS, TIME_LIMIT, STAGE_SELECT, CONTINUE, VS_FINISH,
-               SETTING_COUNT };
+               TIME_VS, SETTING_COUNT };
 
 // Each setting's values, as the record holds them (the test menu's): Enemy level 0-4 (very easy to very hard),
 // energies 0-3 (180, 200, 220, 240), match counts 1-5 (rounds to win), time limit 0-2 (30, 45, 60 seconds), stage
-// select 0-1 (random, selective), continue 0-1 (on, off), VS finish 0-5 (off, 1 to 5 wins)
+// select 0-1 (random, selective), continue 0-1 (on, off), VS finish 0-5 (off, 1 to 5 wins). TIME_LIMIT is the game
+// against the CPU's; TIME_VS, the byte before it, a versus round's (30, 45, 60 the same: the round's clock read with
+// each value, Evolution's, and the first VF4's: a versus round's clock 30, 45, 60 with 0, 1, 2 at its byte 0x04)
 struct SettingRange { int lo, hi; };
 extern const SettingRange SETTING_RANGE[SETTING_COUNT];
 

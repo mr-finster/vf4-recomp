@@ -171,7 +171,27 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 			vram = scratch.data();
 		}
 	}
-	u64 content = hash_bytes(vram, addr, bytes, 0xCBF29CE484222325ull);   // (the bytes alone: recolour.h)
+	// (the bytes' hash: kept if this copy of video RAM says none of its pages changed since it was taken: set_pages)
+	const bool tracked = pg_gen && vram == pg_base && (addr & VRAM_MASK) + (u64)bytes <= VRAM_MASK + 1 && bytes > 0;
+	u64 content = 0;
+	bool same = false;
+	if (tracked)
+		if (auto was = map.find(key); was != map.end() && !was->second.texels.empty() && was->second.seen_source == pg_source && was->second.seen_epoch <= pg_epoch)
+		{
+			same = true;
+			const u32 e = was->second.seen_epoch, p1 = ((addr & VRAM_MASK) + bytes - 1) >> 12;
+			for (u32 p = (addr & VRAM_MASK) >> 12; p <= p1 && same; p++) same = pg_gen[p] <= e;
+			if (same) content = was->second.raw;
+		}
+	if (!same) content = hash_bytes(vram, addr, bytes, 0xCBF29CE484222325ull), hashed++;   // (the bytes alone: recolour.h)
+	else kept++;
+	static const bool hash_check = getenv("VF4_TEX_HASH_CHECK") != nullptr;   // (tests: a kept hash is the bytes' hash)
+	if (same && hash_check && content != hash_bytes(vram, addr, bytes, 0xCBF29CE484222325ull))
+	{
+		fprintf(stderr, "pvr_tex: a kept hash isn't its bytes' (texture %08X)\n", tcw);
+		abort();
+	}
+	const u64 raw = content;
 	if (pal)
 	{
 		for (u32 i = 0; i < 1024; i++)
@@ -180,6 +200,9 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 	u64 hsh = (content ^ key * 0x9E3779B97F4A7C15ull ^ recolour_gen * 0xC2B2AE3D27D4EB4Full) * 0x100000001B3ull;
 	Texture &t = map[key];
 	t.stamp = frame;
+	t.raw = raw;
+	t.seen_source = tracked ? pg_source : 0;   // (from the overlays' scratch, or an untracked copy: hashed next time)
+	t.seen_epoch = tracked ? pg_epoch : 0;
 	checked[key] = &t;
 	last_key = key, last = &t;
 	if (t.hash == hsh && !t.texels.empty())

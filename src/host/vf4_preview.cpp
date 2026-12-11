@@ -106,6 +106,8 @@ struct Preview::Impl
 	std::vector<uint32_t> first;   // (first_picture: empty till made)
 	int fw = 0, fh = 0;
 	std::array<std::array<std::vector<uint8_t>, 4>, VF4_FIGHTERS> lists;   // (items: once a fight's loaded)
+	std::array<std::vector<uint8_t>, VF4_FIGHTERS> awards;                 // (and those Final Tuned gives itself: vf4_card_awards)
+	std::array<std::vector<uint8_t>, VF4_FIGHTERS> sources;                // (and where each comes from: vf4_item_sources)
 	bool listed = false;
 	// running
 	uint32_t field = 0;
@@ -171,6 +173,9 @@ struct Preview::Impl
 	// the camera round player 1 (where the stage starts them: on most at x -1 facing along x, floor at 4, though some
 	// start them higher up, the other way round or along z: the views below are in player 1's own frame, forward
 	// toward player 2): yaw 0 from the side, 90 from in front, distance, height
+	static constexpr int HIDE_LAG = 1;
+	decltype(Renderer::hide_near) hide_was[4] = {};
+	int hide_n = 0;
 	void aim()
 	{
 		float p1[3] = {-1, 4, 0}, p2[3] = {1, 4, 0};
@@ -211,7 +216,14 @@ struct Preview::Impl
 		const float dd = apart < 0.1f ? 2.0f : apart;
 		// (test, VF4PREVIEW_NOHIDE=1: nothing left out, to see what the hiding takes)
 		static const bool no_hide = getenv("VF4PREVIEW_NOHIDE") != nullptr;
-		ren.hide_near = {!no_hide, dd * std::cos(a) - s, -r + dd * std::sin(a), 1.0f, -s, -r};   // (and player 1, at (-s, -r): their shadows told apart)
+		// (and player 1, at (-s, -r): their shadows told apart. The picture a field draws is the game's from the camera
+		// of HIDE_LAG fields before: the place worked out for this camera is kept, and the one from then used; with this
+		// field's own, turning fast (30 degrees a field and more) showed the opponent, a field out of place)
+		static const int lag = getenv("VF4PREVIEW_HIDE_LAG") ? std::clamp(atoi(getenv("VF4PREVIEW_HIDE_LAG")), 0, 3) : HIDE_LAG;
+		for (int i = 3; i > 0; i--) hide_was[i] = hide_was[i - 1];
+		hide_was[0] = {!no_hide, dd * std::cos(a) - s, -r + dd * std::sin(a), 1.0f, -s, -r};
+		if (hide_n < 4) hide_n++;
+		ren.hide_near = hide_was[std::min(lag, hide_n - 1)];
 	}
 	void loop();
 	bool load(const std::string &zip, std::string &error);
@@ -406,6 +418,20 @@ std::vector<uint8_t> Preview::items(int fighter, int place)
 	std::lock_guard<std::mutex> g(d->m);
 	if (!d->listed || fighter < 0 || fighter >= VF4_FIGHTERS || place < 0 || place > 3) return {};
 	return d->lists[fighter][place];
+}
+
+std::vector<uint8_t> Preview::awards(int fighter)
+{
+	std::lock_guard<std::mutex> g(d->m);
+	if (!d->listed || fighter < 0 || fighter >= VF4_FIGHTERS) return {};
+	return d->awards[fighter];
+}
+
+std::vector<uint8_t> Preview::sources(int fighter)
+{
+	std::lock_guard<std::mutex> g(d->m);
+	if (!d->listed || fighter < 0 || fighter >= VF4_FIGHTERS) return {};
+	return d->sources[fighter];
 }
 
 void Preview::hold(bool on)
@@ -775,10 +801,17 @@ void Preview::Impl::loop()
 		if (!listed)
 		{
 			std::array<std::array<std::vector<uint8_t>, 4>, VF4_FIGHTERS> l;
+			std::array<std::vector<uint8_t>, VF4_FIGHTERS> aw, so;
 			for (int f = 0; f < VF4_FIGHTERS; f++)
+			{
 				for (int k = 0; k < 4; k++) l[f][k] = vf4_custom_items(*board, f, k);
+				aw[f] = vf4_card_awards(*board, f, false);   // (one player alone: the treasure's left to a win)
+				so[f] = vf4_item_sources(*board, f);
+			}
 			std::lock_guard<std::mutex> g(m);
 			lists = std::move(l);
+			awards = std::move(aw);
+			sources = std::move(so);
 			listed = true;
 		}
 		// Ready, at the game's own pace, over and over till something changes, through the camera asked for

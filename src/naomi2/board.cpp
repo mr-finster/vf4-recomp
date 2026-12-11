@@ -2,6 +2,8 @@
 #include "state_io.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace naomi2 {
@@ -611,8 +613,52 @@ int Board::naomi_dma()
 	return (int)std::min<u32>(total - done, 1024) * 10;
 }
 
+// (tests: the CPU's whole state at every slice end, by the clock. VF4_SLICE_WRITE=file writes each (clock, hash of the
+// state); VF4_SLICE_CHECK=file reads one and checks every slice end this run takes against the same clock's there: a
+// run with the recompiler, whose wait-loop skips pass some slice ends without taking them, against the interpreter's,
+// which takes them all. A per-field or sampled hash misses a register left wrong for a slice or two: VF1-VF3's note,
+// 11 Dec. One board at a time: the tools', not the player with its Customize preview's second board)
+static const uint8_t *slice_ram = nullptr;
+static void slice_trace(const sh4::State &st, uint64_t now)
+{
+	static const char *wr = getenv("VF4_SLICE_WRITE"), *ck = getenv("VF4_SLICE_CHECK");
+	static const char *dp = getenv("VF4_SLICE_DUMP");   // (=clock: the state's words at that slice end, to tell two runs' apart)
+	if (dp && now == strtoull(dp, nullptr, 10))
+	{
+		const uint32_t *w = reinterpret_cast<const uint32_t *>(&st);
+		for (size_t i = 0; i < sizeof st / 4; i++) fprintf(stderr, "slice dump %zu %08X\n", i * 4, w[i]);
+		if (slice_ram && (st.pc & 0x1C000000) == 0x0C000000 && (st.pc & 0xFFFFFF) >= 24 && (st.pc & 0xFFFFFF) < 0xFFFFF0)   // (main RAM's 16 MB only)
+			for (int k = -12; k < 6; k++) { uint16_t o; memcpy(&o, slice_ram + ((st.pc + 2 * k) & 0xFFFFFF), 2); fprintf(stderr, "slice code %08X %04X\n", st.pc + 2 * k, o); }
+	}
+	if (!wr && !ck) return;
+	static FILE *f = fopen(wr ? wr : ck, wr ? "wb" : "rb");
+	static uint64_t checked = 0, bad = 0;
+	static struct Said { ~Said() { if (ck) fprintf(stderr, "slice check: %llu slice ends checked in all, %llu differ\n", (unsigned long long)checked, (unsigned long long)bad); } } said;
+	if (!f) return;
+	uint64_t h = 0xCBF29CE484222325ull;
+	const uint8_t *b = reinterpret_cast<const uint8_t *>(&st);
+	for (size_t i = 0; i < sizeof st; i++) h = (h ^ b[i]) * 0x100000001B3ull;
+	uint64_t rec[2] = {now, h};
+	if (wr) { fwrite(rec, 8, 2, f); return; }
+	uint64_t ref[2];
+	while (fread(ref, 8, 2, f) == 2)
+	{
+		if (ref[0] < now) continue;
+		if (ref[0] != now || ref[1] != h)
+		{
+			if (bad++ < 5) fprintf(stderr, "slice check: at clock %llu (the %lluth checked) the state differs%s\n", (unsigned long long)now,
+			                         (unsigned long long)checked, ref[0] != now ? ": no slice end there in the other run" : "");
+		}
+		checked++;
+		if (checked % 5000000 == 0) fprintf(stderr, "slice check: %llu slice ends checked, %llu differ\n", (unsigned long long)checked, (unsigned long long)bad);
+		return;
+	}
+}
+
 void Board::sliceEnd()
 {
+	slice_ram = ram.data();
+	slice_trace(cpu.s, sched.now64());
 	sched.slice_end();
 }
 

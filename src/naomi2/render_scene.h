@@ -366,6 +366,9 @@ struct Texture
 	std::vector<u32> texels;
 	u64 hash = 0;
 	u64 content = 0;                // (its video RAM's hash alone, wherever it is: recolour.h)
+	// (its bytes' hash before the palette's, and the copy of video RAM it was last taken from: TexCache::set_pages)
+	u64 raw = 0, seen_source = 0;
+	u32 seen_epoch = 0;
 	u32 stamp = 0;
 	u64 version = 0;                // unique per decode (the GPU's copy is keyed by it)
 };
@@ -384,6 +387,13 @@ public:
 	std::vector<Overlay> overlays;
 	std::vector<u8> scratch;
 	void new_frame() { frame++; checked.clear(); last = nullptr; }
+	// The video RAM a frame is drawn from, if it's a copy that knows its pages (VramPages): base, each 4 KB page's mark
+	// as the copy was taken, the copy's own epoch and its tracker's id. A texture whose bytes were hashed from an
+	// earlier copy of the same tracker, none of its pages marked since, has the same bytes: the hash kept, not worked
+	// out again (every texture's bytes were hashed every frame: half a ms of a fight's). Only for `base` itself (not
+	// the overlays' scratch), and never back in time. None (base null): every texture hashed, as ever
+	void set_pages(const u8 *base, const u32 *gen, u32 epoch, u64 source) { pg_base = base, pg_gen = gen, pg_epoch = epoch, pg_source = source; }
+	u64 hashed = 0, kept = 0;   // (textures hashed and not, for tests)
 	u64 decoded = 0;
 	// Recoloured as decoded (recolour.h): set before a frame; a change decodes every texture again
 	void set_recolours(const TexRecolours &r) { if (r != recolours) { recolours = r; recolour_gen++; } }
@@ -401,6 +411,10 @@ private:
 	u64 last_key = 0;                    // the last one asked for, this frame (polygons in a row often share one)
 	const Texture *last = nullptr;
 	std::vector<u32> twx, twy;   // (decoding: a level's twiddled index parts)
+	const u8 *pg_base = nullptr;
+	const u32 *pg_gen = nullptr;
+	u32 pg_epoch = 0;
+	u64 pg_source = 0;
 	u32 frame = 0;
 };
 

@@ -17,6 +17,10 @@ using u8 = uint8_t;
 using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
+
+// The cycles a slice of CPU time is (the reference's SH4_TIMESLICE): the CPU's, the recompiler's and the board's
+// scheduler's (Scheduler::SLICE, checked the same in board.h)
+inline constexpr int SLICE = 448;
 using s32 = int32_t;
 using s64 = int64_t;
 
@@ -36,6 +40,15 @@ struct Bus
 	virtual void storeQueue(u32 addr, const u32 data[8]) = 0;
 	// The end of a 448-cycle slice: the board moves its clock on and runs due device events
 	virtual void sliceEnd() = 0;
+	// What a timer counter (TMU TCNTn) would read with cycle_counter cycles left in this slice, without reading it
+	// (no underflow handled): the recompiler's skip of a wait loop that polls one. False if it can't say, or the
+	// counter would have underflowed by then.
+	virtual bool timer_at(u32 addr, s32 cycle_counter, u32 &v) { (void)addr; (void)cycle_counter; (void)v; return false; }
+	// The slice ends to come at which no device event is due (each only moves the clock on 448 cycles), and passing
+	// n of them so: the recompiler's skip of a wait loop across slices (with no interrupt pending, nothing else happens
+	// at them)
+	virtual s32 slices_free() { return 0; }
+	virtual void slices_pass(s32 n) { (void)n; }
 	virtual ~Bus() = default;
 };
 

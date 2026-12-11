@@ -67,6 +67,11 @@ public:
 	void untap();
 	// Draws the frame. vram: 16 MB video RAM; eram: 32 MB Elan RAM.
 	void render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t *eram);
+	// (set before a render, for that one alone: vram is a copy that knows its pages, rend::TexCache::set_pages; the
+	// marks' 4096 words must outlive the call)
+	const uint32_t *vram_page_gen = nullptr;
+	uint32_t vram_epoch = 0;
+	uint64_t vram_source = 0;
 	// The GPU renderer started now, before the first frame (gpu and its options set as they will be)
 	void prepare();
 	// What drawing frames leaves for the next (the Elan's lasting state, smooth motion's last frame) forgotten, as

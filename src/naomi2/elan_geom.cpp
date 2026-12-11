@@ -937,8 +937,13 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 				from = blend_from->verts.data() + 6 * (size_t)blend_from->lists[got].first;
 				// moved further than 3/4 of its size: counted (a quarter of the lists so is a cut, render.cpp); further
 				// than three times it (a list that's another now): not blended
-				if (own_far || far(most, size)) jumped++;
-				else blended++;
+				// (a list of 4 vertices or fewer, a particle (the Snow Castle's falling snow, 1,300 of its 3,000 lists): no vote,
+				// its flakes each another now were half the frames' "cuts", smooth motion stuttering there on a fast screen)
+				if (count > 4)
+				{
+					if (own_far || far(most, size)) jumped++;
+					else blended++;
+				}
 				if (most > kept(size) * kept(size) * 9 + 1e-6f) from = nullptr;
 				// (its vertices moved apart further than 3/4 of its size: particles, each another now, not blended: an in-between
 				// drew each partway to an unrelated one, a speckle of the Great Wall's rain splashes over the floor)

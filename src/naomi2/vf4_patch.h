@@ -5,6 +5,7 @@
 #include "shapes.h"
 
 #include <array>
+#include <bitset>
 #include <string>
 
 namespace naomi2 {
@@ -220,7 +221,8 @@ uint32_t vf4_ready_count_at(const Board &board);
 // begun. Final Tuned 0x2926DC, Evolution 0x241D2C the cart, 0x24CC80 the disc; 0 for a version without one.
 uint32_t vf4_stage_at(const Board &board);
 // The stages a fight can be on, in the order Customize offers them (the game's numbers, as vf4_stage_at's; the
-// debug, test and PS2 entries left out). The internal names are the stage list's own (the arcade shows no names).
+// debug, test and PS2 entries left out). The internal names are the stage list's own (the arcade shows no names). The
+// VIP room (18) is one a versus fight doesn't set up (it draws garbage): Customize leaves it out.
 struct Vf4Stage { int number; const char *id; };
 const std::vector<Vf4Stage> &vf4_stages();
 // Where a fighter stands (x, y up, z): their fight work's (pointed to from 0x0C29F9F0 + 4 x player on Final Tuned,
@@ -305,12 +307,71 @@ struct Vf4Card
 	uint8_t made[128] = {};    // (the card as last made: the game's once it differs)
 	std::string made_name;     // (whose card it was made as: another profile's, the card's taken out a moment and put back,
 	int out = 0;               //  so the game reads its name again; out: fields left out)
+	// Offline only (Final Tuned; never set online, where the cards are each side's as sent): the card holds what the
+	// profile owns, each fighter's items (owned: by their number) and challenge coins (0-3), and what the game itself
+	// gives (arcade missions, challenge coins, a versus's treasure: vf4_card_awards) is read back from its record as it
+	// happens. award_new: an award to keep (the host clears it); its fighter, items, coins (-1 the same) and money (G)
+	bool items = false;
+	// (name_typed: the name written as typed, lower case and kana in the game's EUC; else upper case ASCII, as older
+	// builds write it: online only when both sides' builds write it so, or the two cards' bytes differ)
+	bool name_typed = true;
+	std::array<std::bitset<256>, VF4_FIGHTERS> owned{};
+	std::array<uint8_t, VF4_FIGHTERS> coins{};
+	bool award_new = false;
+	int award_fighter = 0, award_coins = -1, award_money = 0;
+	std::vector<uint8_t> award_items;
+	// epoch: the profile's own count of resets (Progress > Reset progress, Delete profile), the host's: a card made under
+	// another (made_epoch) shows none of the profile's items on follow, and the host keeps nothing it gives back
+	int epoch = 0;
+	// (the card's state as last made or seen: what's read back is only what the record has beyond it, each fighter's
+	// items and coins, so nothing the card already showed counts again, whatever the profile holds now)
+	int money_seen = 0;        // (the record's fight money, 50 G units)
+	int made_profile = -1;     // (whose profile the card was last made from: its awards go there)
+	int made_epoch = 0;
+	std::array<uint64_t, VF4_FIGHTERS> seen_bits{};
+	std::array<uint8_t, VF4_FIGHTERS> seen_coins{};
+	uint32_t seen_valid = 0;   // (a bit a fighter: seen_bits and seen_coins set)
+	uint32_t coins_own = 0;    // (a bit a fighter: its coins on the card the made profile's, so a change is theirs)
 };
+// A card's text as the game shows it: a name or team its letters upper case, any it hasn't a space (card_make's);
+// comment: as typed, the signs it borrows for its own letters and any past ASCII a space (the comment's own)
+std::string vf4_card_shown(const std::string &text, bool comment);
+// A card's name (the profile's, as typed: UTF-8) as the card keeps it, in the game's Japanese (EUC: Final Tuned and
+// Evolution draw it so, lower case, signs and kana as the arcade's cards had them): an ASCII letter or sign 1 byte,
+// a full-width hiragana or katakana (and ー ・) 2. Its bytes, -1 if a letter isn't one of them
+constexpr int VF4_CARD_NAME_BYTES = 19;
+int vf4_card_name_bytes(const std::string &utf8);
+bool vf4_card_name_letter(uint32_t code);   // (one a card name can hold)
+std::string vf4_card_name_shown(const std::string &utf8);   // (as the card shows it: what it can't hold as spaces)
 bool vf4_cards_supported(const Board &board);
 int vf4_cards_format(const Board &board);   // (the version's card: 4 Final Tuned's, 2 Evolution's (the disc); 0 none)
 void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram = nullptr /* main RAM: the game's rank table */);
 // Call every field (outside lockstep: offline only); true while it's in force (Final Tuned, the game in place)
 bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2]);
+// Final Tuned's own item awards, offline (docs/ITEMS-RESEARCH.md). vf4_card_item_bit: the card's bit for fighter f's
+// item (the game's table, read from RAM), -1 none (not one a card can hold, or not Final Tuned). vf4_card_awards: the
+// items the game itself gives fighter f with a card and no server (challenge coins and what comes after them, the
+// arcade missions' prizes, a versus's treasure; treasure false: those one player can get alone, the treasure's
+// left out), each with a card bit; empty on another version.
+int vf4_card_item_bit(const Board &board, int fighter, int item);
+// What a player's card holds now in the game (Final Tuned: read only, nothing written): its fighter, item bits and
+// fight money count (+0x52's two 6-bit counts, 50 G each); false while no card's read in for that player. Online
+// the host reads its own side's prizes (a versus's treasure) from it, the cards there holding no items
+bool vf4_card_prize_read(const Board &board, int player, int &fighter, uint64_t &bits, int &money);
+// Whether the game gives them: Final Tuned, its tables in place (free play too, offline: vf4_missions_patch)
+bool vf4_card_awards_on(const Board &board);
+std::vector<uint8_t> vf4_card_awards(const Board &board, int fighter, bool treasure = true);
+// Where each of fighter f's items comes from in Final Tuned's own tables, by item number (256): 1-3 a versus's treasure,
+// its tier (1 the commonest, 3 the rarest), 4 a prize the game gives one player (the missions', the coins' and the
+// list after them), 0 none of them (VF.NET's shop, quests and Battle Arena gave it). Empty on another version, or
+// before the tables are in place. For the host's shop (its prices by these: vf4play.cpp)
+std::vector<uint8_t> vf4_item_sources(const Board &board, int fighter);
+// Arcade missions, a versus's treasure and challenge mode's coins, offline: the mission picker's network test
+// (0x0C0983F2) and its free-play test skipped, and challenge mode's free-play test, so the game runs them with the
+// profiles' cards as it did with VF.NET's, on free play too; and the coin's chance VF.NET's revival server gave
+// (ticket_get 100, not the game's own 8). Call every field offline (on: patched; off: the game's
+// own put back); never online, where the boards start from the disc and run without it
+void vf4_missions_patch(Board &board, bool on);
 
 // The card screens' small text in English, in the game's own letters (docs/CARD-TEXT-TRANSLATION.md): the card
 // messages pointed at English strings (drawn in the game's half-width font), 「チーム」 as TEAM, and the PERSONAL DATA

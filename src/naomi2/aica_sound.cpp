@@ -12,7 +12,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#ifndef SLJIT_CONFIG_AUTO
+#define SLJIT_CONFIG_AUTO 1
+#endif
+#include "../../third_party/sljit/sljitLir.h"
 #ifdef AICA_SOUND_COVERAGE
 #include <cstdio>
 #include <cstdlib>
@@ -181,8 +186,45 @@ void volume_pan(s32 v, u32 vol, u32 pan, s32 &l, s32 &r)
 // ---------------------------------------------------------------------------------------------------------------
 // Set-up
 
+// The compiled DSP programs: each with what it was compiled from (the decoded program and the ring buffer), so a
+// program seen again (a state loaded) finds its code
+struct AicaSound::DspJit
+{
+	struct Entry
+	{
+		std::vector<DspStep> prog;
+		u32 len, trailing, loads, rbp, rbl;
+		void *code;
+		u64 used;
+	};
+	std::vector<Entry> cache;
+	void (*run)(s32 *temp, u32 ct) = nullptr;   // the current program's code, or null: interpreted
+	bool lookup = true;                         // (run null) look in the cache first
+	u32 passes = 0;                             // passes run interpreted since the program last changed
+	bool failed = false;                        // its compiling failed (no executable memory): not tried again till it changes
+	u64 clock = 0;
+	~DspJit()
+	{
+		for (Entry &e : cache)
+			sljit_free_code(e.code, nullptr);
+	}
+	Entry *find(const Dsp &d)
+	{
+		for (Entry &e : cache)
+			if (e.len == d.prog_len && e.trailing == d.trailing_empty && e.loads == d.loads && e.rbp == d.rbp &&
+			    e.rbl == d.rbl && memcmp(e.prog.data(), d.prog, d.prog_len * sizeof(DspStep)) == 0)
+				return &e;
+		return nullptr;
+	}
+};
+
+AicaSound::AicaSound() : jit(new DspJit) {}
+AicaSound::~AicaSound() = default;
+
 void AicaSound::init()
 {
+	if (getenv("VF4_DSP_NOJIT"))
+		dsp_jit_after = -1;
 	// Built the reference's way, in double (float for the pitch LFO), so the integers come out the same
 	for (int i = 1; i < 16; i++)
 		volume_lut[i] = (s32)((1 << 15) / pow(2.0, (15 - i) / 2.0));
@@ -225,6 +267,7 @@ void AicaSound::reset()
 	dsp.rbl = 0x8000 - 1;
 	dsp.mdec_ct = 1;
 	dsp.dirty = true;
+	dsp_program_changed();
 	// Every channel takes in its (cleared) registers, then is stopped
 	for (int n = 0; n < 64; n++)
 	{
@@ -1059,6 +1102,7 @@ void AicaSound::dsp_reg_write(uint32_t addr, uint32_t data, int size)
 // known, as is COEF. (Under AICA_SOUND_COVERAGE, run_dsp also computes everything the plain way and checks.)
 void AicaSound::decode_dsp()
 {
+	dsp_program_changed();
 	dsp.dirty = false;
 	dsp.prog_len = 0;
 	dsp.trailing_empty = 0;
@@ -1161,9 +1205,55 @@ void AicaSound::decode_dsp()
 	}
 }
 
+// A memory write (MWT): the shifter's output in the DSP's float format
+inline void AicaSound::dsp_write(uint32_t addr, int32_t shifted)
+{
+	u32 a = addr & ram_mask;
+	u16 v = to_float(shifted);
+	ram[a] = (u8)v;
+	ram[a + 1] = (u8)(v >> 8);
+	if (ram_gen) ram_gen[a >> 12] = *ram_gen_now;
+#ifdef AICA_SOUND_RAM_WRITE_HOOK
+	AICA_SOUND_RAM_WRITE_HOOK(a, v);
+#endif
+}
+
 // One pass of the 128-step program (decoded by decode_dsp). Registers: EFREG 0x4580, EXTS 0x45C0.
 void AicaSound::run_dsp()
 {
+	DspJit &j = *jit;
+	if (j.run)
+	{
+		j.run(dsp.temp, dsp.mdec_ct);
+		if (--dsp.mdec_ct == 0)
+			dsp.mdec_ct = dsp.rbl + 1;
+		return;
+	}
+	if (dsp_jit_after >= 0)
+	{
+		if (j.lookup)
+		{
+			j.lookup = false;
+			if (DspJit::Entry *e = j.find(dsp))
+			{
+				e->used = ++j.clock;
+				j.run = (void (*)(s32 *, u32))e->code;
+				run_dsp();
+				return;
+			}
+		}
+		if (!j.failed && j.passes++ >= (u32)dsp_jit_after)
+		{
+			dsp_jit_tries++;
+			if (void *code = dsp_jit_fail ? nullptr : dsp_compile())
+			{
+				j.run = (void (*)(s32 *, u32))code;
+				run_dsp();
+				return;
+			}
+			j.failed = true;
+		}
+	}
 	// Specialised on whether the program loads FRC, Y and ADRS at all: if not, they stay 0 all pass
 	switch (dsp.loads)
 	{
@@ -1349,14 +1439,7 @@ template <bool FRC, bool YREG, bool ADRS> void AicaSound::run_dsp_t()
 			if (f & DSP_MWT)
 			{
 				COV(dsp_mwt);
-				u32 a = addr & ram_mask;
-				u16 v = to_float(shifted);
-				ram[a] = (u8)v;
-				ram[a + 1] = (u8)(v >> 8);
-				if (ram_gen) ram_gen[a >> 12] = *ram_gen_now;
-#ifdef AICA_SOUND_RAM_WRITE_HOOK
-				AICA_SOUND_RAM_WRITE_HOOK(a, v);
-#endif
+				dsp_write(addr, shifted);
 			}
 		}
 
@@ -1378,6 +1461,320 @@ template <bool FRC, bool YREG, bool ADRS> void AicaSound::run_dsp_t()
 #endif
 	if (--dsp.mdec_ct == 0)
 		dsp.mdec_ct = dsp.rbl + 1;
+}
+
+} // namespace naomi2
+
+namespace naomi2 {
+
+// ---------------------------------------------------------------------------------------------------------------
+// The DSP compiled
+
+void AicaSound::dsp_program_changed()
+{
+	jit->run = nullptr;
+	jit->lookup = true;
+	jit->passes = 0;
+	jit->failed = false;
+	dsp_changes++;
+}
+
+void AicaSound::dsp_jit_written([[maybe_unused]] AicaSound *s, [[maybe_unused]] uint32_t a)
+{
+#ifdef AICA_SOUND_RAM_WRITE_HOOK
+	AICA_SOUND_RAM_WRITE_HOOK(a, s->ram16(a));
+#endif
+}
+
+// The decoded program (dsp.prog) as straight-line native code: run_dsp_t's pass with every test on a step's flags
+// made while compiling, the same operations in the same order. Called as run(temp, ct); MDEC_CT moves on after.
+void *AicaSound::dsp_compile()
+{
+	sljit_compiler *C = sljit_create_compiler(nullptr);
+	if (!C)
+		return nullptr;
+	const bool FRC = dsp.loads & 1, YREG = dsp.loads & 2, ADRS = dsp.loads & 4;
+	// S0 TEMP (MEMS and MIXS after it), S1 MDEC_CT, S2 the accumulator, S3 the shifter's output, S4 the input.
+	// On the stack: what the memory reads fetched (4), FRC, Y, ADRS.
+	const sljit_s32 TEMP = SLJIT_S0, CT = SLJIT_S1, ACC = SLJIT_S2, SHIFTED = SLJIT_S3, INPUTS = SLJIT_S4;
+	const sljit_sw MEMS = (sljit_sw)(offsetof(Dsp, mems) - offsetof(Dsp, temp)),
+	               MIXS = (sljit_sw)(offsetof(Dsp, mixs) - offsetof(Dsp, temp));
+	const sljit_sw L_MEMVAL = 0, L_FRC = 16, L_Y = 20, L_ADRS = 24;
+	auto imm = [](u32 v) { return (sljit_sw)(s32)v; };
+	auto op1 = [&](sljit_s32 op, sljit_s32 d, sljit_sw dw, sljit_s32 a, sljit_sw aw) { sljit_emit_op1(C, op, d, dw, a, aw); };
+	auto op2 = [&](sljit_s32 op, sljit_s32 d, sljit_sw dw, sljit_s32 a, sljit_sw aw, sljit_s32 b, sljit_sw bw) {
+		sljit_emit_op2(C, op, d, dw, a, aw, b, bw);
+	};
+	// R0 = TEMP[(index + MDEC_CT) & 0x7F]'s address index, zero-extended for addressing
+	auto temp_index = [&](u32 index) {
+		op2(SLJIT_ADD32, SLJIT_R0, 0, CT, 0, SLJIT_IMM, imm(index));
+		op2(SLJIT_AND32, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 0x7F);
+		op1(SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R0, 0);
+	};
+	// dst (64 bits) = Y's value as a signed word
+	auto load_y = [&](const DspStep &p, sljit_s32 dst) {
+		switch (p.ymode)
+		{
+		case 1:
+			op1(SLJIT_MOV_S32, dst, 0, SLJIT_MEM1(SLJIT_SP), L_FRC);
+			break;
+		case 2:
+			op1(SLJIT_MOV_S32, dst, 0, SLJIT_MEM1(SLJIT_SP), L_Y);
+			op2(SLJIT_ASHR, dst, 0, dst, 0, SLJIT_IMM, 11);
+			break;
+		default:
+			op1(SLJIT_MOV_S32, dst, 0, SLJIT_MEM1(SLJIT_SP), L_Y);
+			op2(SLJIT_ASHR, dst, 0, dst, 0, SLJIT_IMM, 4);
+			op2(SLJIT_AND, dst, 0, dst, 0, SLJIT_IMM, 0xFFF);
+			break;
+		}
+	};
+
+	sljit_emit_enter(C, 0, SLJIT_ARGS2V(P, 32), 5, 5, 32);
+	op1(SLJIT_MOV32, ACC, 0, SLJIT_IMM, 0);
+	op1(SLJIT_MOV32, SHIFTED, 0, SLJIT_IMM, 0);
+	op1(SLJIT_MOV32, INPUTS, 0, SLJIT_IMM, 0);
+	for (sljit_sw o = 0; o < 28; o += 4)
+		op1(SLJIT_MOV32, SLJIT_MEM1(SLJIT_SP), o, SLJIT_IMM, 0);
+
+	for (u32 k = 0; k < dsp.prog_len; k++)
+	{
+		const DspStep &p = dsp.prog[k];
+		const u32 st = p.st, f = p.flags;
+		if (p.empty)
+		{
+			// an all-zero run: the accumulator from TEMP[MDEC_CT] and FRC
+			if (f & DSP_ACC)
+			{
+				op2(SLJIT_AND32, SLJIT_R0, 0, CT, 0, SLJIT_IMM, 0x7F);
+				op1(SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R0, 0);
+				if ((f & DSP_FRC_ZERO) || !FRC)
+					op1(SLJIT_MOV32, ACC, 0, SLJIT_MEM2(TEMP, SLJIT_R0), 2);
+				else
+				{
+					op1(SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM2(TEMP, SLJIT_R0), 2);
+					op1(SLJIT_MOV_S32, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), L_FRC);
+					op2(SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+					op2(SLJIT_ASHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
+					op1(SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R1, 0);
+					op1(SLJIT_MOV32, SLJIT_R3, 0, SLJIT_R3, 0);
+					op2(SLJIT_ADD32, ACC, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+				}
+			}
+			continue;
+		}
+		const u32 shift = p.shift;
+
+		if (f & DSP_INPUTS)
+		{
+			switch (p.input)
+			{
+			case 0:
+				op1(SLJIT_MOV32, INPUTS, 0, SLJIT_MEM1(TEMP), MEMS + p.input_index * 4);
+				break;
+			case 1:
+				op1(SLJIT_MOV32, INPUTS, 0, SLJIT_MEM1(TEMP), MIXS + p.input_index * 4);
+				op2(SLJIT_SHL32, INPUTS, 0, INPUTS, 0, SLJIT_IMM, 4);
+				break;
+			case 2:
+				op1(SLJIT_MOV32, INPUTS, 0, SLJIT_MEM0(), (sljit_sw)(regs + 0x45C0 + p.input_index * 4));
+				op2(SLJIT_SHL32, INPUTS, 0, INPUTS, 0, SLJIT_IMM, 8);
+				break;
+			default:
+				op1(SLJIT_MOV32, INPUTS, 0, SLJIT_IMM, 0);
+				break;
+			}
+		}
+		if (f & DSP_IWT)
+		{
+			op1(SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), L_MEMVAL + (st & 3) * 4);
+			op1(SLJIT_MOV32, SLJIT_MEM1(TEMP), MEMS + p.iwa * 4, SLJIT_R0, 0);
+		}
+		if (f & DSP_SHIFTED)
+		{
+			if (p.shl)
+				op2(SLJIT_SHL32, SHIFTED, 0, ACC, 0, SLJIT_IMM, 1);
+			else
+				op1(SLJIT_MOV32, SHIFTED, 0, ACC, 0);
+			if (p.saturate)
+			{
+				sljit_jump *lo = sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, SHIFTED, 0, SLJIT_IMM, 0x7FFFFF);
+				op1(SLJIT_MOV32, SHIFTED, 0, SLJIT_IMM, 0x7FFFFF);
+				sljit_set_label(lo, sljit_emit_label(C));
+				sljit_jump *hi = sljit_emit_cmp(C, SLJIT_SIG_GREATER_EQUAL | SLJIT_32, SHIFTED, 0, SLJIT_IMM, -0x800000);
+				op1(SLJIT_MOV32, SHIFTED, 0, SLJIT_IMM, -0x800000);
+				sljit_set_label(hi, sljit_emit_label(C));
+			}
+		}
+		if (f & DSP_ACC)
+		{
+			// TEMP's value (R3, 64 bits) when B or X takes it
+			const bool b_temp = !(f & DSP_ZERO) && !(f & DSP_BSEL), x_temp = !(f & DSP_XSEL);
+			if (b_temp || x_temp)
+			{
+				temp_index(p.tra);
+				op1(SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM2(TEMP, SLJIT_R0), 2);
+			}
+			// B (R2, 32 bits)
+			if (f & DSP_ZERO)
+				op1(SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, 0);
+			else
+			{
+				op1(SLJIT_MOV32, SLJIT_R2, 0, (f & DSP_BSEL) ? ACC : SLJIT_R3, 0);
+				if (f & DSP_NEGB)
+					op2(SLJIT_SUB32, SLJIT_R2, 0, SLJIT_IMM, 0, SLJIT_R2, 0);
+			}
+			// X * Y (64 bits) >> 12, + B
+			if (f & DSP_XSEL)
+				op1(SLJIT_MOV_S32, SLJIT_R1, 0, INPUTS, 0);
+			else
+				op1(SLJIT_MOV, SLJIT_R1, 0, SLJIT_R3, 0);
+			if (p.ymode == 0)
+				op2(SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, (sljit_sw)p.y);
+			else
+			{
+				load_y(p, SLJIT_R0);
+				op2(SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R0, 0);
+			}
+			op2(SLJIT_ASHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
+			op1(SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R1, 0);
+			op2(SLJIT_ADD32, ACC, 0, SLJIT_R1, 0, SLJIT_R2, 0);
+		}
+		if (YREG && (f & DSP_YRL))
+			op1(SLJIT_MOV32, SLJIT_MEM1(SLJIT_SP), L_Y, INPUTS, 0);
+		if (f & DSP_TWT)
+		{
+			temp_index(p.twa);
+			op1(SLJIT_MOV32, SLJIT_MEM2(TEMP, SLJIT_R0), 2, SHIFTED, 0);
+		}
+		if (FRC && (f & DSP_FRCL))
+		{
+			if (shift == 3)
+				op2(SLJIT_AND32, SLJIT_R0, 0, SHIFTED, 0, SLJIT_IMM, 0xFFF);
+			else
+				op2(SLJIT_ASHR32, SLJIT_R0, 0, SHIFTED, 0, SLJIT_IMM, 11);
+			op1(SLJIT_MOV32, SLJIT_MEM1(SLJIT_SP), L_FRC, SLJIT_R0, 0);
+		}
+		if (f & DSP_MEM)
+		{
+			op1(SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, imm(p.madrs));
+			if (ADRS && (f & DSP_ADREB))
+			{
+				op1(SLJIT_MOV32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), L_ADRS);
+				op2(SLJIT_AND32, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 0xFFF);
+				op2(SLJIT_ADD32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R0, 0);
+			}
+			if (f & DSP_NXADR)
+				op2(SLJIT_ADD32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+			if (!(f & DSP_TABLE))
+			{
+				op2(SLJIT_ADD32, SLJIT_R1, 0, SLJIT_R1, 0, CT, 0);
+				op2(SLJIT_AND32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, imm(dsp.rbl));
+			}
+			else
+				op2(SLJIT_AND32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0xFFFF);
+			op2(SLJIT_SHL32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+			op2(SLJIT_ADD32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, imm(dsp.rbp));
+			// (the address in R1: the read keeps it)
+			if (f & DSP_MRD)
+			{
+				// from_float(ram16(address)) into the read-ahead slot
+				op1(SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R1, 0);
+				op2(SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)(ram_mask & ~1u));
+				op1(SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)ram);
+				op1(SLJIT_MOV32_U16, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 0);
+				op2(SLJIT_LSHR32, SLJIT_R3, 0, SLJIT_R0, 0, SLJIT_IMM, 11);
+				op2(SLJIT_AND32, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 0xF);            // exponent
+				op2(SLJIT_AND32, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, 0x7FF);
+				op2(SLJIT_SHL32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 11);
+				op2(SLJIT_LSHR32, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 15);           // sign
+				op2(SLJIT_SHL32, SLJIT_R4, 0, SLJIT_R0, 0, SLJIT_IMM, 22);
+				op2(SLJIT_OR32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R4, 0);
+				op2(SLJIT_SHL32, SLJIT_R4, 0, SLJIT_R0, 0, SLJIT_IMM, 23);
+				op2(SLJIT_OR32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R4, 0);
+				sljit_jump *denormal = sljit_emit_cmp(C, SLJIT_GREATER | SLJIT_32, SLJIT_R3, 0, SLJIT_IMM, 11);
+				op2(SLJIT_XOR32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1 << 22);       // the hidden bit
+				sljit_jump *done = sljit_emit_jump(C, SLJIT_JUMP);
+				sljit_set_label(denormal, sljit_emit_label(C));
+				op1(SLJIT_MOV32, SLJIT_R3, 0, SLJIT_IMM, 11);
+				sljit_set_label(done, sljit_emit_label(C));
+				op2(SLJIT_SHL32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 8);
+				op2(SLJIT_ASHR32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 8);
+				op2(SLJIT_ASHR32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
+				op1(SLJIT_MOV32, SLJIT_MEM1(SLJIT_SP), L_MEMVAL + ((st + 2) & 3) * 4, SLJIT_R2, 0);
+			}
+			if (f & DSP_MWT)
+			{
+				// to_float(shifted): the exponent from the leading bits equal to the sign, at most 12
+				op2(SLJIT_SHL32, SLJIT_R3, 0, SHIFTED, 0, SLJIT_IMM, 1);
+				op2(SLJIT_XOR32, SLJIT_R3, 0, SLJIT_R3, 0, SHIFTED, 0);
+				op2(SLJIT_AND32, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 0xFFFFFF);
+				op2(SLJIT_OR32, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 1);              // (0 counts as 23: 12)
+				op1(SLJIT_CLZ32, SLJIT_R3, 0, SLJIT_R3, 0);
+				op2(SLJIT_SUB32, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 8);
+				sljit_emit_op2u(C, SLJIT_SUB32 | SLJIT_SET_SIG_GREATER, SLJIT_R3, 0, SLJIT_IMM, 12);
+				sljit_emit_select(C, SLJIT_SIG_GREATER | SLJIT_32, SLJIT_R3, SLJIT_IMM, 12, SLJIT_R3);
+				op1(SLJIT_MOV32, SLJIT_R4, 0, SLJIT_R3, 0);
+				sljit_emit_op2u(C, SLJIT_SUB32 | SLJIT_SET_SIG_GREATER, SLJIT_R4, 0, SLJIT_IMM, 11);
+				sljit_emit_select(C, SLJIT_SIG_GREATER | SLJIT_32, SLJIT_R4, SLJIT_IMM, 11, SLJIT_R4);
+				op2(SLJIT_SHL32, SLJIT_R4, 0, SHIFTED, 0, SLJIT_R4, 0);
+				op2(SLJIT_LSHR32, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 11);
+				op2(SLJIT_AND32, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 0x7FF);
+				op2(SLJIT_LSHR32, SLJIT_R2, 0, SHIFTED, 0, SLJIT_IMM, 23);
+				op2(SLJIT_AND32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1);
+				op2(SLJIT_SHL32, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 15);
+				op2(SLJIT_OR32, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R2, 0);
+				op2(SLJIT_SHL32, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 11);
+				op2(SLJIT_OR32, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R3, 0);
+				// to sound RAM, its page marked for the next save
+				op1(SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_R1, 0);
+				op2(SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, (sljit_sw)ram_mask);
+				op1(SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)ram);
+				op1(SLJIT_MOV_U16, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0, SLJIT_R4, 0);
+				if (ram_gen)
+				{
+					op2(SLJIT_LSHR, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
+					op1(SLJIT_MOV32, SLJIT_R2, 0, SLJIT_MEM0(), (sljit_sw)ram_gen_now);
+					op1(SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)ram_gen);
+					op1(SLJIT_MOV32, SLJIT_MEM2(SLJIT_R0, SLJIT_R3), 2, SLJIT_R2, 0);
+				}
+#ifdef AICA_SOUND_RAM_WRITE_HOOK
+				// (tools/sndcheck: the write as stored, recorded)
+				op1(SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)this);
+				op1(SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R1, 0);
+				sljit_emit_icall(C, SLJIT_CALL, SLJIT_ARGS2V(P, 32), SLJIT_IMM, SLJIT_FUNC_ADDR(dsp_jit_written));
+#endif
+			}
+		}
+		if (ADRS && (f & DSP_ADRL))
+		{
+			op2(SLJIT_ASHR32, SLJIT_R0, 0, shift == 3 ? SHIFTED : INPUTS, 0, SLJIT_IMM, shift == 3 ? 12 : 16);
+			op1(SLJIT_MOV32, SLJIT_MEM1(SLJIT_SP), L_ADRS, SLJIT_R0, 0);
+		}
+		if (f & DSP_EWT)
+		{
+			op2(SLJIT_ASHR32, SLJIT_R0, 0, SHIFTED, 0, SLJIT_IMM, 8);
+			op1(SLJIT_MOV32, SLJIT_MEM0(), (sljit_sw)(regs + 0x4580 + p.ewa * 4), SLJIT_R0, 0);
+		}
+	}
+	sljit_emit_return_void(C);
+	void *code = sljit_generate_code(C, 0, nullptr);
+	sljit_free_compiler(C);
+	if (!code)
+		return nullptr;
+
+	// kept for when the program comes back; the least recently used dropped past 16
+	DspJit &j = *jit;
+	if (j.cache.size() >= 16)
+	{
+		auto old = std::min_element(j.cache.begin(), j.cache.end(),
+		                            [](const DspJit::Entry &a, const DspJit::Entry &b) { return a.used < b.used; });
+		sljit_free_code(old->code, nullptr);
+		j.cache.erase(old);
+	}
+	j.cache.push_back({std::vector<DspStep>(dsp.prog, dsp.prog + dsp.prog_len), dsp.prog_len, dsp.trailing_empty,
+	                   dsp.loads, dsp.rbp, dsp.rbl, code, ++j.clock});
+	return code;
 }
 
 } // namespace naomi2

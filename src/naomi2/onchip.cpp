@@ -400,12 +400,26 @@ void OnChip::reset()
 // The cycle now, inside the slice (the reference's sh4_sched_now64() + 448 - cycle_counter)
 u64 OnChip::now() const
 {
-	return sched.now64() + 448 - (int64_t)cpu.s.cycle_counter;
+	return sched.now64() + Scheduler::SLICE - (int64_t)cpu.s.cycle_counter;
 }
 
 int64_t OnChip::tcnt(int ch) const
 {
 	return tmu_base[ch] - (int64_t)((now() >> tmu_shift[ch]) & tmu_mask[ch]);
+}
+
+bool OnChip::timer_at(u32 addr, int32_t cycle_counter, u32 &v) const
+{
+	for (int ch = 0; ch < 3; ch++)
+		if (addr == 0xFFD8000Cu + ch * 12u)
+		{
+			const u64 at = sched.now64() + Scheduler::SLICE - (int64_t)cycle_counter;   // (as now(), at that count)
+			const int64_t c = tmu_base[ch] - (int64_t)((at >> tmu_shift[ch]) & tmu_mask[ch]);
+			if (c < 0) return false;
+			v = (u32)c;
+			return true;
+		}
+	return false;
 }
 
 void OnChip::tcnt_write(int ch, int64_t v)

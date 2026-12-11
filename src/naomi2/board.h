@@ -99,6 +99,10 @@ public:
 	void write64(u32 addr, u64 v) override;
 	void storeQueue(u32 addr, const u32 data[8]) override;
 	void sliceEnd() override;
+	bool timer_at(u32 addr, int32_t cycle_counter, u32 &v) override { return onchip.timer_at(addr, cycle_counter, v); }
+	static_assert(Scheduler::SLICE == sh4::SLICE, "the scheduler's slice is the CPU's");
+	int32_t slices_free() override { return sched.next >= 0 ? sched.next / Scheduler::SLICE : 0; }   // (Scheduler::slice_end ticks once next < 0)
+	void slices_pass(int32_t n) override { sched.next -= n * Scheduler::SLICE; }
 
 private:
 	template <class IO> void state_io(IO &io);

@@ -3,7 +3,11 @@
 # VF4PREVIEW_LIST=all: the same lists Customize shows and a won match draws from), then checked: every playable
 # fighter's items have a number earned mode can hold (1-255) and a name, no item is in two places, Dural (who can't
 # earn) has none, Final Tuned keeps every Evolution item at its number, and each version's cart and disc have the
-# same lists. Prints the items each fighter can earn on each version and the wins that takes.
+# same lists. Final Tuned's items its own code gives one player with a card, offline (vf4_card_awards with no
+# treasure: challenge coins, arcade missions) aren't drawn for a win there; the few of them not in Customize's lists
+# (the game's list has no model for them) are noted, not failed.
+# Prints the items each fighter can earn on each version and the wins that takes (Final Tuned's: the items a win
+# draws, then the game's own for one player in brackets).
 #   tools/test/unlock-audit.sh [ROM folder] [vf4preview]   (defaults: ~/Downloads/vf4-roms, build/bin/vf4preview)
 # About 40 s; two versions at a time.
 set -u
@@ -29,12 +33,14 @@ for line in open("src/host/item_names.inc", encoding="utf-8"):
     m = re.match(r'\{(\d+), (\d+), "', line)
     if m: names.add((int(m[1]), int(m[2])))
 FN = ["Akira", "Sarah", "Lau", "Shun", "Jeffry", "Pai", "Jacky", "Kage", "Lion", "Wolf", "Aoi", "Lei-Fei", "Vanessa", "Dural", "Goh", "Brad"]
-lists = {}
+lists, awards = {}, {}
 for s in sets:
     d = {}
     for line in open(f"{out}/{s}/list.txt"):
         m = re.match(r"items (\d+) place (\d+):(.*)", line)
         if m: d[(int(m[1]), int(m[2]))] = [int(x) for x in m[3].split()]
+        m = re.match(r"awards (\d+):(.*)", line)
+        if m: awards[(s, int(m[1]))] = set(int(x) for x in m[2].split())
     if not d: print(f"FAIL  {s}: no item lists (see {out}/{s}/list.txt)"); sys.exit(1)
     lists[s] = d
 def pool(s, f): return [i for k in range(4) for i in lists[s].get((f, k), [])]
@@ -49,13 +55,16 @@ def wins_for(n, per_win):   # wins until the items (one a win, one a new rank) r
         items += 1 + rank_of(w * per_win) - rank_of((w - 1) * per_win)
     return w
 issues = []
-print("items each fighter can earn, and the wins it takes against a person / the computer")
-print("fighter  " + "".join(s.rjust(16) for s in sets))
+print("items each fighter can earn, and the wins it takes against a person / the computer (Final Tuned: drawn for a")
+print("win, then [the game's own for one player, with a card])")
+print("fighter  " + "".join(s.rjust(20) for s in sets))
 for f in range(16):
     cells = []
     for s in sets:
-        n = len(set(pool(s, f)))
-        cells.append((f"{n} ({wins_for(n, 2)}/{wins_for(n, 1)})" if n else "-").rjust(16))
+        g = awards.get((s, f), set()) & set(pool(s, f))
+        n = len(set(pool(s, f)) - g)
+        cell = (f"{n} ({wins_for(n, 2)}/{wins_for(n, 1)})" if n else "-") + (f" [{len(g)}]" if g else "")
+        cells.append(cell.rjust(20))
     print(FN[f].ljust(9) + "".join(cells))
 for s in sets:
     for f in range(16):
@@ -65,6 +74,11 @@ for s in sets:
         for i in p:
             if not 1 <= i <= 255: issues.append(f"{s}: {FN[f]} item {i} out of earned mode's range")
             if (f, i) not in names: issues.append(f"{s}: {FN[f]} item {i} has no name")
+if "vf4tuned" in lists and not any(awards.get(("vf4tuned", f)) for f in range(16)):
+    issues.append("vf4tuned: none of the game's own awards found (vf4_card_awards)")
+for (s, f), g in awards.items():
+    if s != "vf4tuned" and g: issues.append(f"{s}: {FN[f]} has the game's own awards, Final Tuned's alone")
+    if g - set(pool(s, f)): print(f"note  {s}: {FN[f]}'s game awards not in Customize's lists: {' '.join(map(str, sorted(g - set(pool(s, f)))))}")
 for f in range(16):
     if "vf4evo" in lists and "vf4tuned" in lists and set(pool("vf4evo", f)) - set(pool("vf4tuned", f)):
         issues.append(f"{FN[f]}: Evolution items missing on Final Tuned")

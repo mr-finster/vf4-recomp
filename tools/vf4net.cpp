@@ -4,11 +4,18 @@
 // far it got, the rollbacks and what each side's steps cost.
 //
 //   vf4net --game ~/Downloads/vf4evoct.zip [--frames 3000] [--delay 2] [--ping 60] [--jitter 8] [--loss 0.01]
-//          [--seed 1]
+//          [--seed 1] [--soft | --pace]   (--soft: the player's soft time sync;
+//          --pace: that and each side's clock slowed while ahead, as the player's Online::slow_down)
 //   vf4net --game ZIP --stress [--looks] [--frames 2000]: the rollback check without a wire; with --looks the two
 //   sides dressed differently (each fighter's look at random, its items from the game's lists, change moves on Final
 //   Tuned), A the host and B the
-//   guest, the looks passed as the handshake's extra does
+//   guest, the looks passed as the handshake's extra does; with --rejoin N each side a session of its own first (A N
+//   frames, B N/2), the match's begin then on the recompiler kept from it (Rec::restart), as a room's next pair,
+//   one side's begin its boot kept (A's; VF4NET_KEPT_B=1 B's), the other's whole. Over the wire, --rejoin N: both
+//   sides' boots kept from a session before, the match's begins load them (READY's check); --spoil: the guest's
+//   loaded with a byte changed, so both must start again whole; --slow-boot F: a poll's own time passes on the wire's
+//   clock F times over (a slow PC's boot in it, as the guest's whole start after a failed check)
+//   vf4net --words "text" | --words-check: the cards' swear filter on a line, or on its cases (exits 1 if any's wrong)
 #include "../src/naomi2/board.h"
 #include "../src/naomi2/romset.h"
 #include "../src/host/vf4_netplay.h"
@@ -16,7 +23,9 @@
 #include "../src/net/session.h"
 #include "../src/rec/sh4_rec.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -47,10 +56,12 @@ struct Side
 		if (!map) map = &sh4rec::vf4_map;
 		adapter = std::make_unique<vf4net::Adapter>(*board);
 		adapter->fresh_rec = [this] {
+			if (rec && getenv("VF4NET_FRESH_REC") == nullptr) { rec->restart(); board->cpu.rec = rec.get(); return; }   // (as the player's)
 			rec = std::make_unique<sh4rec::Rec>(*map);
 			if (board->cart.rom.size() >= 0x424) { uint32_t e; memcpy(&e, &board->cart.rom[0x420], 4); rec->game_entry = e; }
 			board->cpu.rec = rec.get();
 		};
+		adapter->rec_in_game = [this] { if (rec) rec->resume_game(); };
 		return true;
 	}
 };
@@ -86,15 +97,44 @@ struct Player
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[1]) == "--words")   // (the cards' swear filter on one line: Adapter::clean_words)
+	{
+		printf("%s\n", vf4net::Adapter::clean_words(argv[2]).c_str());
+		return 0;
+	}
+	if (argc == 2 && std::string(argv[1]) == "--words-check")   // (the swear filter's cases: starred or left; exits 1 if any's wrong)
+	{
+		struct Case { const char *in; bool starred; };
+		static const Case cases[] = {{"SHINIGAMI", false}, {"YAMASHITA", false}, {"MATSUSHITA", false}, {"KINOSHITA", false}, {"MORISHITA", false},
+		                             {"SHIITAKE", false}, {"SHITAKE", false}, {"SALTWATER", false}, {"COOK", false}, {"SCUNTHORPE", false}, {"ASSASSIN", false},
+		                             {"AS", false}, {"CLASS", false}, {"GRAPE", false}, {"SHIT", true}, {"SH1T", true}, {"SHITASS", true}, {"BULLSHIT", true},
+		                             {"N1GGA", true}, {"NIGA", true}, {"TWAT", true}, {"COCK", true}, {"COK", true}, {"COOOK", true}, {"ASS", true}, {"AAASSS", true},
+		                             {"F.U.C.K", true}, {"FUUUCK", true}, {"CUNT", true}, {"WHORE", true}};
+		int bad = 0;
+		for (const Case &c : cases)
+		{
+			const std::string out = vf4net::Adapter::clean_words(c.in);
+			const bool starred = out.find('*') != std::string::npos;
+			if (starred != c.starred) { printf("words: %s gave %s, wanted it %s\n", c.in, out.c_str(), c.starred ? "starred" : "left"); bad++; }
+		}
+		printf("words: %d of %zu as wanted\n", int(sizeof cases / sizeof cases[0]) - bad, sizeof cases / sizeof cases[0]);
+		return bad ? 1 : 0;
+	}
 	std::string game;
 	long frames = 3000;
 	int delay = 2;
 	double ping = 60, jitter = 8, loss = 0.01;
 	uint32_t seed = 1;
 	bool stress = false, two_looks = false;
+	bool pace = false, soft = false;   // --pace: each side's frame clock a little slower while it's ahead, as the player's (Online::slow_down)
 	long warm = 0;
+	double slow_boot = 0;   // --slow-boot F: a poll's own time (a begin's boot in it) passes on the wire's clock, F times over: a slow PC's boot
+	bool spoil = false;   // --spoil: (with --rejoin) the guest's kept boot loaded with a byte changed: both must start again whole
+	long rejoin = 0;   // --rejoin N: (--stress) each side a session before, A's N frames, B's N/2, then the match on a restarted recompiler
 	bool red_face = true;   // --no-red-face: the host's Game > Shun's red face off
 	int guest_shape = -1;   // --guest-shape N
+	int round_time = 45;    // --time N: the round's seconds in the host's blob (30, 45, 60; 0 the battery RAM's own)
+	bool time_set = false;  // (--time given: board A booted once first, for its battery RAM's settings record)
 	bool dural = false;   // --dural: the host's Cheats > Dural on, both players (whatever they pick, Dural)   // --warm N: board A runs N fields of its own first (a player playing alone before a match)
 	for (int i = 1; i < argc; i++)
 	{
@@ -108,9 +148,15 @@ int main(int argc, char **argv)
 		else if (a == "--loss") loss = atof(next().c_str());
 		else if (a == "--seed") seed = (uint32_t)atoi(next().c_str());
 		else if (a == "--stress") stress = true;
+		else if (a == "--pace") pace = true;
+		else if (a == "--soft") soft = true;
 		else if (a == "--looks") two_looks = true;
 		else if (a == "--warm") warm = atol(next().c_str());
+		else if (a == "--rejoin") rejoin = atol(next().c_str());
+		else if (a == "--spoil") spoil = true;
+		else if (a == "--slow-boot") slow_boot = atof(next().c_str());
 		else if (a == "--dural") dural = true;
+		else if (a == "--time") round_time = atoi(next().c_str()), time_set = true;
 		else if (a == "--no-red-face") red_face = false;
 		else if (a == "--guest-shape") guest_shape = atoi(next().c_str());   // (the guest's picture shape, shapes.h; the host's 16:9)
 	}
@@ -119,8 +165,6 @@ int main(int argc, char **argv)
 
 	Side A, B;
 	if (!A.load(game) || !B.load(game)) return 3;
-	const std::vector<uint8_t> blob = vf4net::Adapter::make_blob(*A.board, SHAPE_16_9, dural ? 3 : 0, red_face, -1, getenv("VF4NET_CARD_TEXT") != nullptr,
-	                                                                  vf4_card_text_lang(getenv("VF4NET_CARD_LANG")));   // (VF4NET_CARD_LANG=pl ...: its language)
 
 	// --stress: no wire. Board A runs the inputs straight; board B, every few frames, runs on 1-6 frames with the
 	// other player's input wrong, loads the state from before them and runs the frame again with it right, as a
@@ -131,10 +175,44 @@ int main(int argc, char **argv)
 		A.board->on_field = [&] { A.board->cpu.stop(); };
 		A.board->cpu.run();
 	}
+	// (the host's blob after it: its battery RAM's settings record, made at the game's first boot, what the online
+	// overrides go in; a board fresh from the zip has none: with --time, one boot of A's first, as a player's own)
+	if (time_set && !vf4net::round_time(*A.board)) A.adapter->begin(vf4net::Adapter::make_blob(*A.board, SHAPE_16_9));
+	const std::vector<uint8_t> blob = vf4net::Adapter::make_blob(*A.board, SHAPE_16_9, dural ? 3 : 0, red_face, -1, getenv("VF4NET_CARD_TEXT") != nullptr,
+	                                                                  vf4_card_text_lang(getenv("VF4NET_CARD_LANG")), 2, round_time);   // (VF4NET_CARD_LANG=pl ...: its language)
+	if (const char *o = getenv("VF4NET_BLOB_SRAM"))   // (tests: the blob's battery RAM, the settings the match plays, for vf4shot's VF4_NVLOAD)
+		if (FILE *f = fopen(o, "wb")) { fwrite(blob.data() + 8 + 128, 1, 32768, f); fclose(f); }
+	if (time_set) printf("the host's battery RAM: %s\n", vf4net::round_time(*A.board) ? "its settings record" : "no settings record: the game's defaults");
 	if (stress)
 	{
-		A.adapter->begin(blob);
-		B.adapter->begin(blob);
+		if (rejoin > 0)   // (a room's next pair: each board's recompiler kept from a session of its own before, its builds unlike the other's)
+		{
+			Player qa(seed * 5 + 1), qb(seed * 5 + 2);
+			const auto r0 = std::chrono::steady_clock::now();
+			A.adapter->begin(blob);
+			B.adapter->begin(blob);
+			for (long f = 0; f < rejoin; f++)
+			{
+				const uint16_t in[2] = {qa.next(uint32_t(f)), qb.next(uint32_t(f))};
+				A.adapter->advance(in, false);
+				if (f < rejoin / 2) B.adapter->advance(in, false);
+			}
+			const auto r1 = std::chrono::steady_clock::now();
+			printf("rejoin: a session before, %ld and %ld frames; ", rejoin, rejoin / 2);
+			// (one side's begin the boot kept, the other's whole: VF4NET_KEPT_B=1 B's kept, else A's)
+			(getenv("VF4NET_KEPT_B") ? A : B).adapter->begin_whole();
+			A.adapter->begin(blob);
+			const auto r2 = std::chrono::steady_clock::now();
+			printf("the next begin %.0f ms (the first two %.0f ms with the frames)\n", std::chrono::duration<double, std::milli>(r2 - r1).count(),
+			       std::chrono::duration<double, std::milli>(r1 - r0).count());
+			B.adapter->begin(blob);
+			printf("rejoin: A's begin %s, B's %s\n", A.adapter->began_short() ? "its boot kept" : "whole", B.adapter->began_short() ? "its boot kept" : "whole");
+		}
+		else
+		{
+			A.adapter->begin(blob);
+			B.adapter->begin(blob);
+		}
 		if (two_looks)
 		{
 			// each side's own looks at random (items from the game's lists, now they're loaded), then each told the
@@ -275,6 +353,7 @@ int main(int argc, char **argv)
 	vfnet::SimWire wire(p, p, seed);
 	vfnet::Config cfg;
 	cfg.delay = delay;
+	cfg.soft_sync = soft || pace;   // (--soft: as the player's session, a frame waited only 2.5 ahead; its clock as ever unless --pace)
 	cfg.frame_ms = vf4net::FRAME_MS;
 	cfg.handshake_ms = 120000;   // (both boots run here one after the other, on the one clock)
 	vfnet::Identity ia{"vf4", vf4net::NET_VERSION, 1, "HOST", ""}, ib{"vf4", vf4net::NET_VERSION, 1, "GUEST", ""};
@@ -349,6 +428,30 @@ int main(int argc, char **argv)
 		ia.extra = A.adapter->own_extra();
 		ib.extra = B.adapter->own_extra();
 	}
+	if (const char *c = getenv("VF4NET_CHAMP"))   // (side,wins: a room's run of wins put in the fight, the host's; both builds do it)
+	{
+		A.adapter->is_host = true;
+		B.adapter->is_host = false;
+		sscanf(c, "%d,%d", &A.adapter->own_champ_side, &A.adapter->own_champ_wins);
+		ia.extra = A.adapter->own_extra();
+		ib.extra = B.adapter->own_extra();
+		if (getenv("VF4NET_CHAMP_OLD") && ib.extra.find(",&1") != std::string::npos) ib.extra.resize(ib.extra.find(",&1"));   // (the guest an older build: not put in)
+	}
+	if (rejoin > 0)   // (each side's boot kept from a session of its own before, A's N frames, B's N/2: the match's begins load it)
+	{
+		Player qa(seed * 5 + 1), qb(seed * 5 + 2);
+		A.adapter->begin(blob);
+		B.adapter->begin(blob);
+		for (long f = 0; f < rejoin; f++)
+		{
+			const uint16_t in[2] = {qa.next(uint32_t(f)), qb.next(uint32_t(f))};
+			A.adapter->advance(in, false);
+			if (f < rejoin / 2) B.adapter->advance(in, false);
+		}
+		B.adapter->test_spoil = spoil;
+	}
+	if (const char *st = getenv("VF4_STAGE"))   // (the fight's stage, both sides: the stages' costs online)
+		A.adapter->test_stage = B.adapter->test_stage = atoi(st);
 	vfnet::Session sa(wire.a(), *A.adapter, ia, cfg, true, blob);
 	vfnet::Session sb(wire.b(), *B.adapter, ib, cfg, false);
 	Player pa(seed * 2 + 1), pb(seed * 2 + 2);
@@ -359,6 +462,9 @@ int main(int argc, char **argv)
 	const double fa = cfg.frame_ms, fb = cfg.frame_ms * 1.002;   // (the guest's clock a little slow, as two machines' are)
 	double ms_a = 0, max_a = 0, ms_b = 0, max_b = 0;
 	long steps_a = 0, steps_b = 0;
+	long late_a = 0, late_b = 0, over12_a = 0, over12_b = 0;   // (steps over a field's time, a picture late; and over 12 ms)
+	double lead_a = 0;   // (the host's lead over the guest, how far out of step, summed over its steps)
+	long leads = 0;
 	Vf4Card start_cards[2][2];
 	bool connected = false;
 	uint32_t said = 0;
@@ -366,12 +472,17 @@ int main(int argc, char **argv)
 	       (long(sa.frame()) < frames || long(sb.frame()) < frames))
 	{
 		wire.now = t;
+		const auto p0 = Clock::now();
 		sa.poll(t);
 		sb.poll(t);
+		if (slow_boot > 0)
+			if (const double w = std::chrono::duration<double, std::milli>(Clock::now() - p0).count(); w > 50) t += w * slow_boot;
 		if (!connected && sa.state() == vfnet::Session::State::running && sb.state() == vfnet::Session::State::running)
 		{
 			connected = true;
-			printf("connected (both boots run) after %.1f s\n", std::chrono::duration<double>(Clock::now() - t0).count());
+			printf("connected (both boots run) after %.1f s; the host's begin %s, the guest's %s\n", std::chrono::duration<double>(Clock::now() - t0).count(),
+			       A.adapter->began_short() ? "its boot kept" : "whole", B.adapter->began_short() ? "its boot kept" : "whole");
+			printf("round time: host %d s, guest %d s\n", vf4net::round_time(*A.board), vf4net::round_time(*B.board));
 			start_cards[0][0] = A.adapter->cards[0], start_cards[0][1] = A.adapter->cards[1], start_cards[1][0] = B.adapter->cards[0], start_cards[1][1] = B.adapter->cards[1];
 			if (two_looks && getenv("VF4NET_SHOW"))
 				printf("A: [%s] [%s]\nB: [%s] [%s]\n", A.adapter->extras[0].c_str(), A.adapter->extras[1].c_str(), B.adapter->extras[0].c_str(), B.adapter->extras[1].c_str());
@@ -385,16 +496,17 @@ int main(int argc, char **argv)
 			const auto s0 = Clock::now();
 			if (sa.step(pa.next(sa.frame()))) steps_a++;
 			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
-			if (connected) { ms_a += ms; max_a = std::max(max_a, ms); }
-			next_a += fa;
+			if (connected) { ms_a += ms; max_a = std::max(max_a, ms); late_a += ms > fa; over12_a += ms > 12; }
+			next_a += pace ? fa / (1 - std::clamp(sa.stats().lead * 0.02, 0.0, 0.06)) : fa;
+			if (connected) lead_a += std::fabs(sa.stats().lead), leads++;
 		}
 		if (t >= next_b)
 		{
 			const auto s0 = Clock::now();
 			if (sb.step(pb.next(sb.frame()))) steps_b++;
 			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
-			if (connected) { ms_b += ms; max_b = std::max(max_b, ms); }
-			next_b += fb;
+			if (connected) { ms_b += ms; max_b = std::max(max_b, ms); late_b += ms > fb; over12_b += ms > 12; }
+			next_b += pace ? fb / (1 - std::clamp(sb.stats().lead * 0.02, 0.0, 0.06)) : fb;
 		}
 		t += 1.0;
 		if (sa.frame() && sa.frame() % 600 == 0 && said != sa.frame())
@@ -433,6 +545,8 @@ int main(int argc, char **argv)
 	printf("guest: frame %u, confirmed %u, %s; rollbacks %llu (%llu frames run again), stalls %llu; step %.2f ms on average, %.1f most\n",
 	       sb.frame(), sb.confirmed(), why(sb.end_reason()), (unsigned long long)g.rollbacks, (unsigned long long)g.resim_frames,
 	       (unsigned long long)g.stalls, steps_b ? ms_b / steps_b : 0.0, max_b);
+	printf("steps over a field's time (a picture late): host %ld, guest %ld; over 12 ms: host %ld, guest %ld; the host %.2f frames out of step on average, waits %llu / %llu\n",
+	       late_a, late_b, over12_a, over12_b, leads ? lead_a / double(leads) : 0.0, (unsigned long long)sa.stats().waits, (unsigned long long)sb.stats().waits);
 	printf("host's steps: save %.0f ms, run %.0f ms, run again %.0f ms, hashes %.0f ms; wire: %llu sent, %llu lost; %.1f s\n",
 	       s.save_ms, s.run_ms, s.resim_ms, s.hash_ms, (unsigned long long)wire.sent, (unsigned long long)wire.lost,
 	       std::chrono::duration<double>(Clock::now() - t0).count());
@@ -457,5 +571,12 @@ int main(int argc, char **argv)
 				printf("\n");
 			}
 		if (guest_shape >= 0) printf("shape played: host %d, guest %d (shapes.h)\n", A.adapter->shape, B.adapter->shape);
+	if (getenv("VF4NET_CHAMP"))   // (the game's CHAMPION count and side, as each side has it: both alike)
+	{
+		uint32_t v[2][2];
+		for (int sd = 0; sd < 2; sd++) memcpy(&v[sd][0], (sd ? B : A).board->ram.data() + 0x2925DC, 4), memcpy(&v[sd][1], (sd ? B : A).board->ram.data() + 0x2925D4, 4);
+		printf("champion: host %u wins side %u (match's %d %d), guest %u wins side %u (match's %d %d)\n", v[0][0], v[0][1], A.adapter->champ_side,
+		       A.adapter->champ_wins, v[1][0], v[1][1], B.adapter->champ_side, B.adapter->champ_wins);
+	}
 	return sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
 }

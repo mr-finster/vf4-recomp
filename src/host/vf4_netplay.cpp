@@ -20,7 +20,8 @@ constexpr size_t BLOB_BYTES = 8 + 128 + 32768 + 4;   // (and the host's clock at
 constexpr int BOOT_MOST = 1800;               // fields: the boot's cap (as the player's)
 }
 
-std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural, bool red_face, int stage_select, bool card_text, int card_lang, int ranking)
+std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural, bool red_face, int stage_select, bool card_text, int card_lang, int ranking, int round_time,
+                                        const uint8_t *eeprom, const uint8_t *sram)
 {
 	std::vector<uint8_t> b(BLOB_BYTES);
 	// flags: 1 wider than 4:3, 2 Cheats > Dural player 1, 0x100 player 2, 4 Game > Shun's red face off, bits 4-7 the
@@ -29,18 +30,20 @@ std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural
 	                                          uint32_t(shape & 15) << 4 | (card_text ? 0x200u : 0u) |
 	                                          uint32_t(card_lang & 7) << 10 | uint32_t((2 - std::clamp(ranking, 0, 2)) & 3) << 13};   // (bits 13-14: 2 less the ranking matches' mode, 0 the game's own, as an older build sends)   // (0x200: Display > Card text on; bits 10-12 its language, vf4_card_text's: an older build sends 0, English)
 	memcpy(b.data(), head, 8);
-	memcpy(b.data() + 8, board.maple.eeprom, 128);
-	memcpy(b.data() + 8 + 128, board.sram, 32768);
+	memcpy(b.data() + 8, eeprom ? eeprom : board.maple.eeprom, 128);
+	memcpy(b.data() + 8 + 128, sram ? sram : board.sram, 32768);
 	memcpy(b.data() + 8 + 128 + 32768, &board.aica.rtc_start, 4);
 	// (the battery RAM's arcade settings as the match plays them: first to 3 rounds, as VF1-VF3's online matches (tests'
 	// VF4_TEST_VS_ROUNDS=n, shorter matches for a run with many of them); a Rooms 2 room's stage rule (stage_select: 0 the
-	// game's own next stage, Random; 1 Selective; -1 the host's own setting). The host's own record untouched)
+	// game's own next stage, Random; 1 Selective; -1 the host's own setting); a round's time (round_time: 30, 45 or 60 s,
+	// a room's rule, else 45; 0 the host's own). The host's own record untouched)
 	static const int test_rounds = getenv("VF4_TEST_VS_ROUNDS") ? std::clamp(atoi(getenv("VF4_TEST_VS_ROUNDS")), 1, 5) : 0;
 	int v[naomi2::SETTING_COUNT];
 	if (naomi2::vf4_settings_read(board, b.data() + 8 + 128, v))
 	{
 		v[naomi2::MATCH_VS] = test_rounds ? test_rounds : ONLINE_VS_ROUNDS;
 		if (stage_select >= 0) v[naomi2::STAGE_SELECT] = stage_select ? 1 : 0;
+		if (round_time > 0) v[naomi2::TIME_VS] = round_time <= 30 ? 0 : round_time >= 60 ? 2 : 1;   // (a versus round's clock)
 		naomi2::vf4_settings_write(board, b.data() + 8 + 128, v);
 	}
 	return b;
@@ -143,6 +146,12 @@ int rounds_to_win(const Board &board)
 	return naomi2::vf4_settings_read(board, v) ? v[naomi2::MATCH_VS] : 0;
 }
 
+int round_time(const Board &board)
+{
+	int v[naomi2::SETTING_COUNT];
+	return naomi2::vf4_settings_read(board, v) ? 30 + 15 * v[naomi2::TIME_VS] : 0;
+}
+
 bool Adapter::game_loaded() const
 {
 	const std::vector<uint8_t> &rom = board.cart.rom;
@@ -182,6 +191,35 @@ void Adapter::count_match_end()
 		}
 }
 
+// A Rooms 2 room's run of wins in the fight, 10 Dec (as VF3's over the holder's bar, here the game's own): each match
+// is a session of its own from power-on, so Final Tuned's CHAMPION n WIN(S) started from nothing every time. Its
+// count (0x2925DC) and the champion's side (0x2925D4: 0 player 1, 1 player 2, whoever pressed Start first), found
+// comparing RAM through a run of wins and checked by setting them. Put in at the first round's Ready of a versus
+// fight whose count is still 0: from the game's RAM alone, so a rollback replays it alike; the game counts on from it
+void Adapter::champion_patch()
+{
+	if (champ_side < 0 || champ_wins <= 0 || champ_done) return;
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138 || memcmp(&rom[0x134], "BHX", 4) != 0) return;   // (Final Tuned's)
+	naomi2::Vf4Fight f;
+	if (!naomi2::vf4_fight_read(board, f)) return;
+	if (f.phase != 9 || f.rounds[0] != 0 || f.rounds[1] != 0 || !f.human[0] || !f.human[1]) return;
+	uint32_t n;
+	memcpy(&n, board.ram.data() + 0x2925DC, 4);
+	champ_done = 1;   // (the session's first versus only: a play-on's next is the game's own count, never put in again)
+	if (n != 0) return;
+	const uint32_t side = uint32_t(champ_side & 1), wins = uint32_t(std::min(champ_wins, 9999));
+	// (through the recompiler's watch, as every patch's (vf4_patch.cpp's ram_set): a raw write left the page out of
+	// an incremental save, a rollback over it putting the old bytes back on one side only)
+	auto set = [&](uint32_t off, uint32_t v) {
+		if (memcmp(board.ram.data() + off, &v, 4) == 0) return;
+		memcpy(board.ram.data() + off, &v, 4);
+		if (board.cpu.rec) board.cpu.rec->code_written(off, 4);
+	};
+	set(0x2925D4, side);
+	set(0x2925DC, wins);
+}
+
 bool Adapter::field_patches()
 {
 	const bool ws = naomi2::vf4_shape_patch(board, shape);
@@ -190,6 +228,14 @@ bool Adapter::field_patches()
 	naomi2::vf4_region_patch(board);
 	naomi2::vf4_red_face_patch(board, red_face);
 	naomi2::vf4_detail_patch(board, false);   // (Background detail: always Full online, the same code on both)
+	if (in_boot) return ws;   // (the boot: the blob's alone, the players' own from frame 0 (boot_key))
+	champion_patch();   // (a room's run of wins: the host's blob's)
+	if (test_stage >= 0)
+		if (const uint32_t at = naomi2::vf4_stage_at(board))
+		{
+			const int32_t v = test_stage;
+			memcpy(&board.ram[at], &v, 4);
+		}
 	if (cards_on) count_match_end();
 	if (cards_on) naomi2::vf4_cards_patch(board, cards);   // (the two players' cards, as each sent them)
 	if (cards_on) naomi2::vf4_ranking_patch(board, ranking);   // (the room's ranking matches)
@@ -222,6 +268,23 @@ std::string unesc(const std::string &t)
 		else o += t[i];
 	return o;
 }
+// (what another side sent, unescaped, as text to show: control bytes out, and any byte not part of a whole UTF-8
+// letter (a made-up extra's %XX can be anything: a line's end in the log, a NUL, half a letter in the panels))
+std::string shown_text(const std::string &t)
+{
+	std::string o;
+	for (size_t i = 0; i < t.size();)
+	{
+		const unsigned char c = static_cast<unsigned char>(t[i]);
+		const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+		bool whole = n > 0 && i + n <= t.size() && !(n == 1 && (c < 0x20 || c == 0x7F));
+		for (size_t k = 1; k < n && whole; k++) whole = (static_cast<unsigned char>(t[i + k]) & 0xC0) == 0x80;
+		if (!whole) { i++; continue; }
+		o.append(t, i, n);
+		i += n;
+	}
+	return o;
+}
 std::string base36(int v)
 {
 	static const char D[] = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -229,6 +292,13 @@ std::string base36(int v)
 	v = std::clamp(v, 0, 36 * 36 * 36 * 36 * 36 - 1);   // (5 letters at most: never the 14 or 18 of a look's code)
 	do { s.insert(s.begin(), D[v % 36]); v /= 36; } while (v);
 	return s;
+}
+// (at most n bytes, cut at a whole UTF-8 letter)
+std::string utf8_cut(const std::string &s, size_t n)
+{
+	if (s.size() <= n) return s;
+	while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) n--;
+	return s.substr(0, n);
 }
 int digit36(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : -1; }
 bool read36(const std::string &s, int &v)
@@ -243,8 +313,14 @@ bool read36(const std::string &s, int &v)
 std::string Adapter::encode(const std::string &profile, const Looks &looks, const Records &records, int shape, const naomi2::Vf4Card *card)
 {
 	std::string s;
-	for (char c : profile)
-		if (c != '|' && c != ',' && c >= 32 && c < 127 && s.size() < 12) s += c;
+	// (the profile's name whole, kana too: UTF-8, cut at a whole letter, 48 bytes at most as the other side keeps;
+	// escaped as a card's text is, %XX: the session passes plain ASCII only)
+	{
+		std::string p;
+		for (char c : utf8_cut(profile, 48))
+			if (uint8_t(c) >= 32 && uint8_t(c) != 127) p += c;
+		s += esc(p);
+	}
 	s += '|';
 	bool first = true;
 	if (shape >= 0 && shape < 36) s += "!" + base36(shape), first = false;   // (the picture shape chosen: both play it only if both chose it)
@@ -257,18 +333,26 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 		s += code;
 		first = false;
 	}
+	// ("#~": this build writes a card's name as typed (names_of); "#!": this profile's progress edited (unlocks.h): an
+	// older build reads each as a record it can't read, and skips it)
+	s += first ? "#~" : ",#~";
+	first = false;
+	for (const Record &r : records)
+		if (r.edited) { s += first ? "#!" : ",#!"; first = false; break; }
 	for (int f = 0; f < naomi2::VF4_FIGHTERS && f < 36; f++)
 	{
 		const Record &r = records[size_t(f)];
 		if (r.rank < 0 || r.rank >= 36 || r.wins + r.losses <= 0) continue;   // (none, or 0-0: 10th kyu 0-0 on the other side)
 		const std::string e = (first ? "#" : ",#") + base36(f) + base36(r.rank) + base36(r.wins) + "." + base36(r.losses);
-		if (s.size() + e.size() > EXTRA_MOST) break;   // (what doesn't fit: shown as 10th kyu 0-0)
+		// (what doesn't fit: shown as 10th kyu 0-0. To the long extra's end, room kept for "~1": every build of this
+		// version reads it whole, and a profile's name of kana, escaped, takes up to 144 of the first 255)
+		if (s.size() + e.size() > EXTRA_LONG - 8 - 3) break;
 		s += e;
 		first = false;
 	}
 	// past here only a build that reads it all: "~1", then the card
 	auto add = [&](const std::string &e) {
-		if (s.size() + 1 + e.size() > EXTRA_LONG) return;
+		if (s.size() + 1 + e.size() > EXTRA_LONG - 8) return;   // (room kept for own_extra's ",^x,&1" after: cut off past the session's 900 they were lost, code review 10 Dec)
 		s += (first ? "" : ",") + e;
 		first = false;
 	};
@@ -280,9 +364,9 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 		int promote = 0;
 		for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) if (card->fighters[size_t(f)].promote) promote |= 1 << f;
 		add("@p" + base36(promote));
-		if (!card->name.empty()) add("@n" + esc(card->name.substr(0, 20)));
-		if (!card->team.empty()) add("@t" + esc(card->team.substr(0, 20)));
-		if (!card->comment.empty()) add("@c" + esc(card->comment.substr(0, 24)));
+		if (!card->name.empty()) add("@n" + esc(clean_words(utf8_cut(card->name, 64))));   // (as typed, kana too: an older build keeps its first 20 bytes, upper case, spaces for kana)
+		if (!card->team.empty()) add("@t" + esc(clean_words(card->team.substr(0, 20))));
+		if (!card->comment.empty()) add("@c" + esc(clean_words(card->comment.substr(0, 24))));
 		for (int f = 0; f < naomi2::VF4_FIGHTERS && f < 36; f++)   // (titles: each kind's level, and the ninth)
 		{
 			const naomi2::Vf4CardTitles &t = card->titles[size_t(f)];
@@ -331,9 +415,10 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 	if (long_ok) *long_ok = false;
 	// (every fighter at 10th kyu 0-0 unless sent; Dural's never is: no progress of hers)
 	if (records) for (Record &r : *records) r = {0, 0, 0};
+	bool edited = false;
 	const size_t bar = extra.find('|');
 	if (bar == std::string::npos) return extra.empty();
-	profile = extra.substr(0, bar);
+	profile = shown_text(unesc(extra.substr(0, bar)));
 	// (a name of 12 letters at most, as the menu makes them: 48 bytes holds any 12, cut at a whole UTF-8 letter; a
 	// made-up extra's longer one stretched the card panels)
 	if (profile.size() > looks::MAX_NAME * 4)
@@ -377,7 +462,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			case 'e': if (read36(v, n)) card->emblem = std::clamp(n, 0, 174); break;
 			case 's': if (v.size() == 2 && digit36(v[0]) >= 0) card->title_show = std::clamp(digit36(v[0]), 0, 8) - 2, card->follow = v[1] == '1'; break;
 			case 'p': if (read36(v, n)) for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) card->fighters[size_t(f)].promote = (n >> f) & 1; break;
-			case 'n': card->name = unesc(v).substr(0, 20); break;
+			case 'n': card->name = utf8_cut(unesc(v), 64); break;
 			case 't': card->team = unesc(v).substr(0, 20); break;
 			case 'c': card->comment = unesc(v).substr(0, 24); break;
 			case 'l':
@@ -392,9 +477,16 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			continue;
 		}
 		if (item.size() == 2 && item[0] == '^') continue;   // (Display > Card text: peer_extra's)
+		if (item == "&1") continue;   // (a room's run of wins: host_blob_for's)
 		if (item.size() == 2 && item[0] == '!')   // (the picture shape)
 		{
 			if (shape) *shape = digit36(item[1]);
+			continue;
+		}
+		if (item == "#~") continue;   // (names_of's)
+		if (item == "#!")   // (the other side's progress edited: every record of its shown so)
+		{
+			if (records) edited = true;
 			continue;
 		}
 		if (!item.empty() && item[0] == '#')   // (a fighter's record)
@@ -403,7 +495,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			int f, r, w, l;
 			if (records && dot != std::string::npos && dot >= 4 && (f = digit36(item[1])) >= 0 && f < naomi2::VF4_FIGHTERS &&
 			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1), l))
-				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999)};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow)
+				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999), !unlocks::plausible(r, w)};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow; one no play could make: edited)
 			continue;
 		}
 		int f = -1;
@@ -411,6 +503,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 		if (looks::read_code(item, f, lk)) looks[size_t(f)] = lk;
 		else ok = false;   // (a code this build can't read: that fighter dressed as made, on both sides alike)
 	}
+	if (records && edited) for (Record &r : *records) r.edited = true;
 	for (const auto &[f, lb] : costume_b)
 		if (f >= 0 && f < naomi2::VF4_FIGHTERS) looks[size_t(f)].set_costume(1, lb);
 	for (const auto &[f, kv] : own)
@@ -438,24 +531,131 @@ int Adapter::text_of(const std::string &extra)
 void Adapter::host_blob_for(const std::string &extra, std::vector<uint8_t> &blob)
 {
 	const int guest = text_of(extra), host = own_card_text ? 1 + own_card_lang : 0;
-	if (guest < 0 || blob.size() < 8) return;
-	const int t = guest == host ? host : host == 0 ? guest : guest == 0 ? host : 1;
+	if (blob.size() < 8) return;
 	uint32_t h1;
 	memcpy(&h1, blob.data() + 4, 4);
-	h1 = (h1 & ~(0x200u | 7u << 10)) | (t > 0 ? 0x200u : 0u) | uint32_t(t > 0 ? (t - 1) & 7 : 0) << 10;
+	if (guest >= 0)
+	{
+		const int t = guest == host ? host : host == 0 ? guest : guest == 0 ? host : 1;
+		h1 = (h1 & ~(0x200u | 7u << 10)) | (t > 0 ? 0x200u : 0u) | uint32_t(t > 0 ? (t - 1) & 7 : 0) << 10;
+	}
+	// (10 Dec: and a room's run of wins, bit 15 on, bit 16 its side, bits 17-30 the run: only for a guest whose build
+	// puts it in too, "&1" in its extra; with an older one the match plays as before, on both sides alike)
+	h1 &= ~(0xFFFFu << 15);
+	if (champ_of(extra) && own_champ_side >= 0 && own_champ_wins > 0)
+		h1 |= 1u << 15 | uint32_t(own_champ_side & 1) << 16 | uint32_t(std::min(own_champ_wins, 9999)) << 17;
+	// (10 Dec: the shape played the wider of the two, so each player sees their own, the narrower one the middle of it
+	// (vf4play's match_view): the guest's in the blob when it's wider (the shapes go 4:3, 16:10, 16:9, 21:9). Any
+	// build's begin plays a blob's shape wider than 4:3 as it is. Each side its own shape can't be: docs/SHAPE-ONLINE.md)
+	{
+		std::string p;
+		Looks l;
+		int g = -1;
+		decode(extra, p, l, nullptr, &g);
+		if (g > int(h1 >> 4 & 15) && g < naomi2::SHAPE_COUNT) h1 = (h1 & ~(1u | 0xF0u)) | 1u | uint32_t(g) << 4;
+	}
 	memcpy(blob.data() + 4, &h1, 4);
+}
+// The cards' swear filter, 10 Dec (shang's ask: comments said over the bottom bar to everyone watching). Each word
+// (letters between spaces) looked at as typed to get past one: upper case, 0 1 3 4 5 7 8 @ $ ! + as the letters
+// they stand for, dots and dashes in it dropped, a letter held down taken once. Starred out whole when it holds one
+// of the first list anywhere, or is one of the second (short ones, kept to whole words: "class", "grape")
+std::string Adapter::clean_words(const std::string &text)
+{
+	static const char *const ANY[] = {"fuck", "fck", "phuck", "shit", "cunt", "niger", "niga", "nigr", "fagot", "faget", "retard",
+	                                  "whore", "slut", "bitch", "biatch", "pusy", "wanker", "twat", "dildo", "penis", "vagina", "ashole",
+	                                  "bastard", "cocksuck", "motherf", "jizz"};
+	static const char *const WHOLE[] = {"as", "ass", "arse", "fuk", "wank", "kys", "dick", "dik", "cock", "cok", "cum", "rape", "raped", "rapist", "spic", "chink",
+	                                    "kike", "trany", "tranny", "fag", "fags", "nig", "nigs", "porn", "tits", "tit", "piss", "stfu", "hoe",
+	                                    "hoes", "coon", "gook", "dyke", "nazi", "anal", "anus", "boob", "boobs", "puss"};
+	auto letter = [](char ch) -> char {
+		switch (ch)
+		{
+		case '0': return 'o';
+		case '1': case '!': return 'i';
+		case '3': return 'e';
+		case '4': case '@': return 'a';
+		case '5': case '$': return 's';
+		case '7': case '+': return 't';
+		case '8': return 'b';
+		default: return ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch >= 'a' && ch <= 'z' ? ch : 0;
+		}
+	};
+	std::string out = text;
+	for (size_t at = 0; at < out.size();)
+	{
+		if (out[at] == ' ') { at++; continue; }
+		size_t end = at;
+		while (end < out.size() && out[end] != ' ') end++;
+		std::string w, held;   // (the word as letters; and with a letter held down taken once)
+		for (size_t i = at; i < end; i++)
+			if (const char c = letter(out[i])) { w += c; if (held.empty() || held.back() != c) held += c; }
+		// (harmless words a root is inside, taken out first (10 Dec, a review's list): a Japanese name's -shita
+		// (Yamashita, Matsushita, Kinoshita, Morishita), shiitake, shinigami, saltwater, Scunthorpe; and "cook", whose
+		// held-down "cok" is a whole word below. As specific as can be: "shitass" still starred)
+		static const char *const SAFE[] = {"ashita", "ushita", "oshita", "ishita", "eshita", "shiitak", "shitak", "nigami", "twater", "scunth"};
+		static const char *const SAFE_WHOLE[] = {"cook", "cooks", "cooky", "cookie", "cookies"};
+		auto unsafe = [&](std::string s) {
+			for (const char *f : SAFE)
+				for (size_t k = s.find(f); k != std::string::npos; k = s.find(f, k + 1)) for (size_t j = 0; f[j]; j++) s[k + j] = '_';
+			return s;
+		};
+		const std::string ws = unsafe(w), hs = unsafe(held);
+		bool bad = false;
+		for (const char *b : ANY) bad = bad || hs.find(b) != std::string::npos || ws.find(b) != std::string::npos;
+		bool safe_whole = false;
+		for (const char *s : SAFE_WHOLE) safe_whole = safe_whole || w == s;
+		for (const char *b : WHOLE) bad = bad || (w == b && w != "as") || (held == b && w != "as" && !safe_whole);   // ("as" only as "ass" held down)
+		// (and each part between signs a word can be joined with (_ [ ] ( ) and the like, as card names have them: not
+		// the dots and dashes dropped above): "nice_ass" a whole "ass" in it)
+		for (size_t i = at; i < end && !bad;)
+		{
+			while (i < end && !letter(out[i]) && out[i] != '.' && out[i] != '-') i++;
+			std::string pw, ph;
+			for (; i < end && (letter(out[i]) || out[i] == '.' || out[i] == '-'); i++)
+				if (const char c = letter(out[i])) { pw += c; if (ph.empty() || ph.back() != c) ph += c; }
+			if (pw.empty() || pw == w) continue;
+			bool part_safe = false;
+			for (const char *sw : SAFE_WHOLE) part_safe = part_safe || pw == sw;
+			for (const char *bw : WHOLE) bad = bad || (pw == bw && pw != "as") || (ph == bw && pw != "as" && !part_safe);
+		}
+		if (bad)
+			for (size_t i = at; i < end; i++) out[i] = '*';
+		at = end;
+	}
+	return out;
+}
+
+// ("&1" in an extra: its build puts a room's run of wins in the fight, and stars out swear words: clean_words)
+bool Adapter::champ_of(const std::string &extra)
+{
+	const size_t bar = extra.find('|');
+	if (bar == std::string::npos) return false;
+	for (size_t at = extra.find("&1", bar); at != std::string::npos; at = extra.find("&1", at + 1))
+		if ((extra[at - 1] == '|' || extra[at - 1] == ',') && (at + 2 == extra.size() || extra[at + 2] == ',')) return true;
+	return false;
+}
+bool Adapter::names_of(const std::string &extra)
+{
+	const size_t bar = extra.find('|');
+	if (bar == std::string::npos) return false;
+	for (size_t at = extra.find("#~", bar); at != std::string::npos; at = extra.find("#~", at + 1))
+		if ((extra[at - 1] == '|' || extra[at - 1] == ',') && (at + 2 == extra.size() || extra[at + 2] == ',')) return true;
+	return false;
 }
 std::string Adapter::own_extra() const
 {
 	// (and Display > Card text: "^0" off, "^1".. on in that language; the match's worked out from both, not the host's)
 	std::string e = encode(own_profile, own_looks, own_records, own_shape, &own_card);
 	e += (e.back() == '|' ? "" : ",") + std::string("^") + base36(own_card_text ? 1 + std::clamp(own_card_lang, 0, 30) : 0);
+	e += ",&1";   // (10 Dec: a room's run of wins put in the fight: host_blob_for)
 	return e;
 }
 
 void Adapter::peer_extra(const std::string &extra)
 {
 	decode(extra, peer_profile, peer_looks, &peer_records, &peer_shape, &peer_card, &peer_long);
+	peer_profile = clean_words(peer_profile);   // (the name over the panels: this side's own, nothing of the match's)
 	peer_text = text_of(extra);
 	// (this side's own as the other side reads them: through the same code, so both dress the same; an older build
 	// keeps 320 letters of it)
@@ -480,6 +680,9 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 		Records r{};
 		naomi2::Vf4Card c;
 		decode(extras[pl], p, looks_of[pl], &r, nullptr, &c, nullptr, long_ok);   // (own colours only when both builds send them)
+		if (champ_of(extras[0]) && champ_of(extras[1]))   // (both builds star out swear words: either's, as an edited one might send them)
+			c.name = clean_words(c.name), c.team = clean_words(c.team), c.comment = clean_words(c.comment);
+		c.name_typed = names_of(extras[0]) && names_of(extras[1]);   // (both write it as typed, or both as before: the cards' bytes alike)
 		int most = -1;
 		c.fighter = 0;
 		for (int f = 0; f < naomi2::VF4_FIGHTERS; f++)
@@ -529,6 +732,7 @@ void put_card(std::vector<uint8_t> &o, const naomi2::Vf4Card &c)
 }
 constexpr size_t CARD_BYTES = 8 + 128 + 2 + 4 + 4 + 0xAC + TITLES_BYTES * naomi2::VF4_FIGHTERS + 1 + 4 + TITLES_BYTES + 8 * naomi2::VF4_FIGHTERS;
 constexpr size_t END_BYTES = 4;   // (Adapter's end_phase, end_in, end_who)
+constexpr size_t TAIL = 9;        // (a state's end: the own colours' count, the frame, champ_done)
 void get_card(const uint8_t *p, naomi2::Vf4Card &c)
 {
 	memcpy(&c.held, p, 4), memcpy(&c.repeat, p + 4, 4), p += 8;
@@ -570,6 +774,19 @@ std::vector<uint8_t> Adapter::played_blob(std::vector<uint8_t> blob) const
 		blob.insert(blob.end(), e.begin(), e.begin() + ptrdiff_t(n));
 	}
 	return blob;
+}
+
+uint64_t Adapter::boot_key(const std::vector<uint8_t> &blob, int shape)
+{
+	// (the blob's EEPROM, battery RAM, clock and flags, less the run of wins (bits 15-30: only a fight reads it), and
+	// the shape played)
+	uint64_t h = 0xCBF29CE484222325ull ^ uint64_t(shape & 0xFF);
+	for (size_t i = 0; i < std::min(blob.size(), BLOB_BYTES); i++)
+	{
+		const uint8_t b = i == 5 ? uint8_t(blob[i] & 0x7F) : i == 6 ? 0 : i == 7 ? uint8_t(blob[i] & 0x80) : blob[i];
+		h = (h ^ b) * 0x100000001B3ull;
+	}
+	return h;
 }
 
 bool Adapter::begin(const std::vector<uint8_t> &blob)
@@ -615,6 +832,9 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	card_text = (head[1] & 0x200) != 0;
 	card_lang = int(head[1] >> 10 & 7);
 	ranking = std::max(0, 2 - int(head[1] >> 13 & 3));
+	champ_side = (head[1] & 1u << 15) ? int(head[1] >> 16 & 1) : -1;
+	champ_wins = champ_side >= 0 ? int(head[1] >> 17 & 0x3FFF) : 0;
+	champ_done = 0;
 	text_state = {};
 	// (and the cards' W/L watch (count_match_end), part of each state the match hashes: from nothing, as on every side.
 	// Left as the last match ended it (phase 15, its fighters), a room's player who'd just played started the next match
@@ -635,10 +855,24 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	if (fresh_rec) fresh_rec();
 	if (booting) booting();
 	for (int i = 0; i < 4; i++) board.maple.buttons[i] = 0;
+	// (a boot kept from a session before with the same blob and shape: loaded, the boot not run; the session's check
+	// said otherwise: the whole boot, and none kept from before)
+	const uint64_t key = boot_key(blob, shape);
+	if (whole_next) kept_boots.clear();
+	whole_next = began_kept = false;
+	for (const KeptBoot &k : kept_boots)
+		if (k.key == key && board.load_state(k.state.data(), k.state.size()))
+		{
+			began_kept = true;
+			if (test_spoil) board.ram[0x10000] ^= 0x40;
+			if (rec_in_game) rec_in_game();
+			break;
+		}
+	in_boot = !began_kept;
 	frame = 0;   // (before the boot too: its field patches read it (the card text's every-30th), and the last match's count
 	             // was each side's own: a desync at frame 0)
 	// the boot, unseen, to the field the game's program is in RAM (the same field on both sides)
-	for (int f = 0; f < BOOT_MOST && !game_loaded(); f++)
+	for (int f = 0; f < BOOT_MOST && in_boot && !game_loaded(); f++)
 	{
 		if (run) run(true);
 		else
@@ -651,7 +885,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	// and on past the power-on's logos (NAOMI 2's, SEGA's, AM2's), unseen too, to the attract (Evolution's and Final
 	// Tuned's fight mode word 1, its phase 7): a room's match goes from the versus screen to the game, Start then its
 	// character select, never the machine's start (the same fields on both sides; the first VF4: no word, as before)
-	if (const uint32_t ph = naomi2::vf4_fight_phase_at(board); ph >= 12 && ph + 4 <= board.ram.size())
+	if (const uint32_t ph = naomi2::vf4_fight_phase_at(board); in_boot && ph >= 12 && ph + 4 <= board.ram.size())
 		for (int f = 0; f < 1200; f++)
 		{
 			uint32_t mode, phase;
@@ -666,6 +900,14 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 			}
 			if (booting && f % 30 == 29) booting();
 		}
+	if (in_boot)
+	{
+		in_boot = false;
+		std::erase_if(kept_boots, [&](const KeptBoot &k) { return k.key == key; });
+		if (kept_boots.size() >= 2) kept_boots.erase(kept_boots.begin());
+		kept_boots.push_back({key, {}});
+		board.save_state(kept_boots.back().state);
+	}
 	frame = 0;
 	if (const char *d = getenv("VF4_NET_DUMP"))   // (tests: the state the match starts from, to compare two sides')
 	{
@@ -691,25 +933,27 @@ void Adapter::save(std::vector<uint8_t> &state)
 	}
 	const uint32_t saved = uint32_t(board.colour_saved.size());
 	const size_t n = state.size();
-	state.resize(n + 8);
+	state.resize(n + TAIL);
 	memcpy(state.data() + n, &saved, 4);
 	memcpy(state.data() + n + 4, &frame, 4);
+	state[n + 8] = champ_done;
 }
 
 bool Adapter::load(const std::vector<uint8_t> &state)
 {
-	if (state.size() < 8) return false;
+	if (state.size() < TAIL) return false;
 	uint32_t saved;
-	memcpy(&saved, state.data() + state.size() - 8, 4);
+	memcpy(&saved, state.data() + state.size() - TAIL, 4);
 	const size_t extra = (cards_on ? 2 * CARD_BYTES + END_BYTES : 0) + size_t(saved) * 8;
-	if (state.size() < 8 + extra) return false;
-	memcpy(&frame, state.data() + state.size() - 4, 4);
-	const size_t board_n = state.size() - 8 - extra;
+	if (state.size() < TAIL + extra) return false;
+	memcpy(&frame, state.data() + state.size() - TAIL + 4, 4);
+	champ_done = state.back();
+	const size_t board_n = state.size() - TAIL - extra;
 	board.colour_saved.clear();
 	for (uint32_t i = 0; i < saved; i++)
 	{
 		uint32_t a, w;
-		const uint8_t *q = state.data() + state.size() - 8 - size_t(saved - i) * 8;
+		const uint8_t *q = state.data() + state.size() - TAIL - size_t(saved - i) * 8;
 		memcpy(&a, q, 4), memcpy(&w, q + 4, 4);
 		board.colour_saved[a] = w;
 	}

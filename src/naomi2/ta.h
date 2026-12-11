@@ -12,6 +12,7 @@
 #include "holly.h"
 #include "sched.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -23,6 +24,8 @@ namespace naomi2 {
 // marked after E. Bookkeeping only: nothing the machine does depends on it.
 struct VramPages
 {
+	// (one per tracker ever made: a copy's page marks only mean anything beside others from the same one)
+	uint64_t id = [] { static std::atomic<uint64_t> n{0}; return ++n; }();
 	uint32_t epoch = 1;
 	std::vector<uint32_t> gen = std::vector<uint32_t>(4096, 1);
 	// (and the save states', Board::save_state: each page's save generation when last written)

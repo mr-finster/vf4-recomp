@@ -119,37 +119,37 @@
 			position: absolute;
 			right: 24dp;
 			bottom: 60dp;   /* (where a toast sits: over the connection display) */
-			width: 470dp;
+			width: 350dp;   /* (smaller, 11 Dec: the testers found them big) */
 		}
 		#cards .ucard {
 			position: relative;
-			min-height: 92dp;
-			margin-top: 12dp;
-			border-radius: 12dp;
+			min-height: 68dp;
+			margin-top: 9dp;
+			border-radius: 10dp;
 			border: 2dp #2a3466;
 			background-color: #0b1026f2;
 		}
 		#cards .badge {
 			position: absolute;
-			left: 10dp; top: 10dp;
-			width: 72dp; height: 72dp;
-			border-radius: 10dp;
+			left: 8dp; top: 8dp;
+			width: 52dp; height: 52dp;
+			border-radius: 8dp;
 			decorator: vertical-gradient(#ffd23f #ff8f1f);
 			text-align: center;
 			color: #0b1026;
 		}
-		#cards .badge .big { padding-top: 4dp; font-size: 42dp; font-weight: 700; font-style: italic; line-height: 44dp; }
-		#cards .badge .small { font-size: 15dp; font-weight: 700; letter-spacing: 2dp; line-height: 17dp; text-transform: uppercase; }
-		#cards .badge .small.long { padding: 0 3dp; font-size: 11dp; letter-spacing: 0.5dp; line-height: 11dp; }   /* ("UPPER BODY", "OBERKÖRPER") */
-		#cards .badge.word .big { padding-top: 0; font-size: 19dp; line-height: 72dp; }   /* (a title: its name) */
-		#cards .text { margin-left: 96dp; margin-right: 16dp; padding: 9dp 0 12dp 0; }
-		#cards .label { font-size: 15dp; font-weight: 700; letter-spacing: 2.5dp; text-transform: uppercase; color: #ffd23f; }
-		#cards .title { margin-top: 1dp; font-size: 26dp; font-weight: 700; font-style: italic; line-height: 28dp; color: #ffffff; }
-		#cards .sub { margin-top: 2dp; font-size: 18dp; font-weight: 500; line-height: 21dp; color: #b8c4e6; }
+		#cards .badge .big { padding-top: 3dp; font-size: 30dp; font-weight: 700; font-style: italic; line-height: 32dp; }
+		#cards .badge .small { font-size: 11dp; font-weight: 700; letter-spacing: 1.5dp; line-height: 13dp; text-transform: uppercase; }
+		#cards .badge .small.long { padding: 0 2dp; font-size: 8dp; letter-spacing: 0.3dp; line-height: 8dp; }   /* ("UPPER BODY", "OBERKÖRPER") */
+		#cards .badge.word .big { padding-top: 0; font-size: 14dp; line-height: 52dp; }   /* (a title: its name) */
+		#cards .text { margin-left: 70dp; margin-right: 12dp; padding: 7dp 0 9dp 0; }
+		#cards .label { font-size: 11dp; font-weight: 700; letter-spacing: 2dp; text-transform: uppercase; color: #ffd23f; }
+		#cards .title { margin-top: 1dp; font-size: 19dp; font-weight: 700; font-style: italic; line-height: 21dp; color: #ffffff; }
+		#cards .sub { margin-top: 1dp; font-size: 14dp; font-weight: 500; line-height: 16dp; color: #b8c4e6; }
 		#cards .shine {   /* (a gold line along the foot) */
 			position: absolute;
-			left: 14dp; right: 14dp; bottom: 0;
-			height: 3dp;
+			left: 10dp; right: 10dp; bottom: 0;
+			height: 2dp;
 			decorator: horizontal-gradient(#ffd23f #ff8f1f00);
 		}
 		/* a notice that stays, in the middle (the game waits under it, dimmed): a card */

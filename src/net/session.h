@@ -50,6 +50,12 @@ struct Game
 	virtual void peer_extra(const std::string &) {}
 	// (the host, a guest's first hello in: the starting blob changed for it if need be, its size the same)
 	virtual void host_blob_for(const std::string &, std::vector<uint8_t> &) {}
+	// A game whose begin may start from a state kept from before, not its whole start (VF4's boot, kept), says so; the
+	// guest's READY carries its starting state's hash and this, and the host, its own begun, compares: unlike, and
+	// either side's kept, both start again whole (begin_whole, then begin): the host at once, the guest on a GO saying
+	// so, then its READY again, and the host starts only on that
+	virtual bool began_short() const { return false; }
+	virtual void begin_whole() {}
 	// A watched match's snapshot (watch.h, Snap): what this build's states are (a number its own: another build's, or
 	// another layout, never the same), 0 if they can't go to another process; the game's own to go with one (the host's,
 	// for its frame: VF2's sound bytes before it); and one from another process loaded (a watcher's, the host's state
@@ -205,6 +211,11 @@ private:
 	Stats stats_;
 	double now = 0, started = 0, last_heard = 0, last_sent = 0, last_hello = 0;
 	bool quiet = false, began = false, restart_clock = false;
+	uint64_t start_hash = 0;          // (the guest's: its starting state's, for READY)
+	bool start_short = false, go_whole = false;   // (the guest's begin a kept one; the host's: both to start again whole)
+	uint8_t start_round = 0;          // (the guest's: 1 once started again whole, its READY saying so)
+	uint64_t state_hash();            // (the game's state now, as the desync check hashes it)
+	void send_ready();
 
 	// the starting blob (the host's; the guest's as it comes, in chunks)
 	std::vector<uint8_t> start_blob;

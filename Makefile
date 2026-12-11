@@ -23,7 +23,7 @@ objs = $(patsubst %.cpp,$(OBJ)/%.o,$(1))
 CORE = src/sh4/sh4.cpp src/sh4/sh4_decode.cpp src/naomi2/board.cpp src/naomi2/romset.cpp src/naomi2/sched.cpp \
 	src/naomi2/onchip.cpp src/naomi2/holly.cpp src/naomi2/cart.cpp src/naomi2/sega5881.cpp \
 	src/naomi2/x76f100.cpp src/naomi2/maple.cpp src/naomi2/ta.cpp \
-	src/naomi2/aica.cpp src/arm7/arm7.cpp $(SOUND_SRC) src/naomi2/gdrom.cpp src/naomi2/vf4_patch.cpp src/naomi2/vf4_settings.cpp src/naomi2/naomi_eeprom.cpp
+	src/naomi2/aica.cpp src/arm7/arm7.cpp src/arm7/arm7_jit.cpp $(SOUND_SRC) src/naomi2/gdrom.cpp src/naomi2/vf4_patch.cpp src/naomi2/vf4_settings.cpp src/naomi2/naomi_eeprom.cpp
 
 # The recompiler (step 3) and SLJIT (BSD-2-Clause, third_party/sljit): C, built by the C++ compiler's driver
 REC = src/rec/sh4_rec.cpp src/rec/vf4_map.cpp src/rec/disc_maps.cpp src/rec/vf4tuned_map.cpp src/rec/vf4evo_map.cpp \
@@ -85,6 +85,12 @@ $(BIN)/relaytest: $(call objs,$(NET) tools/relaytest.cpp)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) -lpthread -o $@
 
+# watchpace: a watcher's pace simulated (src/net/watch.h's Spectator: the players' frames at their pace, the uploads
+# late, its sound queue as vf4play's): the frames held, how close together, the sound queue's least. No ROM, no network
+$(BIN)/watchpace: $(call objs,$(NET) tools/watchpace.cpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) -lpthread -o $@
+
 $(BIN)/vf4run: $(call objs,$(CORE) $(REC) tools/vf4run.cpp) $(SLJIT_OBJ) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) -o $@
@@ -114,7 +120,7 @@ $(OBJ)/third_party/rmlui/%.o: CXXFLAGS += $(RML_CFLAGS) $(FT_CFLAGS) $(SDL_CFLAG
 $(OBJ)/src/host/%.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
 # The menus (shared with VF1-VF3 Recomp: menu, i18n; this game's strings: text, lang/)
 HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
-	src/host/online.cpp src/host/online_room.cpp src/host/lan_list.cpp $(NETPLAY)
+	src/host/online.cpp src/host/online_room.cpp src/host/lan_list.cpp src/host/links.cpp $(NETPLAY)
 # The version (git describe: the online handshake's), and the lobby the room codes use (VF1-VF3 Recomp's tools/lobby):
 # its https address, .lobby-url's (one line, kept out of git) if unset, "none" for none (Online then offers only the
 # matches by address)
@@ -184,13 +190,21 @@ $(BIN)/updatetest: $(call objs,tools/updatetest.cpp)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS) -lpthread
 
+# linktest: the game's links from the Online page on the web (src/host/links.h, VF1-VF3 Recomp's): only exactly their
+# form taken; on Linux, a link handed from a second copy to the one running. No network, no window
+$(BIN)/linktest: $(call objs,src/host/links.cpp tools/linktest.cpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
 # The menus' tests, from this tree's sources: langtest (the strings' tables and fonts), datafoldertest, unlocktest,
-# updatetest
-test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest
+# updatetest, linktest; and armcheck --smc (the ARM7's compiled code on code that rewrites itself)
+test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/linktest $(BIN)/armcheck
 	$(BIN)/langtest
 	$(BIN)/datafoldertest
 	$(BIN)/unlocktest $(BIN)
 	$(BIN)/updatetest
+	$(BIN)/linktest $(BIN)
+	$(BIN)/armcheck --smc
 
 $(BIN)/gdinfo: $(call objs,src/naomi2/gdrom.cpp src/naomi2/romset.cpp tools/gdinfo.cpp) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)
@@ -200,12 +214,12 @@ $(BIN)/opcheck: $(call objs,src/sh4/sh4_decode.cpp tools/opcheck.cpp)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
-$(BIN)/armcheck: $(call objs,src/arm7/arm7.cpp tools/armcheck.cpp)
+$(BIN)/armcheck: $(call objs,src/arm7/arm7.cpp src/arm7/arm7_jit.cpp tools/armcheck.cpp) $(SLJIT_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
 # tools/sndcheck.cpp includes src/naomi2/aica_sound.cpp itself (with path counters)
-$(BIN)/sndcheck: $(call objs,tools/sndcheck.cpp)
+$(BIN)/sndcheck: $(call objs,tools/sndcheck.cpp) $(SLJIT_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 

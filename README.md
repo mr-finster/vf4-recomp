@@ -105,9 +105,9 @@ between those you have, and Game > Add a version finds more. Nothing in them is 
 **Data folder and portable mode:** on a Mac and Windows the game keeps its settings, saves, looks, progress and
 `log.txt` in its own folder (on a Mac, the folder the app is in), so they travel with it. Where that folder can't be
 written (Program Files, /Applications, a downloaded app macOS hasn't moved yet) it uses your user data folder
-instead (`%APPDATA%\VF4 Recomp`, `~/Library/Application Support/VF4 Recomp`) and says so once. A `portable.txt` or
+instead (`%APPDATA%\Virtua Fighter 4 Recomp`, `~/Library/Application Support/Virtua Fighter 4 Recomp`) and says so once. A `portable.txt` or
 `userdata.txt` beside the program chooses. Linux keeps everything in its folder when it has a `roms` folder, else in
-`~/.local/share/VF4 Recomp`.
+`~/.local/share/Virtua Fighter 4 Recomp`.
 
 > [!NOTE]
 > The Mac and Windows builds aren't signed. On macOS, open it once, close the message, then System Settings >
@@ -149,12 +149,14 @@ the game's camera. Only the picture changes, so the game plays exactly the same.
 
 - **Display:** picture shape (fit the window, 4:3, 16:10, 16:9 or 21:9), full screen, render scale (1x-6x, 2x by default),
   antialiasing (2x, 3x), renderer, window size, frame limit, smooth motion, V-Sync, HUD, screen filter (scanlines or
-  CRT), CRT colors, brightness, gamma, FPS, free camera, and the cards' style and text.
+  CRT), CRT colors, brightness, gamma, FPS, free camera, and the cards' style (their text is always in the menu's
+  language).
 - **Sound:** volume, with the music and the effects (voices, hits and the announcer) each set on their own.
 - **Game:** language (13), play style (PC: free play and straight into the game; Arcade: coins and the boot), Shun's
   red face, start again, log file, version, add a version, check for updates.
 - **Customize:** every fighter's look (see [Customize](#customize)).
-- **Progress:** each fighter's rank, title, items, wins and losses, by profile.
+- **Progress:** each fighter's rank, title, items, wins and losses, by profile; the profile's Card page (card name,
+  team, comment, title and emblem, with a preview of the card) and, on Final Tuned, its fight money.
 - **Arcade:** the game's own settings (difficulty, rounds, energy, time limit, stage select, continue), its test
   menu and a service credit.
 - **Controls:** each player's keys and pad buttons, and Set up buttons for sticks.
@@ -182,18 +184,22 @@ Its own row on the main menu, on every version, the first Virtua Fighter 4 inclu
 On the arcade, a VF.NET card carried a player's name, rank, title and record, and unlocked items as they played. Sega's
 servers are long gone, so this port keeps the cards on your computer, by profile.
 
+<p align="center"><img src="docs/card-example.png" alt="A player's card as the Card page shows it: name, team, rank, emblem, comment and most played fighters" width="480"></p>
+
 - **Ranks:** each fighter on each profile has their own, from 10th kyu up through 10th dan, then Evolution's and
   Final Tuned's titled ranks to Champion (覇王). A win against a person is 2 points and against the computer 1; a
   loss at a dan rank takes a point back, but never a rank.
 - **Items:** earned by playing. Each win earns one of the fighter's items, and so does each new rank. On Final
-  Tuned, 1st kyu opens the change moves' second option and 1st dan the VF1 model.
+  Tuned with a card the game also gives its own: arcade missions, challenge mode's coins and a versus's treasure,
+  and fight money, which buys items not earned yet in Customize. On Final Tuned, 1st kyu opens the change moves'
+  second option and 1st dan the VF1 model.
 - **Unlock cards** come up in the corner after each match: the new rank, the items and moves it brought.
 - **Player cards:** each player's profile name, the fighter's rank and record show in the game's own panels, on the
   select and under the energy bars, as a VF.NET card's did. Card style chooses how they look.
 - **Titles** (Evolution and Final Tuned): earned in versus matches where both players have a card, offline or online,
-  scored by play style as the arcade did, and shown on the fighter's plate. Progress > Title picks which one shows.
+  scored by play style as the arcade did, and shown on the fighter's plate. Progress > Card > Title picks which one shows.
 - **Card text in English:** the cards' Japanese ranks and titles, and Final Tuned's Challenge mode (its goals, notes
-  and results), drawn in English in the game's own frames. Display > Card text switches back to the arcade's Japanese.
+  and results), drawn in English in the game's own frames, always, offline and online.
 - **Cheats > All items open** opens everything in Customize at once. Progress still counts, so turning it off goes
   back to what's earned, with nothing lost.
 
@@ -206,9 +212,10 @@ files; it tells you if not.
 - **Quick match** finds an opponent on the same version, the nearest first.
 - **Create room** gives a code to share, and **Enter code** joins one. The winner stays on, the others wait in line
   and watch the match, and the room's creator sets its rules (Dural, stage select, whether the winner may change
-  fighter).
+  fighter, round time).
 - **Play by address** (Online > More) works without the lobby: on the same network, or over a VPN such as Tailscale.
-- Matches play the host's arcade settings. Each player's look, rank and card go with them.
+- Matches play the host's arcade settings, with 45-second rounds (or the room's round time). Each player's look,
+  rank and card go with them.
 
 ## How it works
 

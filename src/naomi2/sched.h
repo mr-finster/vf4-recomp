@@ -26,6 +26,7 @@ public:
 	// callback(remain, jitter) returns the cycles to the next run, or 0 for none
 	using Callback = std::function<int(int remain, int jitter)>;
 
+	static constexpr int SLICE = 448;   // cycles a CPU slice (sh4.cpp's, the reference's SH4_TIMESLICE)
 	int32_t next = 0;      // cycles to the next event (the CPU counts it down by 448 each slice)
 	uint64_t ffb = 0;
 

@@ -1,5 +1,5 @@
 // sndcheck: our AICA sound generator and DSP against the reference's, scenario by scenario.
-//   sndcheck REF.bin [--show N] [--quiet]
+//   sndcheck REF.bin [--show N] [--quiet] [--jit N] [--jit-fail]
 // REF.bin holds the reference's word streams for the scenarios of tools/sndcase.h (made by a local harness around
 // the reference's sound code, docs/step2-core.md). For each scenario we fill sound RAM the same way, run the same
 // register writes, reads and samples, and compare every output sample, every value read back, the sound RAM
@@ -83,14 +83,18 @@ struct Where { u32 op; u32 sample; const char *what; };
 
 int main(int argc, char **argv)
 {
-	if (argc < 2) { fprintf(stderr, "usage: sndcheck REF.bin [--show N] [--quiet]\n"); return 2; }
+	if (argc < 2) { fprintf(stderr, "usage: sndcheck REF.bin [--show N] [--quiet] [--jit N] [--jit-fail]\n"); return 2; }
 	int show = 5;
 	bool quiet = false;
+	int jit_after = 64;
+	bool jit_fail = false;
 	for (int i = 2; i < argc; i++)
 	{
 		std::string a = argv[i];
 		if (a == "--show" && i + 1 < argc) show = atoi(argv[++i]);
 		else if (a == "--quiet") quiet = true;
+		else if (a == "--jit" && i + 1 < argc) jit_after = atoi(argv[++i]);   // the DSP compiled after N passes (-1 never)
+		else if (a == "--jit-fail") jit_fail = true;   // every compile failing: tried once a program, then interpreted
 	}
 	FILE *f = fopen(argv[1], "rb");
 	if (!f) { perror(argv[1]); return 2; }
@@ -101,6 +105,9 @@ int main(int argc, char **argv)
 	snd.regs = regs;
 	snd.aram = &aram;
 	snd.init();
+	if (!getenv("VF4_DSP_NOJIT"))
+		snd.dsp_jit_after = jit_after;
+	snd.dsp_jit_fail = jit_fail;
 
 	u32 head[3];
 	if (fread(head, 4, 3, f) != 3 || head[0] != 0x31444E53)
@@ -194,6 +201,12 @@ int main(int argc, char **argv)
 			}
 		}
 		scenarios++;
+	}
+	if (jit_fail)
+	{
+		// each program tried once at most, then interpreted (not tried again every pass)
+		printf("compiles tried %llu, programs %llu\n", (unsigned long long)snd.dsp_jit_tries, (unsigned long long)snd.dsp_changes);
+		if (snd.dsp_jit_tries > snd.dsp_changes) bad++;
 	}
 	printf("%llu scenarios, %llu samples, %llu reads, %llu words compared: %llu scenarios differ\n",
 	       (unsigned long long)scenarios, (unsigned long long)total_samples, (unsigned long long)total_reads,
