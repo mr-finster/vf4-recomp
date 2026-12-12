@@ -14,6 +14,29 @@ are in order, and the ones marked **(the maintainer)** are the maintainer's to d
 - **(the maintainer)** The trailer (`build/trailer/out/rough13.mp4`, the approved cut) uploaded to YouTube; its video ID for
   the site.
 
+## 0b. The checks, on the commit to be tagged (every release, a prerelease too)
+
+Why this section is here: rc2 shipped with cards showing online for nobody (12 Dec). Every check had passed, because
+every check started the game on a fresh data folder, the one state players are never in after their first start, and
+because the online checks only asked whether the two sides agreed, not whether what they agreed on was right. So:
+
+1. **`make test`**, and the reference gate (the four reference runs identical, the stress clean).
+2. **`tools/mac/online-battery.sh ROMS LOBBY`**: every step fresh and lived in, cards steps fail if the game didn't
+   take the cards, and its canary (rc2's fault put back) must fail. "BATTERY PASSED" or no release.
+3. **`tools/mac/card-matrix.sh ROMS LOBBY OUT`**, and every sheet looked at, not only results.txt: who has a card
+   (both, each one, neither), lived-in and fresh folders, Evolution, a Quick match, the card text's languages.
+3b. **`tools/mac/customize-memory.sh ROMS OUT`**: Customize opened and closed, the game played on: the memory given
+   back (under 3 GB at the end), and its canary (the boards kept, VF4PLAY_NO_REST=1) still over 4.5 GB.
+4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
+   on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
+5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder
+   the last release made and played in (settings.ini, looks.ini, the saves, as a player upgrading has them): it
+   starts, the profile, looks and progress are there, and an offline versus and an online match show what they did
+   in the last release. Keep that copy outside git (it holds the game's saves).
+6. **What a check asserts.** A check that only compares two things with each other (two players, two runs) also
+   needs one thing that says the result is right: a value read back, or a picture looked at. When a bug gets past
+   the checks, the fix isn't done until a check fails without it (the battery's canary is that for rc2's).
+
 ## 1. The code
 
 1. Merge the work into `main` and push.
@@ -50,6 +73,10 @@ New release from the tag, titled `Virtua Fighter 4 Recomp v1.0.0`, with the four
 those names. A beta is marked as a pre-release; **v1.0.0 is not:** the site's buttons link to
 `releases/latest/download/...`, and GitHub's "latest" skips pre-releases, so they would 404. Check for updates
 offers pre-releases only to builds that are pre-releases themselves.
+
+**The notes carry screenshots** (every release, from rc3 on: the maintainer's rule): one for each thing that changed
+or is new and can be seen, taken from the build being released, placed with its line. What can't be seen (a log
+line, a crash fixed) has none. They're attached to the release, not kept in the tree.
 
 **(the maintainer)** Then make the repository public (Settings > General > Danger Zone > Change visibility): the site, the
 README and the trailer link to it.

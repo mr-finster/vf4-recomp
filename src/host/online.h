@@ -231,7 +231,7 @@ public:
 	void set_room2_file(const std::string &path) { r2_file = path; }   // (the data folder's room2.txt: a rejoin after a crash)
 	void set_room2_test(const std::string &state_json, const std::string &code = "KXQ4M7");   // (menutest: a member in a made-up state)
 	bool room2_test_state(const std::string &state_json, double known_at);   // (menutest: a state as the lobby's, in order or not: true if applied)
-	std::string room2_test_ready;   // (tests, the game's ROOM2_READY hook: "now" Start 1 s into getting ready, "esc" Esc then (AWAY), "away" AWAY once in, "toggle" the room page's READY button 6 s in and again 24 s later)
+	std::string room2_test_ready;   // (tests, the game's ROOM2_READY hook: "now" Start 1 s into getting ready, "esc" Esc then (AWAY), "away" AWAY once in, "toggle" the room page's READY button 6 s in and again 24 s later, "toggle1" 1 s in: a mash)
 	const std::string &room2_tried_code() const { return r2_tried; }   // (a Rooms 2 room entered that didn't get going: its code, Try again's)
 	// (the room's link gathered again this long after it last was, between seats: the relay's login lasts the lobby's TURN
 	// TTL, 6 h; tests set it short by the game's ROOM2_REGATHER_S hook)
@@ -283,6 +283,9 @@ public:
 	// A listed room's name as the lobby lists it (its own, or "<HOST>'S ROOM" if the lobby's word filter wouldn't show it)
 	const std::string &listed_as_name() const { return listed_as; }
 	int rooms_state() const { return rooms_said; }   // (-1 not asked yet, 0 asking, 1 have, 2 couldn't reach the lobby, 3 no rooms there, 4 no lobby)
+	// (a Rooms 2 room entered from the list with its match on: full (its Players in the room), the match is watched
+	// instead, as the web page's WATCH does: said after room2_enter, forgotten by the next room entered)
+	void full_watches(const std::string &watch_code) { full_watch = watch_code; }
 	bool lobby_watches() const { return lobby_watch_on; }   // (the lobby's last word: watching on; an older lobby's none)
 	int rooms_version() const { return rooms_seen; }   // (the list, or whether the lobby was reached, changed: the browser made again)
 	// (tests: a list made up, as a lobby with watching gives; or without it, or with rooms off: said 3)
@@ -361,6 +364,7 @@ private:
 	vfnet::Config config(const OnlineSettings &s) const;
 	bool open_host(tr::line &error);
 	OnlineSettings started_with;
+	std::string full_watch;   // (full_watches)
 	uint32_t room_turns = 0;   // (room_serial)
 	vfnet::Link &the_link() { return room ? static_cast<vfnet::Link &>(*room) : static_cast<vfnet::Link &>(*link); }
 

@@ -143,6 +143,7 @@ bool Book::get(int fighter, int costume, Set &out)
 		{
 			if (auto q = std::find(asked_.begin(), asked_.end(), key); q != asked_.end()) asked_.erase(q);
 			asked_.push_front(key);   // (the newest first: the one on the screen now, even if asked for before)
+			rest_ = false;            // (Customize is looked at again: the board kept)
 			if (!th_.joinable()) th_ = std::thread([this] { run(); });
 		}
 		if (it != sets_.end()) out = it->second, partial = true;
@@ -169,6 +170,7 @@ bool Book::want_under(int fighter, int costume, const Vf4Look &look)
 			if (q != asked_under_.end()) asked_under_.erase(q);
 			asked_under_.push_front({key, at});   // (the newest first; a few kept: items only hovered over are left)
 			asked = true;
+			rest_ = false;
 		}
 		while (asked_under_.size() > 8) asked_under_.pop_back();
 		if (asked && !th_.joinable()) th_ = std::thread([this] { run(); });
@@ -184,6 +186,7 @@ void Book::background(std::vector<int> keys, std::vector<std::pair<int, int>> un
 		later_.assign(keys.begin(), keys.end());
 		later_under_.clear();
 		stopped_ = keys.empty() && unders.empty();   // (and the background's piece in hand left)
+		if (!stopped_) rest_ = false;
 		if (hair_eyes_)
 			for (const auto &[key, at] : unders) later_under_.push_back({key, at});
 		if ((later_.empty() && later_under_.empty()) || th_.joinable()) { cv_.notify_all(); return; }
@@ -195,6 +198,7 @@ void Book::warm()
 {
 	{
 		std::lock_guard<std::mutex> g(m_);
+		rest_ = false;   // (wanted again)
 		if (warm_) return;
 		warm_ = true;
 		if (!th_.joinable()) th_ = std::thread([this] { run(); });
@@ -206,6 +210,16 @@ bool Book::made(int key) const
 {
 	const auto it = sets_.find(key);
 	return it != sets_.end() && !it->second.partial;
+}
+
+void Book::rest()
+{
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (!th_.joinable() || rest_) return;
+		rest_ = true;
+	}
+	cv_.notify_all();
 }
 
 bool Book::urgent() const
@@ -270,11 +284,14 @@ void Book::run()
 	for (;;)
 	{
 		int key = -1, at = -1;   // (at: an item's masks, Set::under; -1 the swatches)
+		std::unique_ptr<vf4preview::Preview> resting;   // (the board being let go: ended outside the lock)
 		{
 			std::unique_lock<std::mutex> g(m_);
 			if (pv_) pv_->hold(true);   // (nothing to do: no work on its board)
-			cv_.wait(g, [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_); });
+			cv_.wait(g, [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_) || (rest_ && pv_); });
 			if (quit_) return;
+			// (rest(): the board let go, once what was asked for before it is done; anything asked for since keeps it)
+			if (rest_ && asked_.empty() && asked_under_.empty() && later_.empty() && later_under_.empty()) rest_ = false, resting = std::move(pv_), warm_ = false;
 			// what's next: the shown fighter's swatches, then its item masks (the look on the screen); then the others
 			// asked for (fighters passed on the way to it), newest first; then the background's
 			auto under_of = [](std::deque<Under> &q, const std::function<bool(const Under &)> &f) {
@@ -312,6 +329,12 @@ void Book::run()
 			if (key >= 0 && at >= 0 && made(key) && sets_[key].under.count(at)) continue;
 			left_ = false;
 			job_ = key;
+		}
+		if (resting)
+		{
+			resting.reset();
+			fprintf(stderr, "swatches: the board let go, nothing asked of it\n");
+			continue;
 		}
 		if (!pv_)
 		{

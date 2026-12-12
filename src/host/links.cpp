@@ -14,6 +14,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 #else
 #include <csignal>
 #include <sys/stat.h>
@@ -326,6 +327,58 @@ bool take(const std::string &data, std::string &url)
 	if (old) return false;   // (handed to a copy that closed before it took it: not acted on now, at another start)
 	Link l;
 	return parse(url, l);
+}
+
+int copy_place(const std::string &data)
+{
+#ifdef _WIN32
+	// (a named mutex each place, by the folder: let go of by Windows when its copy ends, however it ends)
+	std::string low = data;
+	for (char &c : low) c = c == '/' ? '\\' : char(tolower(uint8_t(c)));
+	const size_t h = std::hash<std::string>{}(low);
+	for (int n = 1; n <= MAX_COPIES; n++)
+	{
+		wchar_t name[96];
+		swprintf(name, sizeof name / sizeof name[0], L"Local\\VF4Recomp-copy-%016llx-%d", (unsigned long long)h, n);
+		HANDLE m = CreateMutexW(nullptr, FALSE, name);
+		if (!m) return n;   // (no mutex to be had: never a reason not to start)
+		const DWORD w = WaitForSingleObject(m, 0);
+		if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return n;   // (kept: the handle's the process's to its end)
+		CloseHandle(m);
+	}
+	return 0;
+#else
+	(void)data;
+	return 1;
+#endif
+}
+
+std::string started_by()
+{
+#ifdef _WIN32
+	const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE) return {};
+	const DWORD me = GetCurrentProcessId();
+	DWORD parent = 0;
+	PROCESSENTRY32W e{};
+	e.dwSize = sizeof e;
+	for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+		if (e.th32ProcessID == me) { parent = e.th32ParentProcessID; break; }
+	std::string name;
+	e.dwSize = sizeof e;
+	for (BOOL ok = parent ? Process32FirstW(snap, &e) : FALSE; ok; ok = Process32NextW(snap, &e))
+		if (e.th32ProcessID == parent)
+		{
+			char utf8[MAX_PATH * 3] = {};
+			WideCharToMultiByte(CP_UTF8, 0, e.szExeFile, -1, utf8, sizeof utf8 - 1, nullptr, nullptr);
+			name = utf8;
+			break;
+		}
+	CloseHandle(snap);
+	return name;   // (empty: the parent's gone already, as a copy started again's is)
+#else
+	return {};
+#endif
 }
 
 } // namespace links

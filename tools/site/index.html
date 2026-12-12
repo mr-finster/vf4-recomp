@@ -78,6 +78,8 @@ main{--s:1; position:relative; z-index:1; width:100%; min-width:0; margin-block:
 
 .name{font-weight:800; letter-spacing:-.03em; line-height:1.04; text-wrap:balance; font-size:clamp(2.1rem,5.6vw,3.3rem);
   margin-top:calc(-130px * var(--s)); position:relative; z-index:4; animation:riseIn .7s cubic-bezier(.2,.7,.3,1) .45s backwards}
+.sets{position:relative; z-index:4; font-size:1.02rem; font-weight:600; letter-spacing:.02em; margin-top:.5rem; opacity:.92; animation:fadeIn 1s ease .5s backwards}
+.sets i{font-style:normal; color:var(--dim); margin:0 .45em}
 .ver{position:relative; z-index:4; color:var(--dim); font-size:.85rem; margin-top:.45rem; animation:fadeIn 1s ease .6s backwards}
 .cta{position:relative; z-index:5; margin-top:1.3rem; display:flex; gap:.7rem; justify-content:center; flex-wrap:wrap;
   animation:riseIn .7s cubic-bezier(.2,.7,.3,1) .55s backwards}
@@ -312,6 +314,7 @@ dialog .x:hover{background:rgba(255,255,255,.2)}
 
 
   <h1 class="name">Virtua Fighter 4</h1>
+  <p class="sets">VF4 <i>&middot;</i> Evolution <i>&middot;</i> Final Tuned</p>
   <p class="ver">Recomp %VERSION% &middot; %DATE%</p>
 
   <div class="cta" id="cta">

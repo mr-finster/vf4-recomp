@@ -63,6 +63,9 @@ public:
 	void background(std::vector<int> keys, std::vector<std::pair<int, int>> unders);
 	// The board booted now (the menu opened), so the first fighter asked for doesn't wait its boot
 	void warm();
+	// The board let go once there's nothing asked of it (Customize not looked at for a while: a whole second machine's
+	// memory given back); the next thing asked for, or warm(), boots one again. What's made stays, and the cache
+	void rest();
 	// Whether one's being made now (the screen's "Matching the colors" note), and a count that goes up as each is done
 	bool busy() const { return busy_.load(); }
 	uint64_t done() const { return done_.load(); }
@@ -88,6 +91,7 @@ private:
 	std::deque<int> later_;          // (background(): its fighters, and its item masks below)
 	std::deque<Under> later_under_;
 	bool warm_ = false;              // (warm(): the board's boot asked for)
+	bool rest_ = false;              // (rest(): the board to be let go when the work's done)
 	int kind_ = 0;                   // (the work in hand: 0 the shown fighter's, 1 another asked for, 2 the background's)
 	int job_ = -1;                   // (and its fighter and costume: left, unless it's the background's, once another's shown)
 	bool left_ = false;              // (it was left for something asked for: urgent())

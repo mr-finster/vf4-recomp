@@ -186,6 +186,9 @@ struct RoomMember
 	bool ready_sent = false;
 	double ready_auto_at = 0;       // (tests: the game's ROOM2_READY hook's press, VF3_/VF1_/VF2_ROOM2_READY)
 	bool test_away_done = false;    // (tests: ROOM2_READY=away, AWAY once a member)
+	double test_toggle_first = 0;   // (tests: ROOM2_READY=toggle, when this room's state first came, and its presses so far)
+	int test_toggle_presses = 0;
+	double entered_at = -1e9;       // (when the room was entered: the READY button not turned off by the press that came in, pressed twice)
 	double regather_at = 0;         // (the link's addresses gathered again (the relay's login past its hours, or a seat that
 	                                // didn't get going): not before this)
 	int no_relay_tries = 0;         // (the link gathered again for a relay it hasn't got: each try the next one twice as late, capped)

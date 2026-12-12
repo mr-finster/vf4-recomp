@@ -341,6 +341,8 @@ std::string vf4_card_shown(const std::string &text, bool comment);
 // a full-width hiragana or katakana (and ー ・) 2. Its bytes, -1 if a letter isn't one of them
 constexpr int VF4_CARD_NAME_BYTES = 19;
 int vf4_card_name_bytes(const std::string &utf8);
+int vf4_card_comment_bytes(const std::string &utf8);   // (a comment's: the same letters but the borrowed ASCII ones, -1)
+constexpr int VF4_CARD_TEAM_BYTES = 20, VF4_CARD_COMMENT_BYTES = 24;   // (a team's and a comment's bytes in the game)
 bool vf4_card_name_letter(uint32_t code);   // (one a card name can hold)
 std::string vf4_card_name_shown(const std::string &utf8);   // (as the card shows it: what it can't hold as spaces)
 bool vf4_cards_supported(const Board &board);
@@ -348,6 +350,8 @@ int vf4_cards_format(const Board &board);   // (the version's card: 4 Final Tune
 void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram = nullptr /* main RAM: the game's rank table */);
 // Call every field (outside lockstep: offline only); true while it's in force (Final Tuned, the game in place)
 bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2]);
+void vf4_cards_boot_patch(Board &board);
+void vf4_cards_none_patch(Board &board);   // (a match with no cards: the readers out of use, each frame)   // (an online match's boot: the readers in use, the cards not yet)
 // Final Tuned's own item awards, offline (docs/ITEMS-RESEARCH.md). vf4_card_item_bit: the card's bit for fighter f's
 // item (the game's table, read from RAM), -1 none (not one a card can hold, or not Final Tuned). vf4_card_awards: the
 // items the game itself gives fighter f with a card and no server (challenge coins and what comes after them, the

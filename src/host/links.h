@@ -28,6 +28,13 @@ std::string register_scheme();
 bool hand_over(const std::string &data, const std::string &url);
 void running(const std::string &data);       // (this copy is the one running: links handed to it)
 void stopped(const std::string &data);
+// Copies of the program running at once on a data folder: MAX_COPIES at most (Windows; a report of dozens started at
+// once, 12 Dec). This copy's place among them, 1 up, held till it ends; 0 with none free: the copy ends at once,
+// before it touches the data folder. Elsewhere always 1.
+constexpr int MAX_COPIES = 4;
+int copy_place(const std::string &data);
+// What started this copy (Windows: the parent process's program, "explorer.exe"; elsewhere empty): said in the log
+std::string started_by();
 bool take(const std::string &data, std::string &url);   // (a link handed to this copy, now and then)
 
 } // namespace links

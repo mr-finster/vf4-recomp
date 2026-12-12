@@ -1211,16 +1211,6 @@ const CardsAt *cards_at(const Board &board)
 
 bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr; }
 
-std::string vf4_card_shown(const std::string &text, bool comment)
-{
-	std::string o;
-	for (const char ch : text)
-	{
-		const unsigned char c = comment ? (unsigned char)ch : (unsigned char)toupper((unsigned char)ch);
-		o += c >= 0x20 && c < 0x7F && !(comment && strchr(BORROWED, c)) ? char(c) : ' ';
-	}
-	return o;
-}
 namespace {
 // (the next UTF-8 letter at i: its code, i past it; a broken one 0xFFFD, one byte)
 uint32_t next_utf8(const std::string &s, size_t &i)
@@ -1238,17 +1228,22 @@ uint32_t next_utf8(const std::string &s, size_t &i)
 	i += size_t(n) + 1;
 	return v;
 }
-// (a kana's two EUC bytes; 0 if none)
+// (a letter's two EUC bytes in the game's font, JIS X 0208's: the kana, the signs (★ ♪), full-width letters and kanji;
+// 0 if it has none. Kana only before 12 Dec: testers asked for the stars and kanji their arcade cards had)
+struct Jis { uint16_t unicode, euc; };
+const Jis JIS[] = {
+#include "jis0208.inc"
+};
 uint16_t euc_of(uint32_t c)
 {
-	if (c >= 0x3041 && c <= 0x3093) return uint16_t(0xA4A1 + (c - 0x3041));   // (hiragana ぁ-ん)
-	if (c >= 0x30A1 && c <= 0x30F6) return uint16_t(0xA5A1 + (c - 0x30A1));   // (katakana ァ-ヶ)
-	if (c == 0x30FC) return 0xA1BC;   // ー
-	if (c == 0x30FB) return 0xA1A6;   // ・
-	return 0;
+	if (c < 0x80 || c > 0xFFFF) return 0;
+	const Jis *end = JIS + sizeof JIS / sizeof JIS[0];
+	const Jis *at = std::lower_bound(JIS, end, c, [](const Jis &j, uint32_t v) { return j.unicode < v; });
+	return at != end && at->unicode == c ? at->euc : 0;
 }
-// the name's bytes on the card (to 19, a kana that doesn't fit left off; a letter it can't hold a space)
-std::string card_name_euc(const std::string &utf8)
+// a card's text in the game's bytes (to max of them, a two-byte letter that doesn't fit left off; a letter the font
+// hasn't a space; upper: ASCII letters in capitals, as the game's own team names)
+std::string card_euc(const std::string &utf8, size_t max, bool upper)
 {
 	std::string o;
 	for (size_t i = 0; i < utf8.size();)
@@ -1256,19 +1251,24 @@ std::string card_name_euc(const std::string &utf8)
 		const uint32_t c = next_utf8(utf8, i);
 		if (const uint16_t e = euc_of(c))
 		{
-			if (o.size() + 2 > size_t(VF4_CARD_NAME_BYTES)) break;
+			if (o.size() + 2 > max) break;
 			o += char(e >> 8), o += char(e & 0xFF);
 		}
 		else
 		{
-			if (o.size() + 1 > size_t(VF4_CARD_NAME_BYTES)) break;
-			o += c >= 0x20 && c < 0x7F ? char(c) : ' ';
+			if (o.size() + 1 > max) break;
+			o += c >= 0x20 && c < 0x7F ? char(upper ? toupper(int(c)) : int(c)) : ' ';
 		}
 	}
 	return o;
 }
+// the name's bytes on the card (to 19)
+std::string card_name_euc(const std::string &utf8) { return card_euc(utf8, size_t(VF4_CARD_NAME_BYTES), false); }
 } // namespace
 
+// (the letters a name, team or comment may have: ASCII and all the game's font has, JIS X 0208's: the kana, the signs
+// (★ ♪), full-width letters and kanji. The menus draw them from Noto Sans JP's Medium, which carries the same set,
+// tools/fonts/subset.py)
 bool vf4_card_name_letter(uint32_t code) { return (code >= 0x20 && code < 0x7F) || euc_of(code) != 0; }
 
 int vf4_card_name_bytes(const std::string &utf8)
@@ -1293,6 +1293,26 @@ std::string vf4_card_name_shown(const std::string &utf8)
 		o += vf4_card_name_letter(c) ? utf8.substr(at, i - at) : std::string(" ");
 	}
 	return o;
+}
+
+// (a team or comment as the game shows it: as typed, a letter its font hasn't a space; a comment's borrowed ASCII
+// letters spaces too)
+std::string vf4_card_shown(const std::string &text, bool comment)
+{
+	std::string o;
+	for (size_t i = 0; i < text.size();)
+	{
+		const size_t at = i;
+		const uint32_t c = next_utf8(text, i);
+		o += vf4_card_name_letter(c) && !(comment && c < 0x80 && strchr(BORROWED, int(c))) ? text.substr(at, i - at) : std::string(" ");
+	}
+	return o;
+}
+
+int vf4_card_comment_bytes(const std::string &utf8)
+{
+	for (const char ch : utf8) if (ch && strchr(BORROWED, ch)) return -1;
+	return vf4_card_name_bytes(utf8);
 }
 
 int vf4_cards_format(const Board &board) { const CardsAt *a = cards_at(board); return a ? a->format : 0; }
@@ -1567,6 +1587,27 @@ void vf4_missions_patch(Board &board, bool on)
 	}
 }
 
+// (an online match's boot: the card readers in use for both players, before the players' cards are known (theirs from
+// frame 0: vf4_cards_patch). The game takes the save's Card switches as it starts, and they're off in every save but a
+// first start's (vf4_card_patch): without this the cards were never read online, 12 Dec, testers')
+void vf4_cards_boot_patch(Board &board)
+{
+	const CardsAt *at = cards_at(board);
+	if (!at || !vf4_network_patch(board)) return;
+	const uint8_t use = 1;
+	for (int p = 0; p < 2; p++) ram_set(board, at->card_use + uint32_t(p), &use, 1);
+}
+
+// (an online match with no card on either side: the readers out of use again from its first frame, as a save's
+// switches had them before the boot's patch above, so the select draws no empty card frames)
+void vf4_cards_none_patch(Board &board)
+{
+	const CardsAt *at = cards_at(board);
+	if (!at || !vf4_network_patch(board)) return;
+	const uint8_t use = 0;
+	for (int p = 0; p < 2; p++) ram_set(board, at->card_use + uint32_t(p), &use, 1);
+}
+
 bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 {
 	const CardsAt *at = cards_at(board);
@@ -1813,7 +1854,8 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		if (a.teams)
 		{
 			uint8_t team[21];
-			card_text(team, c.team, sizeof team);
+			memset(team, 0, sizeof team);
+			{ const std::string e = card_euc(c.team, sizeof team - 1, false); memcpy(team, e.data(), e.size()); }
 			ram_set(board, a.teams + 21u * p, team, sizeof team);
 		}
 		// follow: on the select, before the pick, the card's fighter (which the cursor's held to) moved by the stick
@@ -1895,10 +1937,11 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 			memcpy(&ptr, r + MSG_TABLE + 20u * uint32_t(ID[p]) + 8, 4);
 			if (ptr != (0x0C000000u | PLACE[p])) continue;   // (not the table looked for)
 			uint8_t s[MAX + 1] = {};
-			for (size_t i = 0; i < c.comment.size() && i < size_t(MAX); i++)
-			{
-				const unsigned char ch = (unsigned char)c.comment[i];
-				s[i] = ch >= 0x20 && ch < 0x7F && !strchr(BORROWED, ch) ? ch : ' ';
+			{   // (the game's letters, kana and kanji with them; the borrowed ASCII ones kept out, as before)
+				std::string own = c.comment;
+				for (char &ch : own) if (strchr(BORROWED, ch) && ch) ch = ' ';
+				const std::string e = card_euc(own, size_t(MAX), false);
+				memcpy(s, e.data(), e.size());
 			}
 			ram_set(board, PLACE[p], s, sizeof s);
 			// (only in the fight's intro: the round's frames gone still 0 (Final Tuned 0x29256C, Evolution's disc

@@ -83,6 +83,46 @@ static constexpr const char *UPDATE_REPO = "vf4-recomp";
 #endif
 
 #include "crash_log.h"
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+#include <cstdint>
+#include <cstdio>
+// The memory this copy holds, in MB (0: not known), for the log's line once a minute, so a tester's log shows whether
+// it climbs. own_mb: the program's alone (Windows' Private in Resource Monitor; the Mac's footprint, Activity Monitor's
+// Memory; Linux's own pages in RAM and swapped). ram_mb: what's in RAM now (Windows' Working Set), most_mb: the most
+// that was. (Wine gives no Private: the line then has the other two.)
+static void memory_held(unsigned &own_mb, unsigned &ram_mb, unsigned &most_mb)
+{
+	own_mb = ram_mb = most_mb = 0;
+#ifdef _WIN32
+	struct Counters { DWORD cb, faults; SIZE_T peak_set, set, qpp, qp, qpnp, qnp, pagefile, peak_pagefile, priv; } c{};   // (PROCESS_MEMORY_COUNTERS_EX)
+	c.cb = sizeof c;
+	typedef BOOL (WINAPI *Info)(HANDLE, void *, DWORD);
+	static const Info info = (Info)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo");
+	if (info && info(GetCurrentProcess(), &c, sizeof c))
+		own_mb = unsigned(c.priv >> 20), ram_mb = unsigned(c.set >> 20), most_mb = unsigned(c.peak_set >> 20);
+#elif defined(__APPLE__)
+	task_vm_info_data_t v{};
+	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n) == KERN_SUCCESS)
+		own_mb = unsigned(v.phys_footprint >> 20), ram_mb = unsigned(v.resident_size >> 20), most_mb = unsigned(v.resident_size_peak >> 20);
+#else
+	if (FILE *f = fopen("/proc/self/status", "r"))
+	{
+		char line[128];
+		unsigned long kb, anon = 0, swap = 0;
+		while (fgets(line, sizeof line, f))
+			if (sscanf(line, "VmRSS: %lu", &kb) == 1) ram_mb = unsigned(kb >> 10);
+			else if (sscanf(line, "VmHWM: %lu", &kb) == 1) most_mb = unsigned(kb >> 10);
+			else if (sscanf(line, "RssAnon: %lu", &kb) == 1) anon = kb;
+			else if (sscanf(line, "VmSwap: %lu", &kb) == 1) swap = kb;
+		fclose(f);
+		own_mb = unsigned((anon + swap) >> 10);
+	}
+#endif
+}
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -252,7 +292,7 @@ struct Config
 	// The game's card panels' small text (vf4_card_text) and Challenge mode's goals (vf4_challenge_text) always in the menu's
 	// language, never the arcade's Japanese (10 Dec, the owner's: in every case, offline and online; Display > Card text
 	// gone, a saved card_text or challenge_text no longer read)
-	static constexpr int card_text = 1, challenge_text = 1;
+	static constexpr int challenge_text = 1;   // (the card panels' text: a_card_text, the menu's language; a Japanese menu the game's own)
 	int window_scale = 0;               // Display > Window size: k times the arcade's 480 lines high (0: Free)
 	// The window's place and size as last left in a window (as VF1-VF3 Recomp's, their issue #21), in the window's own
 	// units (points on a Mac, as SDL_CreateWindow takes them); window_w 0: none yet. Maximized: the size under it kept,
@@ -960,6 +1000,9 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++)
 		if (links::is_link(argv[i])) { arg_link = std::string(argv[i]).substr(0, 64); break; }
 	if (!arg_link.empty() && links::hand_over(data, arg_link)) { fprintf(stderr, "links: handed %s to the copy running\n", arg_link.c_str()); return 0; }
+	// (no more copies at once than links::MAX_COPIES on a data folder: one too many ends here, nothing touched)
+	const int copy_place = getenv("VF4PLAY_TEST_NO_PLACE") ? 0 : links::copy_place(data);
+	if (!copy_place) { fprintf(stderr, "%d copies of the game are running already: not another\n", links::MAX_COPIES); return 0; }
 	const std::string settings_path = data + "/settings.ini";
 	Config cfg;
 	const bool first_start = !exists(settings_path);
@@ -1051,6 +1094,13 @@ int main(int argc, char **argv)
 		if (freopen((data + "/log.txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
 	}
 	fprintf(stderr, "Virtua Fighter 4 Recomp %s (%s, %s; online %s)\n", VF4_VERSION, VF4_DATE, VF4_COMMIT, vf4net::NET_VERSION);
+#ifdef _WIN32
+	// (a report of copies started over and over, 12 Dec: what started this one, and how many are running)
+	{
+		const std::string by = links::started_by();
+		fprintf(stderr, "started by %s; copy %d of %d at most at once\n", by.empty() ? "a program that has ended since" : by.c_str(), copy_place, links::MAX_COPIES);
+	}
+#endif
 	crash_log_install();   // (a crash's report in the log: Windows)
 	if (getenv("VF4PLAY_TEST_CRASH")) { volatile int *nowhere = nullptr; *nowhere = 1; }   // (tests: the crash report itself)
 	for (const std::string &l : where.log) fprintf(stderr, "%s\n", l.c_str());   // (the data folder: which, and why)
@@ -1759,7 +1809,7 @@ int main(int argc, char **argv)
 	};
 	std::atomic<int> a_shape{own_shape()};
 	std::atomic<bool> gpu_unavailable{false};   // (the drawing thread's: the GPU renderer wouldn't start)
-	std::atomic<bool> a_metal{cfg.metal && !cpu_3d}, a_hud{cfg.hud}, a_red_face{cfg.red_face}, a_detail_low{cfg.detail_low}, a_gpu_lighting{cfg.gpu_lighting}, a_card_text{cfg.card_text != 0};
+	std::atomic<bool> a_metal{cfg.metal && !cpu_3d}, a_hud{cfg.hud}, a_red_face{cfg.red_face}, a_detail_low{cfg.detail_low}, a_gpu_lighting{cfg.gpu_lighting}, a_card_text{strcmp(tr::info(tr::current()).code, "ja") != 0};   // (the card panels' text in the menu's language; a Japanese menu: the game's own, 12 Dec)
 	// (Display > Card text's language: the menu's when the game's letters can show it, else English)
 	auto card_lang_now = [] { return vf4_card_text_lang(tr::info(tr::current()).code); };
 	std::atomic<int> a_card_lang{card_lang_now()};
@@ -1797,18 +1847,21 @@ int main(int argc, char **argv)
 	std::vector<AwardEvent> award_q;
 	std::array<int, looks::PROFILES> prof_epoch{};
 	// A profile's Final Tuned card (no_card: none in its reader); a player's, or online Game > Online profile's
-	auto card_of = [&](int prof, bool no_card) {
+	// (online: Display > Card style is the offline game's, its "Drawn over" not a way to play online without a card, 12 Dec:
+	// a tester's own card off for it, an older build's choice kept, and a match with nobody's. No card and Card panels off
+	// are the ways)
+	auto card_of = [&](int prof, bool no_card, bool for_online = false) {
 		const looks::Profile &lp = book.profiles[size_t(prof)];
 		const unlocks::Profile &up = unl.profiles[size_t(prof)];
 		Vf4Card c;
 		c.profile = prof;
-		c.on = cfg.card_panels && cfg.card_style < 2 && !no_card;   // (No card: none in its reader)
+		c.on = cfg.card_panels && (for_online || cfg.card_style < 2) && !no_card;   // (No card: none in its reader)
 		c.name = lp.name.empty() ? "PLAYER " + std::to_string(prof + 1) : lp.name;
 		c.team = lp.team;
 		c.comment = lp.comment;
 		c.emblem = lp.emblem;
 		c.title_show = lp.title == 0 ? -1 : lp.title == 8 ? -2 : lp.title - 1;
-		c.follow = cfg.card_style == 0;
+		c.follow = for_online ? cfg.card_style != 1 : cfg.card_style == 0;
 		int most = -1;
 		c.fighter = 0;   // (the one played most: where the cursor starts, or the card's one fighter)
 		for (int f = 0; f < VF4_FIGHTERS; f++)
@@ -1848,6 +1901,9 @@ int main(int argc, char **argv)
 				shared_cards[pl].coins[size_t(f)] = uint8_t(std::clamp(unl.profiles[size_t(prof)].fighters[size_t(f)].coins, 0, 3));
 			}
 		}
+		// (and the online one, 12 Dec: made only as the Online page opened, so Display > Card panels turned on, or the card's
+		// name changed, in a room reached no match till that page was opened again. A match under way keeps what it sent)
+		online.adapter.own_card = card_of(online_prof(), cfg.online_profile < 0 && cfg.no_card[0], true);
 		shared_looks = {book.worn_by(0), book.worn_by(1)};
 		if (!cfg.all_items)   // (what's not earned yet taken off, unless Cheats > All items open)
 			for (int pl = 0; pl < 2; pl++)
@@ -1867,7 +1923,10 @@ int main(int argc, char **argv)
 	std::atomic<bool> smooth_busy{false};
 	// (the log's "hitch:" lines, a moment the game step, the drawing or the display waited far over a field's time:
 	// which of them a player's stutter was, said by their log; 300 a run at most)
-	std::atomic<int> hitch_said{0};
+	// (each kind its own count, 12 Dec: one kind's many, a window left covered or smooth motion going back and forth,
+	// mustn't use up the lines a real stutter would get. 0 a game step, 1 a drawing, 2 a wait between pictures, 3 the
+	// pictures a field)
+	std::atomic<int> hitch_said[4] = {};
 	// The governor's step: 0 as set; 1 the in-betweens off (smooth_busy); 2 on, the drawing resolution one lower each
 	std::atomic<int> gov_level{0};
 	// Render scale none chosen yet: 2x (10 Dec, the owner: VF4's own textures are already high resolution and 2x looks
@@ -2327,7 +2386,7 @@ int main(int argc, char **argv)
 			// (tests: every field's drawing, to see its spikes: field, ms, pictures, built, rastered, the GPU's last, textures decoded)
 			if (static const bool draw_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; draw_log)
 				fprintf(stderr, "(draw) %lld %.2f %d %.2f %.2f %.2f %llu\n", (long long)job->field, d * 1000, k, built_ms, rastered_ms, renderer.stats.gpu_ms, (unsigned long long)decoded);
-			if (d > 2 / field_rate.load() && !booting && hitch_said++ < 300)
+			if (d > 2 / field_rate.load() && !booting && hitch_said[1]++ < 100)
 				fprintf(stderr, "hitch: field %lld's drawing took %.0f ms (%d picture(s) at %dx: built %.0f, rastered %.0f, %llu texture(s) decoded)\n", (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
 			if (slow_log && d > 0.9 / field_rate.load())   // (tests: which moment's drawing went over its field, to find it again)
 				fprintf(stderr, "(test) slow drawing at %llu ms, field %lld: %.1f ms for %d picture(s) at %dx (built %.1f, rastered %.1f, %llu texture(s) decoded)\n", (unsigned long long)SDL_GetTicks(), (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
@@ -2537,6 +2596,8 @@ int main(int argc, char **argv)
 	// (the versus defaults still to set: none of the game's record at this start, so the boot sets them, above)
 	bool defaults_waiting = booting && (want_rounds_3 || want_time_45) && !exists(game_dir + "/sram.bin");   // (a first start only)
 	bool gives_on[2] = {};   // (each player's card in, offline on Final Tuned: the game gives its own items, not a win)
+	std::vector<u8> warm_state;   // (the start's code made ahead, below)
+	long long warm_at = -1;
 	board->on_field = [&] {
 		ws_shape = a_shape;
 		ws_aspect = shape_aspect(ws_shape);
@@ -2852,18 +2913,52 @@ int main(int argc, char **argv)
 					fprintf(stderr, "vf4play: first start: %s, starting again (%lld fields)\n",
 					        card_patched ? "card and network off" : "the versus settings set", (long long)fields);
 					fields = 0;
+					warm_at = -1, warm_state = {};   // (a state kept before this reset isn't this boot's: never put back)
 					continue;
 				}
 			}
 			// (a first start's versus defaults waited for: the boot kept unseen till the game's made its record, 3000 at most)
-			if (booting && !card_restart && !(defaults_waiting && fields < 3000) && (game_loaded() || fields >= 1800))
+			// The start's stutter hidden (12 Dec: two testers' first seconds, the recompiler making the game's code as it first
+			// runs, 1.5 s at a time on their PCs, just after the picture came): as the unseen boot would end, the machine's
+			// state is kept, the game run on unseen for WARM fields (its code made), and the state put back; the picture
+			// then starts where it always did, with the code there already. VF4PLAY_NO_WARM=1: without.
+			static const bool warm_on = !getenv("VF4PLAY_NO_WARM");
+			constexpr long long WARM = 170;
+			if (booting && warm_at >= 0 && fields >= warm_at + WARM)
 			{
+				const bool back = board->load_state(warm_state.data(), warm_state.size());
+				fprintf(stderr, "vf4play: the game's code made ahead: %lld fields run unseen and taken back%s\n", (long long)(fields - warm_at), back ? "" : " (the state didn't go back: played on from here)");
+				if (back) fields = warm_at;
+				warm_state = {};
+				warm_at = -2;   // (done: the boot ends below)
+			}
+			const bool boot_over = booting && !card_restart && !(defaults_waiting && fields < 3000) && (game_loaded() || fields >= 1800);
+			if (boot_over && warm_on && warm_at == -1 && rec && game_loaded())
+			{
+				board->save_state(warm_state);
+				warm_at = fields;
+				fprintf(stderr, "vf4play: the boot's state kept at field %lld, the game's code made ahead from here\n", (long long)fields);
+			}
+			if (boot_over && (warm_at == -2 || !warm_on || !rec || (warm_at == -1 && !game_loaded())))
+			{
+				warm_at = -1;   // (a reset's boot: again)
 				defaults_waiting = false;   // (none made in this boot: never in a later one (a reset's), over a choice made since)
 				std::lock_guard<std::mutex> lk(mtx);
 				booting = false;
 				ticks = fields + ahead;   // (the display's count of fields starts here)
 				fprintf(stderr, "vf4play: the boot ran unseen in %.1f s (%lld fields)\n",
 				        std::chrono::duration<double>(clk::now() - t0).count(), (long long)fields);
+			}
+			{   // (tests: VF4PLAY_TEST_RAM_AT=N,M,...: the game's memory at those fields, as a number, in the log)
+				static const char *at = getenv("VF4PLAY_TEST_RAM_AT");
+				if (at && !booting)
+					for (const char *p = at; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : nullptr)
+						if (atoll(p) == (long long)fields)
+						{
+							uint64_t h = 1469598103934665603ull;
+							for (const uint8_t b : board->ram) h = (h ^ b) * 1099511628211ull;
+							fprintf(stderr, "(test) field %lld: the game's memory %016llx\n", (long long)fields, (unsigned long long)h);
+						}
 			}
 			if (booting || a_ff) samples.clear();
 			{
@@ -2913,7 +3008,7 @@ int main(int argc, char **argv)
 			// (tests, with the drawing's: a field whose core took over half a field's time)
 			if (static const bool core_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; core_log && dc > 0.008)
 				fprintf(stderr, "(core) %llu %.1f\n", (unsigned long long)fields, dc * 1000);
-			if (dc > 0.05 && !booting && !a_ff && hitch_said++ < 300)
+			if (dc > 0.05 && !booting && !a_ff && hitch_said[0]++ < 100)
 				fprintf(stderr, "hitch: field %llu's game step took %.0f ms\n", (unsigned long long)fields, dc * 1000);
 			std::lock_guard<std::mutex> lk(mtx);
 			t_core += dc;
@@ -3519,6 +3614,7 @@ int main(int argc, char **argv)
 		cfg_dirty = true;
 		tr::set(tr::resolve(c));
 		a_card_lang = card_lang_now();
+		a_card_text = strcmp(tr::info(tr::current()).code, "ja") != 0;
 		menu.set_language();
 		if (menus_relabelled) menus_relabelled();
 	};
@@ -3526,6 +3622,23 @@ int main(int argc, char **argv)
 	// Game > Customise: its screen (customise.cpp), the fighter drawn live by a second board of the same version
 	// (vf4_preview.h), started the first time the screen opens and held while it's not shown
 	std::unique_ptr<vf4preview::Preview> preview;
+	// The preview's end, off the main loop (as VF1-VF3 Recomp's PreviewReaper): ending one joins its thread, which may
+	// still be loading or booting. Each is ended on a small thread of its own; the finished are joined at each put,
+	// two at most go at once (the menu opened and closed again and again: the oldest waited for), the rest at quit.
+	struct PreviewReaper
+	{
+		std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> going;
+		void put(std::unique_ptr<vf4preview::Preview> p)
+		{
+			if (!p) return;
+			for (auto it = going.begin(); it != going.end();)
+				if (it->second->load()) { it->first.join(); it = going.erase(it); } else ++it;
+			while (going.size() >= 2) { going.front().first.join(); going.erase(going.begin()); }
+			auto done = std::make_shared<std::atomic<bool>>(false);
+			going.emplace_back(std::thread([q = std::move(p), done]() mutable { q.reset(); done->store(true); }), done);
+		}
+		~PreviewReaper() { for (auto &g : going) g.first.join(); }
+	} preview_reaper;
 	std::string preview_zip;
 	std::unique_ptr<swatches::Book> swatch_book;   // (the color chips' swatches: a small board of their own, when first asked)
 	std::string swatch_zip;                        // (the version it's for)
@@ -3542,6 +3655,7 @@ int main(int argc, char **argv)
 	SDL_Texture *preview_tex = nullptr;
 	int preview_w = 0, preview_h = 0, preview_said = -1;
 	uint64_t preview_seq = 0, preview_drawn = 0;   // (preview_drawn: SDL_GetTicks when the screen last drew it)
+	uint64_t preview_wanted = 0;                   // (and when it was last started for: the menu opened, or Customize)
 	uint64_t preview_since = 0, preview_draws = 0, preview_new = 0;   // (VF4PLAY_TEST_LOG's rates)
 	std::vector<uint32_t> preview_px;
 	customise::Host cu{menu, book};
@@ -3757,6 +3871,7 @@ int main(int argc, char **argv)
 	// (started with the main menu, so it's ready, or nearly, by the time Customise opens: its boot takes 8-10 s)
 	auto start_preview = [&] {
 		if (!vf4_custom_supported(*board)) return;
+		preview_wanted = SDL_GetTicks();
 		// (the time it holds the menu up, in the test log: the version's loaded on the preview's own thread, a few ms)
 		struct Said { uint64_t t0 = SDL_GetTicksNS(); ~Said() { if (getenv("VF4PLAY_TEST_LOG")) fprintf(stderr, "(test) start_preview took %.1f ms\n", (SDL_GetTicksNS() - t0) / 1e6); } } said;
 		if (!preview || preview_zip != zip)
@@ -4306,7 +4421,7 @@ int main(int argc, char **argv)
 		online.adapter.own_shape = own_fixed_shape();   // (a host's blob says its picture shape: both play it)
 		online.adapter.own_dural = cfg.dural;             // (and Cheats > Dural)
 		online.adapter.own_red_face = cfg.red_face;       // (and Game > Shun's red face)
-		online.adapter.own_card_text = cfg.card_text != 0;   // (and Display > Card text: the host's for both)
+		online.adapter.own_card_text = a_card_text;   // (a Japanese menu: the game's own text, said as none)
 		online.adapter.own_card_lang = a_card_lang;
 		const int op = online_prof();   // (Game > Online profile's, or Player 1's: its looks, name, records and card)
 		net_prof = op;
@@ -4328,7 +4443,7 @@ int main(int argc, char **argv)
 		}
 		{   // (and Final Tuned's card, player 1's, as offline: the game's own card panels online too)
 			std::lock_guard<std::mutex> g(looks_m);
-			online.adapter.own_card = card_of(op, cfg.online_profile < 0 && cfg.no_card[0]);   // (Player 1's No card only when following Player 1)
+			online.adapter.own_card = card_of(op, cfg.online_profile < 0 && cfg.no_card[0], true);   // (Player 1's No card only when following Player 1)
 		}
 		if (online_ready) return;
 		// the game (each version its own), the online version, and the ROM's hash: the same on both sides or no match
@@ -4564,13 +4679,13 @@ int main(int argc, char **argv)
 		if (tuned)
 			p.items.push_back({tr::PR_TEAM, tr::PR_TEAM_SUB, [prof] { const std::string &t = prof().team; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
 			                   [&, prof, saved] {
-				                   menu.push(online_menu::text_page(menu, tr::PR_NAME_TEAM, tr::PR_TEAM_SUB, prof().team, looks::MAX_TEAM,
+				                   menu.push(online_menu::card_name_page(menu, tr::PR_NAME_TEAM, tr::PR_TEAM_SUB, prof().team, VF4_CARD_TEAM_BYTES, vf4_card_name_bytes,   // (kana, signs and kanji too, as the name: 12 Dec)
 				                                                    [prof, saved](const std::string &t, std::string &) { prof().team = t; saved(); return true; }));   // (no card under it: the boxes show the team)
 			                   }});
 		if (has_comment)
 			p.items.push_back({tr::PR_COMMENT, tr::PR_COMMENT_SUB, [prof] { const std::string &t = prof().comment; return t.empty() ? std::string(tr::get(tr::PR_TEAM_NONE)) : t; }, {},
 			                   [&, prof, saved, pr] {
-				                   menu.push(online_menu::comment_page(menu, tr::PR_NAME_COMMENT, tr::PR_COMMENT_SUB, prof().comment, looks::MAX_COMMENT,
+				                   menu.push(online_menu::card_name_page(menu, tr::PR_NAME_COMMENT, tr::PR_COMMENT_SUB, prof().comment, VF4_CARD_COMMENT_BYTES, vf4_card_comment_bytes,
 				                                                       [prof, saved](const std::string &t, std::string &) { prof().comment = t; saved(); return true; },
 				                                                       [&, pr](const std::string &t) { return card_preview(pr, 2, t, true); }));
 			                   }});
@@ -4616,6 +4731,14 @@ int main(int argc, char **argv)
 				                                                      [prof, saved](int n) { prof().emblem = n; saved(); }));
 			                   }});
 		}
+		// (the card switched off elsewhere: said here, where it's made, in the settings' own words: a tester's "of course I
+		// have the card" with none in his matches, 12 Dec. Display > Card panels off; or Player 1 playing with No card)
+		if (!cfg.card_panels)
+			p.items.push_back({std::string(tr::P_DISPLAY) + " > " + std::string(tr::D_CARD_PANELS) + ": " + on_off(false), "", {}, {}, {}, true});
+		else
+			for (int pl = 0; pl < 2; pl++)
+				if (cfg.no_card[pl])
+					p.items.push_back({std::string(pl ? tr::G_LOOKS_P2 : tr::G_LOOKS_P1) + ": " + std::string(tr::G_NO_CARD), "", {}, {}, {}, true});
 		return p;
 	};
 	auto open_card = [&](int prof) { card_profile = std::clamp(prof, 0, looks::PROFILES - 1); menu.push(card_page()); };
@@ -5004,12 +5127,20 @@ int main(int argc, char **argv)
 			memcpy(board->maple.eeprom, ee, sizeof ee);
 			memcpy(board->sram, sr, sizeof sr);
 			naomi_eeprom_free_play(board->maple.eeprom, board->cart.rom, !cfg.arcade, cfg.cabinet);
+			// (and no card of the match's left in the readers, 12 Dec: the offline game read the last opponent's, its name and
+			// record on this player's side, till the game was started again; the players' own are made again at once)
+			board->maple.card[0] = board->maple.card[1] = {};
 			vf4_card_patch(*board);
 			online.adapter.fresh_rec();
 			board->on_field = own_on_field;
 			std::lock_guard<std::mutex> lk(mtx);
 			fields = 0;
+			warm_at = -1, warm_state = {};   // (as above)
 			booting = true;
+			a_gen++;        // (the match's last pictures dropped and the screen black till the game's own, as a Reset's:
+			blank = true;   // the match's last picture stayed up through the unseen boot, and looked stuck, 12 Dec)
+			for (auto &j : jobs) spare_jobs.push_back(std::move(j));
+			jobs.clear();
 		}
 		menu.set_title(tr::TITLE_PAUSED);
 		unpark_core();
@@ -5046,6 +5177,7 @@ int main(int argc, char **argv)
 		{
 			std::lock_guard<std::mutex> lk(mtx);
 			fields = 0;
+			warm_at = -1, warm_state = {};   // (as above)
 			ticks = ahead;
 			booting = !cfg.arcade;
 			a_game_ran = a_in_test = false;
@@ -5458,6 +5590,7 @@ int main(int argc, char **argv)
 	auto pass_t = clk::now();
 	Img img;
 	auto fps_t0 = clk::now();
+	const auto mem_t0 = clk::now();
 	int64_t fps_pics = 0;
 	// (the window's title, as VF1-VF3's: the scale and shape, or with F9 the timings; F12's screenshot to take)
 	std::string title_now;
@@ -6029,8 +6162,12 @@ int main(int argc, char **argv)
 		// VF4PLAY_ROOM2_ENTER=CODE enters that room, as Online > Enter code (into its line, watching its match);
 		// VF4PLAY_ROOM2_LEAVE_AT=N leaves it (Leave room) at field N; VF4PLAY_RANDOM=1 Quick match, as Online > Quick match)
 		static const char *test_r2_create = getenv("VF4PLAY_ROOM2_CREATE"), *test_r2_enter = getenv("VF4PLAY_ROOM2_ENTER"), *test_random = getenv("VF4PLAY_RANDOM");
-		if ((test_r2_create || test_r2_enter || test_random) && frame == 60)
+		// (VF4PLAY_ROOM2_AT_MS=N: then, not at field 60: after an offline game, as a player comes to it)
+		static const uint64_t test_r2_ms = getenv("VF4PLAY_ROOM2_AT_MS") ? strtoull(getenv("VF4PLAY_ROOM2_AT_MS"), nullptr, 10) : 0;
+		static bool test_r2_done = false;
+		if ((test_r2_create || test_r2_enter || test_random) && (test_r2_ms ? !test_r2_done && SDL_GetTicks() >= test_r2_ms : frame == 60))
 		{
+			test_r2_done = true;
 			online_identity();
 			const char *nm = getenv("VF4PLAY_NAME");
 			if (nm || cfg.online.name.empty()) cfg.online.name = online_menu::clean_name(nm ? nm : "TEST");
@@ -6038,6 +6175,7 @@ int main(int argc, char **argv)
 			if (getenv("VF4PLAY_HOST_PUBLIC")) cfg.online.room_who = 2;
 			if (getenv("VF4PLAY_ROOM2_RULE_CHANGE")) cfg.online.rule_change = true;
 			const bool ok = test_random ? online.find_random(cfg.online, err) : test_r2_enter ? online.room2_enter(cfg.online, test_r2_enter, err) : online.room2_create(cfg.online, err);
+			if (ok && test_r2_enter && getenv("VF4PLAY_ROOM2_FULL_WATCH")) online.full_watches(getenv("VF4PLAY_ROOM2_FULL_WATCH"));   // (as the list's row gives it)
 			fprintf(stderr, "online: (test) %s%s\n", test_random ? "quick match" : test_r2_enter ? "entering the room" : "creating a room", ok ? "" : (": " + err.en()).c_str());
 		}
 		if (static const char *la = getenv("VF4PLAY_ROOM2_LEAVE_AT"); la && frame == uint64_t(atoll(la)) && online.in_room2())
@@ -6324,7 +6462,7 @@ int main(int argc, char **argv)
 			if (pic_rate > 0)   // (pictures a field, for the governor, Customise's preview and the log: 2 at 120 Hz)
 				if (const int k = std::clamp(int(pic_rate / fr + 0.15), 1, 4); k != a_pictures)
 				{
-					if (!booting && hitch_said++ < 300)
+					if (!booting && hitch_said[3]++ < 60)
 						fprintf(stderr, "smooth motion: %d picture(s) a field, from %d (the passes %.0f a second, the screen's %.0f)\n", k, a_pictures.load(), passes, base < 1e8 ? base : 0.0);
 					a_pictures = k;
 				}
@@ -6442,7 +6580,7 @@ int main(int argc, char **argv)
 				// from s seconds after the start; VF4PLAY_ROOM2_SPAM_START=1 Start pressed over and over)
 				static const double r2_away_after = getenv("VF4PLAY_ROOM2_AWAY_AFTER") ? atof(getenv("VF4PLAY_ROOM2_AWAY_AFTER")) * 1000 : -1;
 				const bool r2_away = r2_away_after >= 0 && double(SDL_GetTicks()) >= r2_away_after;
-				if (static const char *rf = getenv("VF4PLAY_ROOM2_FIGHT"); rf && !r2_away && online.in_room2() && online.room2()->in_seat && !online.watching())
+				if (static const char *rf = getenv("VF4PLAY_ROOM2_FIGHT"); rf && !r2_away && ((online.in_room2() && online.room2()->in_seat) || (getenv("VF4PLAY_FIGHT_ANY") && !online.in_room2() && online.playing())) && !online.watching())   // (VF4PLAY_FIGHT_ANY=1: a Quick match's too)
 				{
 					static uint64_t rng = 0x9E3779B97F4A7C15ull ^ uint64_t(SDL_GetTicksNS());
 					static int tap = 0, hold = 0;
@@ -6454,6 +6592,7 @@ int main(int argc, char **argv)
 					if (w != 3) out_since = 0;
 					else if (!out_since) out_since = SDL_GetTicks();
 					if ((w == 1 || (w == 3 && double(SDL_GetTicks() - out_since) >= rematch_after)) && ++tap % 40 < 6) bits |= vf4net::START_BUTTON;
+					if (!online.in_room2() && ++tap % 40 < 6) bits |= vf4net::START_BUTTON;   // (a Quick match's: Start into the game from its attract)
 					static const bool winner_idle = getenv("VF4PLAY_ROOM2_WINNER_IDLE") != nullptr;
 					if (strcmp(rf, "win") == 0 && w != 1 && !(winner_idle && w == 4))
 					{
@@ -6602,6 +6741,36 @@ int main(int argc, char **argv)
 		if (got && tex && !img.gpu)
 			SDL_UpdateTexture(tex, nullptr, img.px.data(), img.w * 4);
 		if (!img.gpu) show = tex;
+		// Customize's two boards let go, as VF1-VF3 Recomp let theirs (12 Dec: the preview's, a whole second machine with
+		// its recompiler and kept states, and the swatches' a third, took the program from 1.2 GB to over 6 and kept it
+		// till the game was closed: a tester's 4.8 GB, an 8 GB Mac's slow Customize). When the menu's closed or a match
+		// is on, at once: leaving the menu is the signal, as theirs, and the next time it opens they boot again unseen.
+		// With the menu left open on another page, or the game left paused, after two minutes unused (theirs keeps it
+		// then: VF4's are three machines, not two). The preview is ended on a thread of its own (the reaper: joining
+		// one still booting held the main loop 0.6 s in VF3). VF4PLAY_TEST_REST_MS: the menu-open wait, for tests;
+		// VF4PLAY_NO_REST=1: kept, as before.
+		{
+			static const uint64_t rest_ms = getenv("VF4PLAY_TEST_REST_MS") ? uint64_t(atoll(getenv("VF4PLAY_TEST_REST_MS"))) : 120000;
+			static const bool no_rest = getenv("VF4PLAY_NO_REST") != nullptr;
+			const uint64_t tn = SDL_GetTicks();
+			const bool away = !menu.is_open() || match_on || nvram_away || online.playing();
+			// (left open: on the menu's first page only. With Customize under another page (a look's name being typed, its
+			// options) or its window out of sight, its picture isn't drawn either, and it comes back to find its board)
+			if (preview && !away && menu.depth() > 1) preview_wanted = tn;   // (the wait is time on the first page alone: back from another, it starts again)
+			if (preview && !no_rest && (away || (menu.depth() <= 1 && tn - std::max(preview_wanted, preview_drawn) > rest_ms)))
+			{
+				const uint64_t t0 = SDL_GetTicksNS();
+				preview_reaper.put(std::move(preview));
+				preview.reset();
+				preview_seq = 0;
+				preview_side = 0;   // (a new board's own: told again)
+				preview_said = -1;
+				if (preview_tex) { SDL_DestroyTexture(preview_tex); preview_tex = nullptr; }   // (no picture of the old one over the new one's boot)
+				preview_px = {};
+				if (swatch_book) swatch_book->rest();
+				fprintf(stderr, "customize: the preview's board let go, %s (%.1f ms)\n", away ? (menu.is_open() ? "a match on" : "the menu closed") : "the menu left open, unused", double(SDL_GetTicksNS() - t0) / 1e6);
+			}
+		}
 		if (preview && SDL_GetTicks() - preview_drawn > 500)   // (Customise's screen not shown)
 		{
 			preview->hold(true);
@@ -6693,6 +6862,11 @@ int main(int argc, char **argv)
 			crt_paint.draw(ren, crt, nullptr, cfg.crt_colours, cfg.brightness, cfg.gamma);
 		}
 		if (show) draw_filter(shown);
+		{   // (tests: VF4PLAY_TEST_RESET_AT=N: the menu's Reset once, as field N is reached)
+			static const char *ra = getenv("VF4PLAY_TEST_RESET_AT");
+			static bool reset_done = false;
+			if (ra && !reset_done && a_field.load() >= atoll(ra)) { reset_done = true; fprintf(stderr, "(test: Reset at field %lld)\n", (long long)a_field.load()); reset_now(); }
+		}
 		// FPS (Display > Show FPS): the new pictures put on the screen in the last second (120 with smooth motion
 		// at 120 Hz, though the game itself moves on 60 times a second)
 		if (got) fps_pics++;
@@ -6703,6 +6877,18 @@ int main(int argc, char **argv)
 			menu.set_fps(cfg.show_fps ? b : "");
 			fps_t0 = clk::now();
 			fps_pics = 0;
+			// the log, once a minute (and at the first second): the memory held
+			static int mem_secs = 59;
+			static const bool mem_fast = getenv("VF4PLAY_TEST_MEMORY_LINE") != nullptr;   // (tests: every second)
+			if (++mem_secs >= (mem_fast ? 1 : 60))
+			{
+				mem_secs = 0;
+				unsigned own_mb, ram_mb, most_mb;
+				memory_held(own_mb, ram_mb, most_mb);
+				const double mins = std::chrono::duration<double>(clk::now() - mem_t0).count() / 60;
+				if (own_mb) fprintf(stderr, "memory: %u MB the program's own, %u MB in RAM (the most in RAM so far %u MB), %.0f minutes in\n", own_mb, ram_mb, most_mb, mins);
+				else if (ram_mb) fprintf(stderr, "memory: %u MB in RAM (the most so far %u MB), %.0f minutes in\n", ram_mb, most_mb, mins);
+			}
 		}
 		// (nothing over the player's own game, paused, the free camera or the boot, as VF1-VF3's: no banner)
 		// the title: the scale and shape, or (F9) the timings, as VF1-VF3's
@@ -6936,7 +7122,8 @@ int main(int argc, char **argv)
 			const auto pr1 = clk::now();
 			const double iv = std::chrono::duration<double>(pr1 - last).count(), w = std::chrono::duration<double>(pr1 - pr0).count();
 			last = pr1;
-			if (iv > 0.05 && iv < 5 && !booting && !menu.is_open() && hitch_said++ < 300)
+			// (not of a window minimised, hidden or covered: its pictures come as the system lets them)
+			if (iv > 0.05 && iv < 5 && !booting && !menu.is_open() && !(SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) && hitch_said[2]++ < 100)
 				fprintf(stderr, "hitch: %.0f ms from one picture shown to the next (the present itself waited %.0f)\n", iv * 1000, w * 1000);
 			if (per_refresh && iv < 0.25 && !menu.is_open())
 			{
@@ -6992,6 +7179,8 @@ int main(int argc, char **argv)
 		presents++;
 	}
 
+	if (getenv("VF4PLAY_TEST_CARDS_SAY"))   // (tests: the card readers as the game left them)
+		fprintf(stderr, "(test) cards: in %d %d, held %d %d\n", board->maple.card[0].inserted, board->maple.card[1].inserted, board->maple.card[0].locked, board->maple.card[1].locked);
 	fprintf(stderr, "quitting\n");   // (the log's last lines say how far quitting got: for reports of a game that won't close)
 	crash_log_again();   // (a crash while quitting reported: two testers' logs end at "the threads told" with none)
 	// (each step said as it's done: a report of a quit that hangs or crashes says where; 1 Dec, Windows, in a match)

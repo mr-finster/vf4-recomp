@@ -14,8 +14,8 @@ namespace looks {
 constexpr int SLOTS = 6;      // looks per fighter in a profile
 constexpr int PROFILES = 4;
 constexpr size_t MAX_NAME = 12, MAX_PROFILE_NAME = 64;   // (a look's name: online_menu's name letters; a profile's, its card's: 19 of the card's bytes (vf4_card_name_bytes), kept to 64 of UTF-8)
-constexpr size_t MAX_TEAM = 16;   // (a profile's team)
-constexpr size_t MAX_COMMENT = 24;   // (its comment: Final Tuned's bottom bar as the fight starts)
+constexpr size_t MAX_TEAM = 64;   // (a profile's team: 20 of the game's bytes (VF4_CARD_TEAM_BYTES), kept to 64 of UTF-8)
+constexpr size_t MAX_COMMENT = 72;   // (24 of the game's bytes, to 72 of UTF-8)
 constexpr int EMBLEMS = 174;      // (Final Tuned's)
 
 struct Slot

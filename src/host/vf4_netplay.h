@@ -20,7 +20,9 @@ namespace vf4net {
 // (29, 11 Dec: the saved state's end grew (champ_done), a card's name written as typed, the swear filter's lists
 // changed: 28's builds since 10 Dec drifted apart. The lists are part of a match (set_players stars both cards): a
 // change to them is a change of version)
-inline constexpr const char *NET_VERSION = "vf4-online-29";
+// (30, 12 Dec: the card readers put in use (or out of it) in a match's boot, by whether the match has a card: before,
+// only a first start's save showed cards online; a team's and comment's letters past ASCII, a team of 20)
+inline constexpr const char *NET_VERSION = "vf4-online-30";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back

@@ -148,6 +148,7 @@ bool Online::room2_begin(const OnlineSettings &s, const std::string &code_in, bo
 	note.clear();
 	random = false;
 	ticket.clear();
+	full_watch.clear();
 	country_peer.clear();
 	peer_name.clear();
 	tried = create ? Try::room2_create : Try::room2_enter;   // (Try again: the same, a Rooms 2 room's, by the same code)
@@ -234,6 +235,16 @@ void Online::room2_joined(const vfnet::http::Reply &r)
 		return;
 	}
 	if (r.status != 200 || !parsed || !online_detail::lobby_key(v["mid"].str(), 0) || !online_detail::lobby_key(v["mkey"].str(), 32) || !online_detail::lobby_room_code(v["code"].str())) {
+		if (!m.creating && e == "full" && full_watch.size() == 6) {   // (full, a match on: watched from outside, as the web page's WATCH)
+			const std::string w = full_watch;
+			const OnlineSettings s = started_with;
+			log("Rooms 2: " + room_code() + " is full: its match watched instead");
+			r2.reset();
+			code.clear();
+			tr::line err;
+			if (!watch(s, w, err)) { failure = err; fail_step = Step::finding; notices.push_back({ Notice::refused, err }); }
+			return;
+		}
 		tr::line why = m.creating ? tr::line(tr::COULDNT_OPEN_ROOM_WHY, { { "why", online_detail::lobby_answer(r, room_code(), identity.build, identity.game) } })
 		                          : online_detail::lobby_answer(r, room_code(), identity.build, identity.game);
 		if (!m.creating && e == "full") why = tr::line(tr::ROOM2_ROOM_FULL);   // (the room at its players' limit: not a /v1 room's "someone's joining")
@@ -263,6 +274,9 @@ void Online::room2_joined(const vfnet::http::Reply &r)
 	m.polled_at = now;   // (the socket asked for first: polled only if it doesn't open)
 	m.poll_at = now + POLL_MS;
 	room2_keep();
+	// (the press that came in, pressed twice, lands on the room page's READY button, which alone at the table would turn
+	// it off, 12 Dec: not in the first second and a half. Short: nothing says a press was passed over)
+	if (!m.back) m.entered_at = now;
 	log("Rooms 2: " + std::string(m.creating ? "created room " : m.back ? "back in room " : "in room ") + room_code() + " (member " + m.mid + ")" +
 	    (m.back ? ": its place kept from before" : "") + (m.wid.empty() ? ", its matches not watchable" : ""));
 	room2_apply(v["state"], r2_join_sent);
@@ -789,11 +803,13 @@ void Online::room2_poll()
 	}
 	if (room2_test_ready == "away" && !m.test_away_done && m.have_state) { m.test_away_done = true; log("Rooms 2: (test) READY: off"); room2_set_ready(false); }
 	// (toggle: the room page's READY button pressed 6 s after entering, and again 24 s later: off, then on)
-	if (room2_test_ready == "toggle" && m.have_state) {
-		static double first = 0;
-		static int presses = 0;
-		if (first == 0) first = now;
-		if (presses < 2 && now - first >= (presses == 0 ? 6000 : 30000)) { presses++; log("Rooms 2: (test) the READY button pressed"); room2_toggle_ready(); }
+	if ((room2_test_ready == "toggle" || room2_test_ready == "toggle1") && m.have_state) {   // (toggle1: the first press 1 s in, a mash)
+		if (m.test_toggle_first == 0) m.test_toggle_first = now;
+		if (m.test_toggle_presses < 2 && now - m.test_toggle_first >= (m.test_toggle_presses == 0 ? (room2_test_ready == "toggle1" ? 1000 : 6000) : 30000)) {
+			m.test_toggle_presses++;
+			log("Rooms 2: (test) the READY button pressed");
+			room2_toggle_ready();
+		}
 	}
 }
 
@@ -1360,8 +1376,8 @@ void Online::room2_toggle_ready()
 	// (12 Dec, a tester's: a room's host, alone at its table, couldn't turn READY off as VF3's can, to wait for someone
 	// without the match starting as the first player comes in. Seated with nobody across yet it turns off; with both
 	// seats taken (the match connecting: 6 Dec's mashed Start), called, or within 4 s of saying ready, still not)
-	if (r2->me_ready && ((r2->pos == 0 && r2->has_a && r2->has_b) || room2_ready_left() >= 0 || now - r2->ready_at < 4000)) {
-		log("Rooms 2: READY: off ignored (the match's seats both taken, called or just readied: a mashed Start)");
+	if (r2->me_ready && ((r2->pos == 0 && r2->has_a && r2->has_b) || room2_ready_left() >= 0 || now - r2->ready_at < 4000 || now - r2->entered_at < 1500)) {
+		log("Rooms 2: READY: off ignored (the match's seats both taken, called, just readied or just come in: a mashed Start)");
 		return;
 	}
 	room2_set_ready(!r2->me_ready);

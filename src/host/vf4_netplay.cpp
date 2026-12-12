@@ -228,7 +228,12 @@ bool Adapter::field_patches()
 	naomi2::vf4_region_patch(board);
 	naomi2::vf4_red_face_patch(board, red_face);
 	naomi2::vf4_detail_patch(board, false);   // (Background detail: always Full online, the same code on both)
-	if (in_boot) return ws;   // (the boot: the blob's alone, the players' own from frame 0 (boot_key))
+	// (the boot: the blob's alone, the players' own from frame 0 (boot_key); but for the card readers, which the game
+	// takes as it starts: in use when the match has a card (known on both sides before the boot: peer_extra, a watcher's
+	// blob), out of use when it has none, whatever the host's save says: no empty card frames on the select then)
+	// (VF4_TEST_NO_BOOT_CARDS=1: neither, rc2's fault put back, for the tests that must catch it)
+	static const bool no_boot_cards = getenv("VF4_TEST_NO_BOOT_CARDS") != nullptr;
+	if (in_boot) { if (no_boot_cards) return ws; if (cards_on) naomi2::vf4_cards_boot_patch(board); else naomi2::vf4_cards_none_patch(board); return ws; }
 	champion_patch();   // (a room's run of wins: the host's blob's)
 	if (test_stage >= 0)
 		if (const uint32_t at = naomi2::vf4_stage_at(board))
@@ -236,6 +241,7 @@ bool Adapter::field_patches()
 			const int32_t v = test_stage;
 			memcpy(&board.ram[at], &v, 4);
 		}
+	if (!cards_on) naomi2::vf4_cards_none_patch(board);   // (no card in the match: no empty card frames on the select)
 	if (cards_on) count_match_end();
 	if (cards_on) naomi2::vf4_cards_patch(board, cards);   // (the two players' cards, as each sent them)
 	if (cards_on) naomi2::vf4_ranking_patch(board, ranking);   // (the room's ranking matches)
@@ -365,8 +371,8 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 		for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) if (card->fighters[size_t(f)].promote) promote |= 1 << f;
 		add("@p" + base36(promote));
 		if (!card->name.empty()) add("@n" + esc(clean_words(utf8_cut(card->name, 64))));   // (as typed, kana too: an older build keeps its first 20 bytes, upper case, spaces for kana)
-		if (!card->team.empty()) add("@t" + esc(clean_words(card->team.substr(0, 20))));
-		if (!card->comment.empty()) add("@c" + esc(clean_words(card->comment.substr(0, 24))));
+		if (!card->team.empty()) add("@t" + esc(clean_words(utf8_cut(card->team, 64))));
+		if (!card->comment.empty()) add("@c" + esc(clean_words(utf8_cut(card->comment, 72))));
 		for (int f = 0; f < naomi2::VF4_FIGHTERS && f < 36; f++)   // (titles: each kind's level, and the ninth)
 		{
 			const naomi2::Vf4CardTitles &t = card->titles[size_t(f)];
@@ -463,8 +469,8 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			case 's': if (v.size() == 2 && digit36(v[0]) >= 0) card->title_show = std::clamp(digit36(v[0]), 0, 8) - 2, card->follow = v[1] == '1'; break;
 			case 'p': if (read36(v, n)) for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) card->fighters[size_t(f)].promote = (n >> f) & 1; break;
 			case 'n': card->name = utf8_cut(unesc(v), 64); break;
-			case 't': card->team = unesc(v).substr(0, 20); break;
-			case 'c': card->comment = unesc(v).substr(0, 24); break;
+			case 't': card->team = utf8_cut(unesc(v), 64); break;
+			case 'c': card->comment = utf8_cut(unesc(v), 72); break;
 			case 'l':
 				if (v.size() == 10 && (n = digit36(v[0])) >= 0 && n < naomi2::VF4_FIGHTERS)
 				{
@@ -526,8 +532,9 @@ int Adapter::text_of(const std::string &extra)
 		if (extra[at - 1] == '|' || extra[at - 1] == ',') return digit36(extra[at + 1]);
 	return -1;
 }
-// The host's blob with the match's Card text, 2 Dec (it followed the host, switching match to match): on if either
-// player has it on, in that one's language; both on in different ones, English. The guest and watchers read it there
+// The host's blob with the match's Card text, 2 Dec (it followed the host, switching match to match): the two
+// players' language when they share one (two Japanese menus: the game's own text), else English. The guest and
+// watchers read it there
 void Adapter::host_blob_for(const std::string &extra, std::vector<uint8_t> &blob)
 {
 	const int guest = text_of(extra), host = own_card_text ? 1 + own_card_lang : 0;
@@ -536,7 +543,9 @@ void Adapter::host_blob_for(const std::string &extra, std::vector<uint8_t> &blob
 	memcpy(&h1, blob.data() + 4, 4);
 	if (guest >= 0)
 	{
-		const int t = guest == host ? host : host == 0 ? guest : guest == 0 ? host : 1;
+		// (30, 12 Dec: none is a Japanese menu's, the game's own text: both the same, that; else English. Before, none
+		// was the setting off and gave way to the other's)
+		const int t = guest == host ? host : 1;
 		h1 = (h1 & ~(0x200u | 7u << 10)) | (t > 0 ? 0x200u : 0u) | uint32_t(t > 0 ? (t - 1) & 7 : 0) << 10;
 	}
 	// (10 Dec: and a room's run of wins, bit 15 on, bit 16 its side, bits 17-30 the run: only for a guest whose build
@@ -647,6 +656,7 @@ std::string Adapter::own_extra() const
 {
 	// (and Display > Card text: "^0" off, "^1".. on in that language; the match's worked out from both, not the host's)
 	std::string e = encode(own_profile, own_looks, own_records, own_shape, &own_card);
+	if (const char *t = getenv("VF4_TEST_EXTRA")) e = t;   // (tests: a player's own as a log has it, its looks and card as theirs)
 	e += (e.back() == '|' ? "" : ",") + std::string("^") + base36(own_card_text ? 1 + std::clamp(own_card_lang, 0, 30) : 0);
 	e += ",&1";   // (10 Dec: a room's run of wins put in the fight: host_blob_for)
 	return e;
@@ -696,6 +706,9 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 	}
 	cards_on = long_ok && any;
 	long_both = long_ok;
+	// (the log's: a tester's online match had no cards and nothing said why, 12 Dec)
+	fprintf(stderr, "online: the match's cards %s (player 1's %s, player 2's %s%s)\n", cards_on ? "on" : "off", cards[0].on ? "on" : "off", cards[1].on ? "on" : "off",
+	        long_ok ? "" : "; the other build doesn't send them");
 }
 
 namespace {
@@ -857,7 +870,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	for (int i = 0; i < 4; i++) board.maple.buttons[i] = 0;
 	// (a boot kept from a session before with the same blob and shape: loaded, the boot not run; the session's check
 	// said otherwise: the whole boot, and none kept from before)
-	const uint64_t key = boot_key(blob, shape);
+	const uint64_t key = boot_key(blob, shape) ^ (cards_on ? 0x9E3779B97F4A7C15ull : 0);   // (a boot with the card readers in use isn't one without)
 	if (whole_next) kept_boots.clear();
 	whole_next = began_kept = false;
 	for (const KeptBoot &k : kept_boots)

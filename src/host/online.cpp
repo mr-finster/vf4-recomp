@@ -3628,7 +3628,8 @@ menu_page room2_page(Online &o, OnlineSettings &s, game_menu &menu, std::functio
 	if (watcher) join = add({ tr::BUTTON_JOIN_LINE, "", {}, {}, [&o, redo] { o.room2_line(true); redo(); } }, "r2.join");
 	if ((in_line || watcher) && !o.watching() && m->has_a && m->has_b) watch = add({ tr::BUTTON_WATCH, "", {}, {}, [&o, &menu] { o.room2_watch(true); menu.close(); } }, "r2.watch");   // (hotfix 5: the page closed at once, the VS screen and its catching up in its place)
 	if (in_line) leave_line = add({ tr::BUTTON_LEAVE_LINE, "", {}, {}, [&o, redo] { o.room2_line(false); redo(); } }, "r2.leaveline");
-	if (owner && !in_line)
+	// (in the line too, 12 Dec: a host waiting for someone with READY off is in it, the very time the code's wanted)
+	if (owner)
 		copy = add({ tr::BUTTON_COPY_CODE, "", {}, {}, [&o, &menu] {
 			SDL_SetClipboardText(o.room_code().c_str());
 			copied(o, menu);
@@ -3835,6 +3836,16 @@ menu_page card_name_page(game_menu &menu, const std::string &title, const std::s
                          std::function<std::string(const std::string &text)> preview)
 {
 	static const std::string PAD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _-.!?[]()";
+	// (and the signs the arcade's cards took, to pick: a keyboard has no key for them and a pad no other way; 12 Dec, a
+	// tester's stars. All in the game's font (JIS X 0208) and the menus' Japanese one)
+	static const std::vector<std::string> SIGNS = { "\u2605", "\u2606", "\u266A", "\u25CB", "\u25CF", "\u25CE", "\u25C7", "\u25C6", "\u25A1", "\u25A0", "\u25B3", "\u25B2",
+		                                             "\u25BD", "\u25BC", "\u203B", "\u2192", "\u2190", "\u2191", "\u2193" };   // (19: a row of the pad's)
+	static const std::vector<std::string> KEYS = [] {
+		std::vector<std::string> k;
+		for (char ch : PAD) k.push_back(std::string(1, ch));
+		k.insert(k.end(), SIGNS.begin(), SIGNS.end());
+		return k;
+	}();
 	menu_page p{ title, "", {} };
 	// (the letters typed, a UTF-8 letter each: a kana's three bytes one box)
 	auto t = std::make_shared<std::vector<std::string>>();
@@ -3865,8 +3876,8 @@ menu_page card_name_page(game_menu &menu, const std::string &title, const std::s
 		if (save(text, *problem)) menu.pop();
 	};
 	auto rub = [t] { if (!t->empty()) t->pop_back(); };
-	for (char ch : PAD)
-		p.items.push_back({ std::string(1, ch), "", {}, {}, [add, ch] { add(std::string(1, ch)); } });
+	for (const std::string &k : KEYS)
+		p.items.push_back({ k, "", {}, {}, [add, k] { add(k); } });
 	p.items.push_back({ tr::KEY_DELETE, "", {}, {}, rub });
 	p.items.push_back({ tr::KEY_OK, "", {}, {}, done });
 	p.start = 0;
@@ -3906,7 +3917,7 @@ menu_page card_name_page(game_menu &menu, const std::string &title, const std::s
 		// (a box each letter typed, and one each byte still free: 19 of plain letters, fewer with kana)
 		const size_t n = t->size() + size_t(std::max(0, max - used));
 		std::string r = "<div class=\"scr\"><div class=\"col\"><div class=\"title\">" + E(title) + "</div>"
-		                "<div class=\"sub\">" + E(sub) + "</div><div style=\"margin-top: " + std::string(pad ? "24dp" : "48dp") + "\">";
+		                "<div class=\"sub\">" + E(sub) + "</div><div style=\"margin-top: " + std::string(pad ? "10dp" : preview ? "28dp" : "48dp") + "\">";
 		// (two rows past 10, as the comment's: 19 in one ran off the screen)
 		const size_t row = n > 10 ? (n + 1) / 2 : n;
 		for (size_t i = 0; i < n; i++) {
@@ -3917,9 +3928,31 @@ menu_page card_name_page(game_menu &menu, const std::string &title, const std::s
 			r += "<div class=\"" + cls + "\">" + in + "</div>";
 		}
 		r += "</div></div>";
-		if (pad) r += keypad(PAD, 19, 0, sel, true, "name");
-		else r += "<div class=\"typed\"><div>" + E(tr::JUST_TYPE_IT) + "</div></div>";
-		if (preview && !pad) r += preview(text);
+		if (pad) {   // (keypad's rows, a key a letter of UTF-8: the signs after the letters, then Delete and OK)
+			const size_t per = 19, nk = KEYS.size(), rows = (nk + 3 + per - 1) / per;
+			r += "<div class=\"kb name\" style=\"margin-top: 14dp; gap: 4dp;\">";   // (five rows where the page had four: closer together)
+			for (size_t rw = 0, at = 0; rw < rows; rw++) {
+				r += "<div class=\"kbrow\">";
+				for (size_t c = 0; c < per && at < nk; c++, at++)
+					r += "<div " + menu_row(int(at), sel, "k") + ">" + (KEYS[at] == " " ? std::string("\xC2\xB7") : E(KEYS[at])) + "</div>";
+				if (rw + 1 == rows)
+					r += "<div " + menu_row(int(nk), sel, "k wide") + ">" + E(tr::KEY_DELETE) + "</div><div " + menu_row(int(nk) + 1, sel, "k ok") + ">" + E(tr::KEY_OK) + "</div>";
+				r += "</div>";
+			}
+			r += "</div>";
+		} else {   // (a keyboard: typed or pasted, and the signs a row to click)
+			// (two rows, close under the line; none lit: Enter saves, it picks none)
+			// (a page with a preview, the comment's: the preview under the boxes in the line's place, the signs under it)
+			if (preview) r += preview(text);
+			else r += "<div class=\"typed\"><div>" + E(tr::JUST_TYPE_IT) + "</div></div>";
+			r += "<div class=\"kb name\" style=\"margin-top: 10dp; gap: 4dp;\"><div class=\"kbrow\">";
+			const size_t half = (SIGNS.size() + 1) / 2;
+			for (size_t g = 0; g < SIGNS.size(); g++) {
+				if (g == half) r += "</div><div class=\"kbrow\">";
+				r += "<div " + menu_row(int(PAD.size() + g), -1, "k") + ">" + E(SIGNS[g]) + "</div>";
+			}
+			r += "</div></div>";
+		}
 		if (!problem->empty()) r += "<div class=\"problem\">" + E(*problem) + "</div>";
 		r += "</div>";
 		return r + (pad ? foot(true, { { "A", "", tr::HINT_TYPE }, { "X", "", tr::HINT_DELETE }, { "Start", "", tr::HINT_SAVE }, { "B", "", tr::HINT_CANCEL } })
@@ -4113,9 +4146,11 @@ void room_act(Online &o, OnlineSettings &s, game_menu &menu, std::function<void(
 		return;
 	}
 	const bool v2 = r.v2;
-	named(s, menu, changed, [&o, &s, &menu, code, problem, changed, v2] {
+	const std::string full_watch = r.playing && o.lobby_watches() ? r.watch : std::string();   // (a full room's match: watched instead)
+	named(s, menu, changed, [&o, &s, &menu, code, problem, changed, v2, full_watch] {
 		tr::line err;
 		if (!(v2 ? o.room2_enter(s, code, err) : o.join_room(s, code, err))) { *problem = err.str(); return; }
+		if (v2 && !full_watch.empty()) o.full_watches(full_watch);
 		while (menu.depth() > 1 && menu.top_name() != tr::P_ONLINE.c_str()) menu.pop();
 		again(o, s, menu, changed);
 	});
@@ -4127,7 +4162,7 @@ menu_page room_view(Online &o, OnlineSettings &s, game_menu &menu, std::function
 	menu_page p{ tr::P_ROOM, "", {} };
 	auto problem = std::make_shared<std::string>();
 	int watch = -1;
-	if (r.playing && o.lobby_watches() && !r.v2) {   // (watching off at the lobby: no Watch; a Rooms 2 room's: JOIN, its line and its match watched)
+	if (r.playing && o.lobby_watches() && (!r.v2 || !r.watch.empty())) {   // (a Rooms 2 room's too: watched from outside, without a place in the room, as the web page's WATCH)   // (watching off at the lobby: no Watch; a Rooms 2 room's: JOIN, its line and its match watched)
 		watch = int(p.items.size());
 		p.items.push_back({ tr::BUTTON_WATCH, "", {}, {}, [&o, &s, &menu, r, problem, changed] { room_act(o, s, menu, changed, r, problem, false); } });
 	}
@@ -4135,7 +4170,7 @@ menu_page room_view(Online &o, OnlineSettings &s, game_menu &menu, std::function
 	if (!r.quick) p.items.push_back({ tr::BUTTON_JOIN, "", {}, {}, [&o, &s, &menu, r, problem, changed] { room_act(o, s, menu, changed, r, problem, true); } });
 	const int back = int(p.items.size());
 	p.items.push_back({ tr::BACK, "", {}, {}, [&menu] { menu.pop(); } });
-	p.start = watch >= 0 ? watch : join >= 0 ? join : back;
+	p.start = watch >= 0 && !r.v2 ? watch : join >= 0 ? join : back;   // (a Rooms 2 room's: JOIN first, as before)
 	p.on_event = [&menu](const SDL_Event &e) { return backs(menu, e); };
 	p.screen = [r, watch, join, back, problem](int sel, bool pad) {
 		const std::string c = r.code.empty() ? r.watch : r.code, dashed = c.size() == 6 ? c.substr(0, 3) + "-" + c.substr(3) : std::string("\xE2\x80\x94");   // (a locked room: none)

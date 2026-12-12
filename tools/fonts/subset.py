@@ -73,6 +73,25 @@ RANK_KANJI = {ord(c) for c in '段級強者猛王名将智闘拳聖武帝小覇'
 for k in ('KR', 'JP', 'SC', 'TC'):
     sets[k] |= RANK_KANJI
 
+# A card's name, team and comment may have any letter the game's own font has (JIS X 0208: the signs, full-width
+# letters and kanji, src/naomi2/jis0208.inc): the menus show them too (the Card page, the rooms), from the Japanese
+# font's Medium weight alone (the Bold falls back to it: one copy of the kanji, about 3 MB, not two)
+def jis0208():
+    out = set()
+    for c in range(0x80, 0x10000):
+        if 0xD800 <= c < 0xE000:
+            continue
+        try:
+            b = chr(c).encode('euc_jp')
+        except UnicodeEncodeError:
+            continue
+        if len(b) == 2 and b[0] >= 0xA1 and b[1] >= 0xA1:
+            out.add(c)
+    return out
+
+
+MORE = {('JP', 'Medium'): jis0208()}
+
 jobs = [
     ('KR', 'NotoSansKR[wght].ttf', [('Medium', {'wght': 500}), ('Bold', {'wght': 700})]),
     ('JP', 'NotoSansJP[wght].ttf', [('Medium', {'wght': 500}), ('Bold', {'wght': 700})]),
@@ -95,11 +114,11 @@ for script, source, weights in jobs:
         opts.notdef_outline = True
         opts.drop_tables += ['DSIG']
         sub = subset.Subsetter(opts)
-        sub.populate(unicodes=sorted(sets[script]))
+        sub.populate(unicodes=sorted(sets[script] | MORE.get((script, name), set())))
         sub.subset(font)
         out = os.path.join(out_dir, 'NotoSans%s-%s.ttf' % (script, name))
         font.save(out)
         size = os.path.getsize(out)
         total += size
-        print('%-28s %5d letters %7d bytes' % (os.path.basename(out), len(sets[script]), size))
+        print('%-28s %5d letters %7d bytes' % (os.path.basename(out), len(sets[script] | MORE.get((script, name), set())), size))
 print('all: %d bytes' % total)

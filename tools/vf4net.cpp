@@ -177,7 +177,11 @@ int main(int argc, char **argv)
 	}
 	// (the host's blob after it: its battery RAM's settings record, made at the game's first boot, what the online
 	// overrides go in; a board fresh from the zip has none: with --time, one boot of A's first, as a player's own)
-	if (time_set && !vf4net::round_time(*A.board)) A.adapter->begin(vf4net::Adapter::make_blob(*A.board, SHAPE_16_9));
+	// (VF4NET_SAVED=1: the same boot first without --time: the host's save as a player's is at every start but their
+	// first, its record made and its Card switches off (vf4_card_patch). 12 Dec: every run here started from a board
+	// fresh from the zip, the one save whose switches are on, and so never saw that cards online showed for no one else)
+	const bool saved = getenv("VF4NET_SAVED") != nullptr;
+	if ((time_set || saved) && !vf4net::round_time(*A.board)) A.adapter->begin(vf4net::Adapter::make_blob(*A.board, SHAPE_16_9));
 	const std::vector<uint8_t> blob = vf4net::Adapter::make_blob(*A.board, SHAPE_16_9, dural ? 3 : 0, red_face, -1, getenv("VF4NET_CARD_TEXT") != nullptr,
 	                                                                  vf4_card_text_lang(getenv("VF4NET_CARD_LANG")), 2, round_time);   // (VF4NET_CARD_LANG=pl ...: its language)
 	if (const char *o = getenv("VF4NET_BLOB_SRAM"))   // (tests: the blob's battery RAM, the settings the match plays, for vf4shot's VF4_NVLOAD)
@@ -578,5 +582,18 @@ int main(int argc, char **argv)
 		printf("champion: host %u wins side %u (match's %d %d), guest %u wins side %u (match's %d %d)\n", v[0][0], v[0][1], A.adapter->champ_side,
 		       A.adapter->champ_wins, v[1][0], v[1][1], B.adapter->champ_side, B.adapter->champ_wins);
 	}
-	return sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
+	// (with cards: not only the two sides alike, the game must have taken them: each card that's on in its reader and
+	// held by the game on both boards at the run's end. Two sides alike in showing no card passed every check before)
+	bool cards_bad = false;
+	if (getenv("VF4NET_CARDS"))
+		for (int sd = 0; sd < 2; sd++)
+		{
+			const auto &ad = *(sd ? B : A).adapter;
+			const auto &bd = *(sd ? B : A).board;
+			if (!ad.cards_on) cards_bad = true;
+			for (int p = 0; p < 2; p++)
+				if (ad.cards[p].on && !(bd.maple.card[p].inserted && bd.maple.card[p].locked)) cards_bad = true;
+		}
+	if (cards_bad) printf("FAIL: the game didn't take the cards (a card that's on isn't in its reader and held, or the match has none)\n");
+	return cards_bad || sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
 }

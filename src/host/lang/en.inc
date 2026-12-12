@@ -133,7 +133,7 @@ T(D_HUD_HELP, "Off hides the game's display over a fight: the energy bars, the t
 T(D_CARD_PANELS, "Card panels")   // Display > Card panels: the names, ranks and records where the arcade showed a VF.NET card's
 T(D_CARD_PANELS_HELP, "Off hides the players' names, ranks and records shown where the arcade showed a VF.NET card's. A room's run of wins still shows.")
 T(D_CARD_STYLE, "Card style")   // Display > Card style (Final Tuned): the game's own card panels from a card in its reader, or this program's drawn over
-T(D_CARD_STYLE_HELP, "Final Tuned and Evolution, offline. Follows cursor: the game's own panels, the card following the cursor to each fighter's record. Arcade: one card, your most played fighter, as at the arcade. Drawn over: panels over the game.")
+T(D_CARD_STYLE_HELP, "Final Tuned and Evolution, offline. Follows cursor: the game's own panels, the card following the cursor to each fighter's record. Arcade: one card for your most played fighter, as at the arcade, so the select keeps you on that fighter. Drawn over: panels over the game.")
 T(D_CARD_FOLLOW, "Follows cursor")
 T(D_CARD_ARCADE, "Arcade (one fighter)")
 T(D_CARD_DRAWN, "Drawn over")
@@ -947,7 +947,7 @@ T(PR_COL_UNLOCKS, "Unlocks")
 T(PR_TEAM, "Team")   // Progress: the profile's team (Final Tuned's round 1 band shows it)
 T(PR_TEAM_NONE, "None")
 T(PR_NAME_TEAM, "Name your team")
-T(PR_TEAM_SUB, "Up to 16 letters. Final Tuned shows it before round 1.")
+T(PR_TEAM_SUB, "Up to 20 letters. Final Tuned shows it before round 1.")
 T(PR_COMMENT, "Comment")   // Progress: the profile's comment (Final Tuned's bottom bar as the fight starts)
 T(PR_NAME_COMMENT, "Write your comment")
 T(PR_COMMENT_SUB, "Up to 24 letters. Shown in the game's bottom bar as the fight starts, as VF.NET did.")
