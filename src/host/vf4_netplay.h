@@ -3,6 +3,7 @@
 // the game's own aspect patch makes part of the machine), how they start (the PC way on both: free play, the boot
 // run unseen to the same field), each player's switches as an input word, and the board's save states (board.h).
 #pragma once
+#include <atomic>
 #include "../naomi2/board.h"
 #include "../naomi2/vf4_patch.h"
 #include "../naomi2/shapes.h"
@@ -22,7 +23,10 @@ namespace vf4net {
 // change to them is a change of version)
 // (30, 12 Dec: the card readers put in use (or out of it) in a match's boot, by whether the match has a card: before,
 // only a first start's save showed cards online; a team's and comment's letters past ASCII, a team of 20)
-inline constexpr const char *NET_VERSION = "vf4-online-30";
+// (31, 13 Dec, after rc3: the pre-fight bar's three messages never translated (ids 28-30, "Lose: rank down", "Win: up.
+// Lose: rank down", "Item match") now in the card text, every language repacked: other bytes in the game's memory
+// with Card text on, so not 30's)
+inline constexpr const char *NET_VERSION = "vf4-online-31";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back
@@ -61,6 +65,14 @@ struct Score
 private:
 	uint8_t seen[2] = {}, now[3] = {}, playing = 0;
 	bool both_fight = false;   // (both in a fight since its start: the loser held in through its ending, feed)
+	int end15 = 0;             // (frames of the ending's last phase so far)
+public:
+	// A Rooms 2 match decided with someone waiting in the line: the ending's last phase held for its win pose and
+	// rank banner alone, SHORT_END frames, not the 2 s of the winner's mode question after them (13 Dec: 13 s from
+	// the KO to the hand-over, measured a second at a time). Set at the decision, the same on both sides (the
+	// line as the lobby had it then); cleared when a match begins.
+	static inline std::atomic<bool> short_end{false};
+	static constexpr int SHORT_END = 312;
 	int held = 0;
 	bool versus = false;   // (the match on now: both playing at every round so far)
 };
@@ -108,6 +120,8 @@ public:
 	// goes with the boot); and one field run (the player's core: its picture and sound only when !resim). Without
 	// run, the adapter runs the field itself (tests).
 	std::function<void()> fresh_rec;
+	std::function<void()> rec_hurry;     // (and after the state's put back: the kept build looked for often, its patches a field away)
+	std::function<void()> rec_build;     // (the game's program as RAM holds it now compiled at once: begin(), the match's own patches in)
 	std::function<void()> rec_in_game;   // (a kept boot's state loaded: the recompiler told the game's program is running)
 	std::function<void(bool resim)> run;
 	// The player's (src/host/online.cpp's, as VF1-VF3's): before a save or load, anything else running the board
@@ -209,6 +223,12 @@ public:
 	// such states are kept and loaded in place of the boot (3.4 s on Final Tuned): boot_key, the blob less its run of
 	// wins, and the shape. The session checks it (READY's hash: a start unlike the other side's, both boot whole)
 	void begin_whole() override { whole_next = true; }
+	// A match's boot made ahead and kept (kept_boots), from a blob the next match is likely to start from: a room's
+	// challenger called to the table while the holder's ending plays, with the start of the holder's match just
+	// played (the lobby's, as a watcher gets it). The shape and the cards as this guest's handshake would settle
+	// them; if the real start differs after all, its key does and the match boots as before. False: nothing made
+	// (no blob, or that boot's kept already).
+	bool preboot(const std::vector<uint8_t> &blob);
 	bool began_short() const override { return began_kept; }
 	static uint64_t boot_key(const std::vector<uint8_t> &blob, int shape);
 	int test_stage = -1;       // (tests, vf4net with VF4_STAGE: the fight's stage written each field, on both sides alike)

@@ -98,7 +98,17 @@ std::string masked_text(const std::string &t)
 	return out;
 }
 
-void log_line(const std::string &t) { fprintf(stderr, "online: %s\n", masked_text(t).c_str()); }
+// (the time said too, a line of its own before an online line when half a second or more has passed since the last
+// one said: the testers' logs told the order of a room's steps but not where its seconds went, 13 Dec. Its own line,
+// so no online line's words change for what reads them)
+void log_line(const std::string &t)
+{
+	static const auto t0 = std::chrono::steady_clock::now();
+	static double said = -1e9;
+	const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	if (s - said >= 0.5) { fprintf(stderr, "clock: %.1f s\n", s); said = s; }
+	fprintf(stderr, "online: %s\n", masked_text(t).c_str());
+}
 
 } // namespace
 
@@ -2274,6 +2284,7 @@ void Online::begin_match(const std::string &who)
 {
 	ph = Phase::playing;
 	began_at = now;
+	vf4net::Score::short_end = false;   // (a room's decision sets it for that match's ending alone)
 	// (the log's figures from this session's own: the last match's would wrap the first line's differences)
 	logged_at = now;
 	logged_rb = logged_resim = logged_stalls = logged_waits = logged_steps = 0;
@@ -2896,8 +2907,32 @@ std::string Online::status() const
 void Online::room2_next_cell(game_menu::net_cells &c) const
 {
 	if (!r2 || !r2->have_state) return;
-	c.next = r2->next_name();
-	c.next_me = !c.next.empty() && r2->pos >= 1 && (r2->ready_you || r2->ready_place() == 1);
+	// (a tester, 13 Dec) Between matches: the room's table has moved on to its next match (the challenger seated, the
+	// line a place up) while the last match's ending is still on this screen. NEXT said the one after the challenger
+	// then, just when players read it. Till the new match is on screen it's the challenger coming to the table: the
+	// one there who isn't the holder
+	const bool between = r2->has_a && r2->has_b && !r2->match_holder.empty() && r2->match_n >= 0 &&
+	                     ((r2->in_seat && r2->played_n >= 0 && r2->match_n > r2->played_n) ||
+	                      (playing() && r2->shown_n >= 0 && r2->match_n > r2->shown_n));   // (playing(): a match of the room's on this screen; one in the line not watching has none, its shown_n behind for good)
+	if (between)
+	{
+		const bool a_holds = online_menu::clean_name(r2->a.name) == r2->match_holder;
+		const std::string who = online_menu::clean_name(a_holds ? r2->b.name : r2->a.name);
+		if (!who.empty())
+		{
+			c.next = who;
+			c.next_me = r2->pos == 0 && r2->side == (a_holds ? "b" : "a");
+		}
+	}
+	if (c.next.empty() || !between)
+	{
+		c.next = r2->next_name();
+		c.next_me = !c.next.empty() && r2->pos >= 1 && (r2->ready_you || r2->ready_place() == 1);
+	}
+	// (the log's, as it changes: what the strip's NEXT said and when, for the room's check, tools/mac/room-scenario.sh)
+	static std::string said = "\x01";
+	const std::string now_said = c.next + (between ? " (the challenger coming, between matches)" : "");
+	if (now_said != said) { said = now_said; log_line("Rooms 2: NEXT on the strip: " + (c.next.empty() ? std::string("nobody") : online_menu::clean_name(c.next)) + (between ? " (the challenger coming, between matches)" : "")); }
 }
 
 bool Online::connection(game_menu::net_cells &c, bool detailed) const

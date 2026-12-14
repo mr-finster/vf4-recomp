@@ -33,6 +33,7 @@ struct Host
 	bool own_hair_eyes = false;                                   // hair and eye colours of the player's own (vf4_custom_own_eyes: Evolution and Final Tuned)
 	bool own_colours = true;                                      // colours of the player's own (vf4_custom_own_colours: not the first VF4)
 	std::function<std::vector<uint8_t>(int fighter, int place)> items;   // a place's items (vf4_custom_items)
+	std::function<std::vector<uint8_t>(int fighter, int costume)> items_not_on;   // those a costume has no model for (vf4_items_not_on); null: none
 	std::function<void()> changed;                                // a look changed: saved, and the game's
 	std::function<void(int fighter, int costume, const naomi2::Vf4Look &look)> show;   // what the picture's to show
 	std::function<int()> status;                                  // the picture: 0 none yet, 1 loading, 2 showing, 3 none to be had

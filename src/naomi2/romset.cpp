@@ -97,7 +97,7 @@ const char *region_name(int region)
 	return region >= 0 && region < RomSet::REGIONS ? N[region] : "export";
 }
 
-bool RomSet::set_region(std::vector<uint8_t> &game, int r)
+bool RomSet::set_region(RomImage &game, int r)
 {
 	static const char *const BIOS[REGIONS] = {"epr-23605c.ic27", "epr-23607b.ic27", "epr-23608c.ic27"};
 	if (r < 0 || r >= REGIONS) r = EXPORT;
@@ -106,11 +106,12 @@ bool RomSet::set_region(std::vector<uint8_t> &game, int r)
 	if (b.size() != 0x200000) return false;
 	bios = std::move(b);
 	region = r;
-	if (game.size() >= 0x500) game[0x428] = uint8_t(game[0x428] | (1u << r));   // (header bit: 0 Japan, 1 USA, 2 export)
+	// (header bit: 0 Japan, 1 USA, 2 export; written only if it isn't set: the image is other boards' too, rom_image.h)
+	if (game.size() >= 0x500 && !(game[0x428] & (1u << r))) game.mine()[0x428] = uint8_t(game[0x428] | (1u << r));
 	return true;
 }
 
-bool RomSet::fit_region(std::vector<uint8_t> &game)
+bool RomSet::fit_region(RomImage &game)
 {
 	if (game.size() < 0x500)
 		return false;
@@ -119,7 +120,7 @@ bool RomSet::fit_region(std::vector<uint8_t> &game)
 		return false;
 	if (!getenv("VF4_JAPAN_BIOS"))
 	{
-		game[0x428] = uint8_t(country | 4);
+		game.mine()[0x428] = uint8_t(country | 4);
 		return false;
 	}
 	const char *name = (country & 1) ? "epr-23605c.ic27" : (country & 2) ? "epr-23607b.ic27" : nullptr;

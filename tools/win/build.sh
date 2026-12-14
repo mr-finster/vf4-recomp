@@ -7,6 +7,8 @@
 # as it finds.
 #   tools/win/build.sh                 (VF4_VERSION=v0.1.0 for a release)
 #   tools/win/build.sh vf4run          (also vf4run.exe and vf4frame.exe, for the reference checks under Wine)
+#   tools/win/build-pgo.sh GAME.zip    (a release's: built with a profile of the game running, 13 Dec)
+# WIN_EXTRA_CFLAGS, WIN_EXTRA_LD: added to the game's compile and link (build-pgo.sh's)
 set -e
 cd "$(dirname "$0")/../.."
 SDL_VERSION=3.4.18
@@ -113,8 +115,8 @@ $T-windres $D/vf4.rc -O coff -o $D/vf4_res.o
 TARGETS=build/win/bin/vf4play
 [ "$1" = vf4run ] && TARGETS="$TARGETS build/win/bin/vf4run build/win/bin/vf4frame"
 make -j$N CXX=${WIN_CXX:-$T-g++} OBJ=build/win/obj BIN=build/win/bin PROFDATA=none METAL=0 \
-	EXTRA_CFLAGS="-I$D/zlib/include -ffile-prefix-map=$PWD=." \
-	LDLIBS="$D/vf4_res.o -L$D/zlib/lib -lz -lws2_32 -liphlpapi -lwinhttp -mwindows -static -Wl,--stack,16777216" \
+	EXTRA_CFLAGS="-I$D/zlib/include -ffile-prefix-map=$PWD=. $WIN_EXTRA_CFLAGS" \
+	LDLIBS="$D/vf4_res.o -L$D/zlib/lib -lz -lws2_32 -liphlpapi -lwinhttp -mwindows -static -Wl,--stack,16777216 $WIN_EXTRA_LD" \
 	SDL_CFLAGS="-I$D/sdl/include" SDL_LIBS="$D/sdl/lib/libSDL3.dll.a" \
 	FT_CFLAGS="-I$D/ft/include/freetype2" FT_LIBS="$D/ft/lib/libfreetype.a" \
 	ZSTD_CFLAGS="-I$D/zstd/include -I$D/zlib/include" ZSTD_LIBS="$D/zstd/lib/libzstd.a" \

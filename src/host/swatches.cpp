@@ -54,6 +54,8 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 	fclose(f);
 	f = nullptr;
 	int per = 16, format = 0, last = -1, last_under = -1;   // (last_under: the item the mask lines are for, -1 bare's)
+	std::vector<naomi2::TexMask> *soft_for = nullptr;   // (the mask a "soft" line's weights are for: the one just read)
+	size_t soft_at = 0;
 	for (size_t at = 0; at < text.size();)
 	{
 		const size_t nl = std::min(text.find('\n', at), text.size());
@@ -80,7 +82,35 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 				bit ^= 1;
 				q = e;
 			}
-			(last_under < 0 ? sets_[last].masks[size_t(p)] : sets_[last].under[last_under][size_t(p)]).push_back(std::move(m));
+			auto &to = last_under < 0 ? sets_[last].masks[size_t(p)] : sets_[last].under[last_under][size_t(p)];
+			to.push_back(std::move(m));
+			soft_for = &to, soft_at = to.size() - 1;
+			continue;
+		}
+		if (strncmp(line, "soft", 4) == 0)   // (the weights of the mask on the line before)
+		{
+			if (!soft_for || soft_at >= soft_for->size()) continue;
+			std::vector<uint8_t> &bits = (*soft_for)[soft_at].bits;
+			soft_for = nullptr;
+			size_t i = 0;
+			auto next = [&] { while (i < bits.size() && !bits[i]) i++; return i < bits.size(); };
+			for (const char *q = line + 4; *q;)
+			{
+				while (*q == ' ') q++;
+				if (*q == 'x')
+				{
+					for (q++; isxdigit((unsigned char)*q); q++)
+						if (next()) bits[i++] = uint8_t(std::clamp(int(*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10), 1, 15) * 17);
+				}
+				else
+				{
+					char *e;
+					const unsigned long run = strtoul(q, &e, 10);
+					if (e == q) break;
+					for (unsigned long k = 0; k < run && next(); k++) i++;
+					q = e;
+				}
+			}
 			continue;
 		}
 		if (strncmp(line, "under ", 6) == 0)   // ("under F C P I": the masks after it are with item I in place P, Set::under)
@@ -143,7 +173,7 @@ bool Book::get(int fighter, int costume, Set &out)
 		{
 			if (auto q = std::find(asked_.begin(), asked_.end(), key); q != asked_.end()) asked_.erase(q);
 			asked_.push_front(key);   // (the newest first: the one on the screen now, even if asked for before)
-			rest_ = false;            // (Customize is looked at again: the board kept)
+			rest_ = now_ = false;     // (Customize is looked at again: the board kept)
 			if (!th_.joinable()) th_ = std::thread([this] { run(); });
 		}
 		if (it != sets_.end()) out = it->second, partial = true;
@@ -170,7 +200,7 @@ bool Book::want_under(int fighter, int costume, const Vf4Look &look)
 			if (q != asked_under_.end()) asked_under_.erase(q);
 			asked_under_.push_front({key, at});   // (the newest first; a few kept: items only hovered over are left)
 			asked = true;
-			rest_ = false;
+			rest_ = now_ = false;
 		}
 		while (asked_under_.size() > 8) asked_under_.pop_back();
 		if (asked && !th_.joinable()) th_ = std::thread([this] { run(); });
@@ -186,7 +216,7 @@ void Book::background(std::vector<int> keys, std::vector<std::pair<int, int>> un
 		later_.assign(keys.begin(), keys.end());
 		later_under_.clear();
 		stopped_ = keys.empty() && unders.empty();   // (and the background's piece in hand left)
-		if (!stopped_) rest_ = false;
+		if (!stopped_) rest_ = now_ = false;
 		if (hair_eyes_)
 			for (const auto &[key, at] : unders) later_under_.push_back({key, at});
 		if ((later_.empty() && later_under_.empty()) || th_.joinable()) { cv_.notify_all(); return; }
@@ -198,8 +228,13 @@ void Book::warm()
 {
 	{
 		std::lock_guard<std::mutex> g(m_);
-		rest_ = false;   // (wanted again)
+		rest_ = now_ = false;   // (wanted again)
 		if (warm_) return;
+		// (every fighter's swatches in the file already: nothing for a board to make, none booted for it. Asked for
+		// something after all, an item's masks, the worker boots one then)
+		bool all = true;
+		for (int k = 0; k < naomi2::VF4_FIGHTERS * 2 && all; k++) all = made(k);
+		if (all) return;
 		warm_ = true;
 		if (!th_.joinable()) th_ = std::thread([this] { run(); });
 	}
@@ -212,18 +247,22 @@ bool Book::made(int key) const
 	return it != sets_.end() && !it->second.partial;
 }
 
-void Book::rest()
+void Book::rest(bool now)
 {
 	{
 		std::lock_guard<std::mutex> g(m_);
-		if (!th_.joinable() || rest_) return;
+		if (!th_.joinable() || (rest_ && (now_ || !now))) return;
 		rest_ = true;
+		// (now: a match is starting. What was asked for is dropped too, the piece in hand left: asked again when
+		// Customize is next shown)
+		if (now) now_ = true, asked_.clear(), asked_under_.clear(), later_.clear(), later_under_.clear();
 	}
 	cv_.notify_all();
 }
 
 bool Book::urgent() const
 {
+	if (now_) return true;   // (rest(true), a match starting: whatever's in hand left)
 	if (kind_ < 2 && job_ == shown_) return false;   // (the shown fighter's: never left)
 	const bool shown_work = (shown_ >= 0 && !made(shown_) && std::find(asked_.begin(), asked_.end(), shown_) != asked_.end()) ||
 	                        std::any_of(asked_under_.begin(), asked_under_.end(), [this](const Under &u) { return u.key == shown_; });
@@ -266,6 +305,22 @@ void Book::save()
 						bit ^= 1;
 					}
 					fprintf(f, "\n");
+					// (its weights, if it has any: "soft", then along the mask's pixels in order a number, that many whole,
+					// or x and a hex digit a weighted pixel, 1 to f: TexMask::bits 17 a step)
+					if (std::any_of(m.bits.begin(), m.bits.end(), [](uint8_t b) { return b > 1; }))
+					{
+						fprintf(f, "soft");
+						size_t whole = 0;
+						bool in_soft = false;
+						for (uint8_t b : m.bits)
+						{
+							if (!b) continue;
+							if (b == 1) { whole++; in_soft = false; continue; }
+							if (whole || !in_soft) { if (whole) fprintf(f, " %zu", whole); fprintf(f, " x"); whole = 0, in_soft = true; }
+							fputc("0123456789abcdef"[std::clamp(int(b) / 17, 1, 15)], f);
+						}
+						fprintf(f, "\n");
+					}
 				}
 		};
 		masks(s.masks);
@@ -288,10 +343,17 @@ void Book::run()
 		{
 			std::unique_lock<std::mutex> g(m_);
 			if (pv_) pv_->hold(true);   // (nothing to do: no work on its board)
-			cv_.wait(g, [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_) || (rest_ && pv_); });
+			// (with a board and nothing to do: IDLE_S, then it's let go as rest() would. A board is a whole machine,
+			// about 1.5 GB with its kept states and code, and once a fighter's swatches are in the file it has nothing
+			// to make: it stood by for as long as Customize was open, 13 Dec. Asked again, it boots again)
+			const auto busy = [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_) || (rest_ && pv_); };
+			static const int IDLE_S = getenv("VF4PLAY_TEST_SWATCH_IDLE_S") ? atoi(getenv("VF4PLAY_TEST_SWATCH_IDLE_S")) : 12;
+			static const bool kept = getenv("VF4PLAY_NO_REST") != nullptr;   // (the boards kept, as before 12 Dec: the memory check's canary)
+			if (!pv_ || kept) cv_.wait(g, busy);
+			else if (!cv_.wait_for(g, std::chrono::seconds(IDLE_S), busy)) rest_ = true, idle_ = true;
 			if (quit_) return;
 			// (rest(): the board let go, once what was asked for before it is done; anything asked for since keeps it)
-			if (rest_ && asked_.empty() && asked_under_.empty() && later_.empty() && later_under_.empty()) rest_ = false, resting = std::move(pv_), warm_ = false;
+			if (rest_ && asked_.empty() && asked_under_.empty() && later_.empty() && later_under_.empty()) rest_ = now_ = false, resting = std::move(pv_), warm_ = false;
 			// what's next: the shown fighter's swatches, then its item masks (the look on the screen); then the others
 			// asked for (fighters passed on the way to it), newest first; then the background's
 			auto under_of = [](std::deque<Under> &q, const std::function<bool(const Under &)> &f) {
@@ -333,7 +395,8 @@ void Book::run()
 		if (resting)
 		{
 			resting.reset();
-			fprintf(stderr, "swatches: the board let go, nothing asked of it\n");
+			fprintf(stderr, "swatches: the board let go, nothing asked of it%s\n", idle_ ? " for a while" : "");
+			idle_ = false;
 			continue;
 		}
 		if (!pv_)
@@ -364,7 +427,8 @@ void Book::run()
 		if (!ok)
 		{
 			std::lock_guard<std::mutex> g(m_);
-			if (left_)   // (left for something asked for: its turn again later, where it was)
+			if (left_ && now_) {}   // (left for a match: dropped)
+			else if (left_)   // (left for something asked for: its turn again later, where it was)
 			{
 				if (kind_ == 2) { if (stopped_) {} else if (at >= 0) later_under_.push_front({key, at}); else later_.push_front(key); }   // (stopped: dropped)
 				else if (at >= 0) asked_under_.push_back({key, at});
@@ -512,6 +576,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 	// The textures each value draws are kept too (Preview::tap): those whose pixels differ from value 1's, where, are
 	// the part's masks (recolour.h), what an own hair or eye colour recolours
 	std::vector<naomi2::TexMask> masks;
+	bool hair_now = false;   // (the part being measured is the hair: its dark edge joins its masks, below; an eye's pupil doesn't)
 	// (the textures the look shown now draws: forgotten once it's shown, then a few of its fields taken, so none
 	// of the look before it's drawn in its last fields are among them)
 	// (two textures' lumas' correlation: 1 the same light and shade. Over the pixels both show: a see-through one's
@@ -565,6 +630,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 			if (!one->texels || one->texels->empty()) continue;
 			naomi2::TexMask m{c1, one->w, one->h, std::vector<uint8_t>(one->texels->size(), 0)};
 			std::vector<uint8_t> times(one->texels->size(), 0);   // (the values it changes in)
+			std::vector<uint16_t> most(one->texels->size(), 0);   // (and the most it changes by, in any of them: the roots, below)
 			int paired = 0, guessed = 0;   // (guessed: values with no texture alike enough, below)
 			for (int v = 0; v < count; v++)
 			{
@@ -596,7 +662,12 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 				if (!best && nearest) { guessed++; continue; }
 				if (!best) continue;
 				paired++;
-				for (size_t i = 0; i < one->texels->size(); i++) times[i] += diff((*best->texels)[i], (*one->texels)[i]) > TEXEL_CHANGED;
+				for (size_t i = 0; i < one->texels->size(); i++)
+				{
+					const int d = diff((*best->texels)[i], (*one->texels)[i]);
+					times[i] += d > TEXEL_CHANGED;
+					most[i] = uint16_t(std::max<int>(most[i], d));
+				}
 			}
 			// (no value alike enough, yet every other value draws one of its kind in its place: a texture that's all hair,
 			// each value's own painting of it, several of one kind (Pai's bun, an item: three), black hair with hardly
@@ -654,6 +725,93 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 						for (int p : patch) m.bits[size_t(p)] = 0, n--;
 				}
 			}
+			// (and the part's darkest pixels at its edge, with it: a hairline's near-black is the same in every one of the
+			// game's hair values, so it changed in none and stayed black under a bright colour of the player's own, specks
+			// along the scalp and the fringe (a tester's purple Pai, 13 Dec). A pixel not the part's yet, seen, nearly
+			// black or changed in some value, with three or more of its 8 neighbours the part's: twice, two pixels out at
+			// the most, so brows and lashes a fringe doesn't touch stay as they are. VF4PLAY_NO_HAIR_EDGE=1: as before)
+			static const bool no_edge = getenv("VF4PLAY_NO_HAIR_EDGE") != nullptr;
+			for (int pass = 0; pass < 2 && hair_now && paired && n >= 16 && !no_edge; pass++)
+			{
+				std::vector<size_t> add;
+				for (int y = 0; y < Hh; y++)
+					for (int x = 0; x < W; x++)
+					{
+						const size_t i = size_t(y * W + x);
+						const uint32_t c = (*one->texels)[i];
+						if (m.bits[i] || !(c >> 24)) continue;
+						const unsigned luma = (299 * (c & 255) + 587 * (c >> 8 & 255) + 114 * (c >> 16 & 255)) / 1000;
+						if (luma >= 40 && !times[i]) continue;
+						int near = 0;
+						for (int dy = -1; dy <= 1; dy++)
+							for (int dx = -1; dx <= 1; dx++)
+								if ((dx || dy) && x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < Hh) near += m.bits[size_t((y + dy) * W + x + dx)];
+						if (near >= 3) add.push_back(i);
+					}
+				for (size_t i : add) m.bits[i] = 1, n++;
+			}
+			// (and the roots painted on the skin where the hair begins: they change in some of the game's values, not in
+			// all (black to dark brown, hardly), so under an own colour they stayed the value-1 texture's dark brown, a
+			// band along the forehead (the owner's purple Pai, 14 Dec). They fade into the skin, so they join as
+			// weights, not whole: a pixel some value changes, in a patch that touches the part's own pixels (lips and
+			// brows a value repaints don't), weighs what it changes by against the most the texture's pixels do (their
+			// 90th percentile), in 15 steps (TexMask::bits 17 to 255). Then the holes: a pixel with five or more of its
+			// 8 neighbours in takes their mean, twice (a root's dark line no value changes). VF4PLAY_NO_HAIR_ROOTS=1: without)
+			static const bool no_roots = getenv("VF4PLAY_NO_HAIR_ROOTS") != nullptr;
+			if (hair_now && paired && n >= 16 && !no_roots)
+			{
+				std::vector<uint16_t> ds;
+				for (size_t i = 0; i < m.bits.size(); i++) if (m.bits[i] == 1) ds.push_back(most[i]);
+				std::sort(ds.begin(), ds.end());
+				const float ref = float(std::max<int>(ds.empty() ? 0 : ds[ds.size() * 9 / 10], TEXEL_CHANGED * 2));
+				auto can = [&](size_t i) { return !m.bits[i] && times[i] && ((*one->texels)[i] >> 24); };
+				std::vector<int> stack, patch;
+				std::vector<uint8_t> seen(m.bits.size(), 0);
+				for (size_t s0 = 0; s0 < m.bits.size(); s0++)
+				{
+					if (seen[s0] || !can(s0)) continue;
+					patch.clear();
+					stack.assign(1, int(s0));
+					seen[s0] = 1;
+					bool touches = false;
+					while (!stack.empty())
+					{
+						const int p = stack.back();
+						stack.pop_back();
+						patch.push_back(p);
+						const int px = p % W, py = p / W;
+						for (int dy = -1; dy <= 1; dy++)
+							for (int dx = -1; dx <= 1; dx++)
+							{
+								const int qx = px + dx, qy = py + dy;
+								if (qx < 0 || qx >= W || qy < 0 || qy >= Hh) continue;
+								const size_t q = size_t(qy * W + qx);
+								if (m.bits[q] == 1) touches = true;
+								else if (!seen[q] && can(q)) seen[q] = 1, stack.push_back(int(q));
+							}
+					}
+					if (!touches) continue;
+					for (int p : patch)
+						if (const int q = int(std::lround(std::clamp(float(most[size_t(p)]) / ref, 0.0f, 1.0f) * 15)); q > 0) m.bits[size_t(p)] = uint8_t(q * 17);
+				}
+				for (int pass = 0; pass < 2; pass++)
+				{
+					std::vector<std::pair<size_t, uint8_t>> add;
+					for (int y = 0; y < Hh; y++)
+						for (int x = 0; x < W; x++)
+						{
+							const size_t i = size_t(y * W + x);
+							if (m.bits[i] || !((*one->texels)[i] >> 24)) continue;
+							int near = 0, sum = 0;
+							for (int dy = -1; dy <= 1; dy++)
+								for (int dx = -1; dx <= 1; dx++)
+									if ((dx || dy) && x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < Hh)
+										if (const uint8_t b = m.bits[size_t((y + dy) * W + x + dx)]) near++, sum += b == 1 ? 255 : b;
+							if (near >= 5) add.push_back({i, uint8_t(std::clamp((sum / near + 8) / 17, 1, 15) * 17)});
+						}
+					for (const auto &[i, b] : add) m.bits[i] = b;
+				}
+			}
 			// (a few: the VQ's own noise; kept from each view tried, a texture drawn in one maybe not in another)
 			const bool known = std::any_of(masks.begin(), masks.end(), [&m](const naomi2::TexMask &k) { return k.content == m.content; });
 			if (paired && n >= 16 && !known) masks.push_back(std::move(m));
@@ -696,7 +854,9 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 	pv_->tap(true);
 	// (with an item: bare's masks known already, so only the item's own come new)
 	masks = under ? out.masks[0] : std::vector<naomi2::TexMask>{};
+	hair_now = true;
 	bool ok = from_any(3, [](Vf4Look &l, int v) { l.hair = uint8_t(v); }, out.hair);
+	hair_now = false;
 	out.masks[0] = masks;
 	masks = under ? out.masks[1] : std::vector<naomi2::TexMask>{};
 	ok = ok && from_any(4, [](Vf4Look &l, int v) { l.eye = uint8_t(v); }, out.eyes);

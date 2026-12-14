@@ -108,6 +108,19 @@ int main(int argc, char **argv)
 		       std::chrono::duration<double>(clk::now() - t1).count(), std::chrono::duration<double>(clk::now() - t0).count());
 		fflush(stdout);
 		if (pv.state() == vf4preview::Preview::State::failed) continue;
+		if (getenv("VF4PREVIEW_NOT_ON") && a == 3)   // (each fighter's items a costume has no model for: Preview::items_not_on)
+			for (int f = 0; f < 16; f++)
+			{
+				size_t all = 0;
+				for (int k = 0; k < 4; k++) all += pv.items(f, k).size();
+				for (int c = 0; c < 2; c++)
+				{
+					const std::vector<uint8_t> no = pv.items_not_on(f, c);
+					printf("fighter %d costume %c: %zu of %zu items not on it:", f, 'A' + c, no.size(), all);
+					for (size_t i = 0; i < no.size() && i < 14; i++) printf(" %d", no[i]);
+					printf("%s\n", no.size() > 14 ? " ..." : "");
+				}
+			}
 		if (getenv("VF4PREVIEW_TAPS"))   // (the textures this look draws, and which the request before didn't: their content hashes)
 		{
 			static std::unordered_map<uint64_t, naomi2::TappedTex> before;

@@ -415,7 +415,7 @@ private:
 	const u32 *pg_gen = nullptr;
 	u32 pg_epoch = 0;
 	u64 pg_source = 0;
-	u32 frame = 0;
+	u32 frame = 0, swept = 0;
 };
 
 // Draws a Scene into an RGBA image (pvr_raster.cpp)

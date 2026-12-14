@@ -53,6 +53,37 @@ constexpr double FIELD_HZ = 59.76;
 constexpr float PI = 3.14159265f;
 } // namespace
 
+// A kept state held as the 4 KB pages of it that differ from another's, the select's: the preview's states are that
+// one's with a part changed (measured 13 Dec: the loading's 98.6% the same pages, Ready's 72%), and each was a whole
+// 88 MB of its own, six of them a board and two boards in Customize. Flat again to be loaded or read.
+struct Packed
+{
+	size_t size = 0;
+	std::vector<uint32_t> at;      // (the pages that differ, by number)
+	std::vector<u8> pages, tail;   // (those pages; and what's past the last whole page both have)
+	bool empty() const { return size == 0; }
+	void clear() { size = 0; std::vector<uint32_t>().swap(at); std::vector<u8>().swap(pages); std::vector<u8>().swap(tail); }
+	void pack(const std::vector<u8> &flat, const std::vector<u8> &base)
+	{
+		clear();
+		size = flat.size();
+		const size_t whole = std::min(flat.size(), base.size()) / 4096;
+		for (size_t q = 0; q < whole; q++)
+			if (memcmp(&flat[q * 4096], &base[q * 4096], 4096) != 0) at.push_back(uint32_t(q));
+		pages.resize(at.size() * 4096);
+		for (size_t k = 0; k < at.size(); k++) memcpy(&pages[k * 4096], &flat[size_t(at[k]) * 4096], 4096);
+		tail.assign(flat.begin() + ptrdiff_t(whole * 4096), flat.end());
+	}
+	void unpack(std::vector<u8> &flat, const std::vector<u8> &base) const
+	{
+		const size_t whole = size - tail.size();
+		flat.resize(size);
+		memcpy(flat.data(), base.data(), whole);
+		for (size_t k = 0; k < at.size(); k++) memcpy(&flat[size_t(at[k]) * 4096], &pages[k * 4096], 4096);
+		if (!tail.empty()) memcpy(&flat[whole], tail.data(), tail.size());
+	}
+};
+
 struct Preview::Impl
 {
 	Preview &p;
@@ -106,6 +137,7 @@ struct Preview::Impl
 	std::vector<uint32_t> first;   // (first_picture: empty till made)
 	int fw = 0, fh = 0;
 	std::array<std::array<std::vector<uint8_t>, 4>, VF4_FIGHTERS> lists;   // (items: once a fight's loaded)
+	std::array<std::array<std::vector<uint8_t>, 2>, VF4_FIGHTERS> not_on;  // (and those a costume has no model for: vf4_items_not_on)
 	std::array<std::vector<uint8_t>, VF4_FIGHTERS> awards;                 // (and those Final Tuned gives itself: vf4_card_awards)
 	std::array<std::vector<uint8_t>, VF4_FIGHTERS> sources;                // (and where each comes from: vf4_item_sources)
 	bool listed = false;
@@ -124,14 +156,17 @@ struct Preview::Impl
 	{
 		if (stage >= 0 && stage_at) { const int32_t v = stage; memcpy(&board->ram[stage_at], &v, 4); }
 	}
-	std::vector<u8> s_select, s_ready, s_loading;
+	std::vector<u8> s_select;      // (whole: the others' pages are told from its)
+	Packed s_ready, s_loading;
+	void keep(Packed &k) { std::vector<u8> flat; board->save_state(flat); k.pack(flat, s_select); }
+	void back(const Packed &k) { std::vector<u8> flat; k.unpack(flat, s_select); board->load_state(flat.data(), flat.size()); }
 	// Another fighter in a costume already loaded: not the way from the pick to the loading again (278 fields: the
 	// mode and versus screens), but the costume's first fighter's save at the loading (`save`, at `at`) with what
 	// this fighter's pick made otherwise: each byte of main RAM PROBE fields after the pick that differs from the
 	// first's then (`probe`), if the first's stayed as it was to the loading. Trusted (`learned`) once it made the
 	// second fighter's save there byte for byte; else (`bad`) the whole way each time.
 	static constexpr uint32_t PROBE = 4;
-	struct Base { std::vector<u8> save, probe; uint32_t at = 0; int fighter = -1; bool vf1 = false, learned = false, bad = false; };
+	struct Base { Packed save; std::vector<u8> probe; uint32_t at = 0; int fighter = -1; bool vf1 = false, learned = false, bad = false; };
 	Base bases[2];
 	std::vector<u8> probe;   // (main RAM PROBE fields after the pick, on the whole way)
 	bool carry(const Base &b, const std::vector<u8> &ram_then, std::vector<u8> &out) const;
@@ -344,7 +379,10 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 			if (!x.ren.last_async) x.filled(x.due.back());   // (the CPU's: ready now)
 			else if (const auto e = std::find(x.early.begin(), x.early.end(), tag); e != x.early.end()) x.early.erase(e), x.filled(x.due.back());
 			if (x.early.size() > 64) x.early.erase(x.early.begin(), x.early.end() - 32);
-			while (x.due.size() > 8 && x.due.front().ready) { x.spare.push_back(std::move(x.due.front().px)); x.due.pop_front(); }   // (not asked for)
+			// (not asked for: four kept, two fields' at the most pictures a field Customize asks for. Eight were, each a
+			// picture at full detail, 69 MB: the swatches' board, whose pictures nobody takes, held half a GB of them)
+			while (x.due.size() > 4 && x.due.front().ready) { x.spare.push_back(std::move(x.due.front().px)); x.due.pop_front(); }
+			while (x.spare.size() > 2) x.spare.pop_back();
 		}
 		x.last_whole = x.field;
 		x.last_whole_show = x.show_from;
@@ -411,6 +449,13 @@ uint64_t Preview::stage(int number)
 	}
 	d->cv.notify_all();
 	return gen;
+}
+
+std::vector<uint8_t> Preview::items_not_on(int fighter, int costume)
+{
+	std::lock_guard<std::mutex> g(d->m);
+	if (!d->listed || fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1) return {};
+	return d->not_on[fighter][costume];
 }
 
 std::vector<uint8_t> Preview::items(int fighter, int place)
@@ -524,8 +569,8 @@ bool Preview::picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq)
 bool Preview::Impl::carry(const Base &b, const std::vector<u8> &ram_then, std::vector<u8> &out) const
 {
 	const size_t H = Board::STATE_HEADER;
-	if (ram_then.size() != b.probe.size() || b.save.size() < H + ram_then.size()) return false;
-	out = b.save;
+	if (ram_then.size() != b.probe.size() || b.save.size < H + ram_then.size()) return false;
+	b.save.unpack(out, s_select);
 	size_t n = 0;
 	for (size_t q = 0; q < ram_then.size(); q += 4096)
 	{
@@ -534,7 +579,7 @@ bool Preview::Impl::carry(const Base &b, const std::vector<u8> &ram_then, std::v
 		for (size_t i = q; i < q + m; i++)
 			if (ram_then[i] != b.probe[i])
 			{
-				if (b.save[H + i] != b.probe[i] || ++n > 65536) return false;
+				if (out[H + i] != b.probe[i] || ++n > 65536) return false;   // (out's is the save's still: each byte written once, after it's read)
 				out[H + i] = ram_then[i];
 			}
 	}
@@ -555,11 +600,15 @@ void Preview::Impl::learn(int c, int fighter, bool vf1)
 	}
 	if (fighter == b.fighter || vf1 != b.vf1) return;
 	const size_t H = Board::STATE_HEADER;
-	std::vector<u8> made;
-	b.bad = loading_at != b.at || s_loading.size() != b.save.size() || !carry(b, probe, made) ||
-	        memcmp(made.data() + H, s_loading.data() + H, made.size() - H) != 0;
+	std::vector<u8> made, now;
+	b.bad = loading_at != b.at || s_loading.size != b.save.size || !carry(b, probe, made);
+	if (!b.bad)
+	{
+		s_loading.unpack(now, s_select);
+		b.bad = memcmp(made.data() + H, now.data() + H, made.size() - H) != 0;
+	}
 	b.learned = !b.bad;
-	if (b.bad) b.save.clear(), b.probe.clear(), b.save.shrink_to_fit(), b.probe.shrink_to_fit();
+	if (b.bad) b.save.clear(), b.probe.clear(), b.probe.shrink_to_fit();
 	probe.clear();
 	probe.shrink_to_fit();
 }
@@ -627,7 +676,7 @@ void Preview::Impl::loop()
 			auto to_mid = [&](const Vf4Look &l) {
 				std::array<Vf4Look, VF4_FIGHTERS> ls{};
 				ls[size_t(fighter)] = l;
-				board->load_state(s_loading.data(), s_loading.size());
+				back(s_loading);
 				for (field = loading_at; field < loading_at + mid_len; )
 				{
 					vf4_custom_patch(*board, ls.data());
@@ -675,7 +724,7 @@ void Preview::Impl::loop()
 			{
 				board->save_state(s_mid);   // (the new colours' save at MID, for the next change)
 				mid_look = look;
-				board->load_state(s_ready.data(), s_ready.size());
+				back(s_ready);
 				size_t at = 0;
 				for (const Run &r : runs)
 				{
@@ -683,7 +732,7 @@ void Preview::Impl::loop()
 					else board->poke_vram(r.at, bytes.data() + at, r.n);
 					at += r.n;
 				}
-				board->save_state(s_ready);
+				keep(s_ready);
 				field = ready_field;
 				ready_look = look;
 			}
@@ -711,7 +760,7 @@ void Preview::Impl::loop()
 				{
 					board->load_state(made.data(), made.size());
 					field = loading_at = base.at;
-					board->save_state(s_loading);
+					keep(s_loading);
 					s_mid.clear();
 					mid_len = 0;
 					loaded_fighter = fighter;
@@ -720,7 +769,7 @@ void Preview::Impl::loop()
 				}
 			}
 			if (short_way) {}
-			else if (same) board->load_state(s_loading.data(), s_loading.size()), field = loading_at;
+			else if (same) back(s_loading), field = loading_at;
 			else board->load_state(s_select.data(), s_select.size()), field = save_at(), s_loading.clear(), s_mid.clear();
 			const bool from_loading = same || short_way;
 			bool past_mode = !mode_screen || from_loading, on_mode = false;   // (the save's made past it)
@@ -753,7 +802,7 @@ void Preview::Impl::loop()
 					mid_len = std::max(MID, field - loading_at);   // (the loading done: the colours' save is made there)
 				if (picked && past_mode && s_loading.empty() && phase() == LOADING)   // (the pick made: the save the next look starts from)
 				{
-					board->save_state(s_loading);
+					keep(s_loading);
 					loading_at = field;
 					learn(costume ? 1 : 0, fighter, look.vf1);
 					mid_len = 0;   // (its end not seen yet)
@@ -790,7 +839,10 @@ void Preview::Impl::loop()
 				aim();
 				run_field(0);
 			}
-			board->save_state(s_ready);
+			keep(s_ready);
+			if (getenv("VF4_TEST_STATE_SHARE"))   // (tests: what the kept states hold now, as pages of their own)
+				fprintf(stderr, "states: a whole one %zu pages; Ready's own %zu, the loading's %zu, the costumes' firsts' %zu and %zu\n", s_select.size() / 4096,
+				        s_ready.at.size(), s_loading.at.size(), bases[0].save.at.size(), bases[1].save.at.size());
 			if (test_log)
 				fprintf(stderr, "(test) preview: to Ready%s in %.2f s\n", short_way ? " the short way" : same ? " from the loading" : "",
 				        std::chrono::duration<double>(clk::now() - way_t0).count());
@@ -802,14 +854,17 @@ void Preview::Impl::loop()
 		{
 			std::array<std::array<std::vector<uint8_t>, 4>, VF4_FIGHTERS> l;
 			std::array<std::vector<uint8_t>, VF4_FIGHTERS> aw, so;
+			std::array<std::array<std::vector<uint8_t>, 2>, VF4_FIGHTERS> no;
 			for (int f = 0; f < VF4_FIGHTERS; f++)
 			{
 				for (int k = 0; k < 4; k++) l[f][k] = vf4_custom_items(*board, f, k);
+				for (int k = 0; k < 2; k++) no[f][k] = vf4_items_not_on(*board, f, k);
 				aw[f] = vf4_card_awards(*board, f, false);   // (one player alone: the treasure's left to a win)
 				so[f] = vf4_item_sources(*board, f);
 			}
 			std::lock_guard<std::mutex> g(m);
 			lists = std::move(l);
+			not_on = std::move(no);
 			awards = std::move(aw);
 			sources = std::move(so);
 			listed = true;
@@ -840,7 +895,7 @@ void Preview::Impl::loop()
 			}
 			if (phase() != READY)
 			{
-				board->load_state(s_ready.data(), s_ready.size());
+				back(s_ready);
 				field = ready_at;
 				show_from = field + 6;
 			}

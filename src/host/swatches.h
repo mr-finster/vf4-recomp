@@ -65,13 +65,13 @@ public:
 	void warm();
 	// The board let go once there's nothing asked of it (Customize not looked at for a while: a whole second machine's
 	// memory given back); the next thing asked for, or warm(), boots one again. What's made stays, and the cache
-	void rest();
+	void rest(bool now = false);
 	// Whether one's being made now (the screen's "Matching the colors" note), and a count that goes up as each is done
 	bool busy() const { return busy_.load(); }
 	uint64_t done() const { return done_.load(); }
 
 private:
-	static constexpr int FORMAT = 4;   // (the cache's "swatches N": 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
+	static constexpr int FORMAT = 6;   // (the cache's "swatches N": 6 the hair's roots, weighted ("soft" lines); 5 the hair's dark edge in its masks; 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
 	void run();
 	// (a fighter and costume's swatches; with `under` only the hair and eye masks, drawn wearing that look's items)
 	bool make(int fighter, int costume, Set &out, const naomi2::Vf4Look *under = nullptr);
@@ -91,7 +91,9 @@ private:
 	std::deque<int> later_;          // (background(): its fighters, and its item masks below)
 	std::deque<Under> later_under_;
 	bool warm_ = false;              // (warm(): the board's boot asked for)
-	bool rest_ = false;              // (rest(): the board to be let go when the work's done)
+	bool idle_ = false;              // (the board let go for having nothing to do, not by rest(): the log's line)
+	bool rest_ = false;
+	std::atomic<bool> now_{false};   // (rest(true): everything dropped, the piece in hand left; read by the worker mid-piece)              // (rest(): the board to be let go when the work's done)
 	int kind_ = 0;                   // (the work in hand: 0 the shown fighter's, 1 another asked for, 2 the background's)
 	int job_ = -1;                   // (and its fighter and costume: left, unless it's the background's, once another's shown)
 	bool left_ = false;              // (it was left for something asked for: urgent())

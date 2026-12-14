@@ -13,6 +13,9 @@
 // for at finish_one (opt.defer) or, with opt.async, copied out and handed over by a thread of its own (done).
 #include "metal_raster.h"
 
+#include <cctype>
+#include <string>
+#include <atomic>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -28,6 +31,20 @@
 #include <vector>
 
 namespace naomi2::rend {
+
+static std::atomic<bool> g_gpu_lost{false};
+bool gpu_lost() { return g_gpu_lost.load(std::memory_order_relaxed); }
+void gpu_lost_note(const char *error)
+{
+	if (!error || g_gpu_lost.load()) return;
+	std::string e = error;
+	for (char &c : e) c = char(toupper((unsigned char)c));
+	if (e.find("DEVICE_LOST") == std::string::npos && e.find("DEVICE_REMOVED") == std::string::npos && e.find("DEVICE_HUNG") == std::string::npos &&
+	    e.find("DEVICE_RESET") == std::string::npos && e.find("DEVICE LOST") == std::string::npos && e.find("DEVICE REMOVED") == std::string::npos)
+		return;
+	g_gpu_lost.store(true);
+	fprintf(stderr, "sdl gpu: the GPU's device is lost (%s): nothing more drawn on it\n", error);
+}
 
 namespace {
 
@@ -366,7 +383,7 @@ private:
 	std::unordered_map<u64, SDL_GPUGraphicsPipeline *> pipes;
 	struct TexEntry { SDL_GPUTexture *t; u32 used; };
 	std::unordered_map<u64, TexEntry> texs;
-	u32 frame = 0;
+	u32 frame = 0, swept = 0;
 	std::vector<PS> ps;
 	std::vector<u32> idx;
 	std::vector<Run> runs[3];
@@ -865,9 +882,16 @@ private:
 			}
 		SDL_UnmapGPUTransferBuffer(dev, up);
 
+		// (tests: VF4_TEST_GPU_LOST=N: the device taken as lost at this raster's Nth picture)
+		static const long long test_lost = getenv("VF4_TEST_GPU_LOST") ? atoll(getenv("VF4_TEST_GPU_LOST")) : 0;
+		if (test_lost > 0 && (long long)frame == test_lost) gpu_lost_note("test: VK_ERROR_DEVICE_LOST");
+		if (gpu_lost()) return;
 		SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
 		if (!cb)
+		{
+			gpu_lost_note(SDL_GetError());
 			return;
+		}
 		{
 			SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
 			auto upload = [&](SDL_GPUBuffer *b, u32 from, u32 n) {
@@ -1087,6 +1111,7 @@ private:
 		if (!sl.fence)
 		{
 			fprintf(stderr, "sdl gpu: submit: %s\n", SDL_GetError());
+			gpu_lost_note(SDL_GetError());
 			return;
 		}
 		sl.image = image;
@@ -1115,10 +1140,17 @@ private:
 			complete(sl);
 
 		// Textures not used for a while
-		if (texs.size() > 2048)
+		// (and, every ten seconds, those not drawn for a minute, however few there are: only past 2048 were any let
+		// go, and a stage's are up to 4 MB each: through an attract or a long sitting the program grew a hundred MB
+		// a minute, 1.1 GB in half an hour's soak, 13 Dec)
+		// (past 512 of them, those not drawn for four seconds: a scene that changes a texture every field made a new
+		// one each time, 3600 in the minute, 900 MB: the soak again)
+		if (const u32 old = texs.size() > 512 ? 240 : 3600; texs.size() > 512 || frame - swept > 600)
+		{
+			swept = frame;
 			for (auto it = texs.begin(); it != texs.end();)
 			{
-				if (frame - it->second.used > 240)
+				if (frame - it->second.used > old)
 				{
 					SDL_ReleaseGPUTexture(dev, it->second.t);
 					it = texs.erase(it);
@@ -1126,6 +1158,7 @@ private:
 				else
 					++it;
 			}
+		}
 	}
 };
 

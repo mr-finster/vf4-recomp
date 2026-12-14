@@ -717,6 +717,9 @@ void Board::save_state(std::vector<u8> &out)
 	const bool watched = cpu.rec && cpu.rec->dirty_gen == ram_gen.data();
 	if (watched && cpu.rec->watch_lost != seen_lost) ram_valid_from = ~0u;
 	const bool ram_paged = watched && ram_valid_from != ~0u && prev >= ram_valid_from;
+	// (room for the rest after the memories, a quarter as much again, taken at once: grown as it's written the buffer
+	// doubled, 176 MB held for a state of 88, nine of them in Customize's two boards, 13 Dec)
+	if (out.capacity() < fixed) out.reserve(fixed + fixed / 4);
 	out.resize(fixed);   // (no allocation once the buffer has had a state)
 	h = {STATE_MAGIC, STATE_VERSION, snap_id, snap_epoch, snap_gen, 0};
 	memcpy(out.data(), &h, sizeof h);

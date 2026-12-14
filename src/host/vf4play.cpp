@@ -49,6 +49,7 @@
 #include "menu.h"
 #include "online.h"
 #include "sound_steer.h"
+#include "out_level.h"
 #include "update_check.h"
 #include "script.h"
 #include "text.h"
@@ -92,16 +93,25 @@ static constexpr const char *UPDATE_REPO = "vf4-recomp";
 // it climbs. own_mb: the program's alone (Windows' Private in Resource Monitor; the Mac's footprint, Activity Monitor's
 // Memory; Linux's own pages in RAM and swapped). ram_mb: what's in RAM now (Windows' Working Set), most_mb: the most
 // that was. (Wine gives no Private: the line then has the other two.)
+// (Windows: the most the program's own has been, between the lines too, and what the system can still give any
+// program: its memory and page file together. With none left a thread's stack can't grow and the program ends with
+// no report: two testers' logs after Customize, 13 Dec)
+static unsigned g_own_most_mb = 0, g_left_mb = 0, g_limit_mb = 0;
 static void memory_held(unsigned &own_mb, unsigned &ram_mb, unsigned &most_mb)
 {
 	own_mb = ram_mb = most_mb = 0;
 #ifdef _WIN32
+	{
+		MEMORYSTATUSEX ms{};
+		ms.dwLength = sizeof ms;
+		if (GlobalMemoryStatusEx(&ms)) g_left_mb = unsigned(ms.ullAvailPageFile >> 20), g_limit_mb = unsigned(ms.ullTotalPageFile >> 20);
+	}
 	struct Counters { DWORD cb, faults; SIZE_T peak_set, set, qpp, qp, qpnp, qnp, pagefile, peak_pagefile, priv; } c{};   // (PROCESS_MEMORY_COUNTERS_EX)
 	c.cb = sizeof c;
 	typedef BOOL (WINAPI *Info)(HANDLE, void *, DWORD);
 	static const Info info = (Info)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo");
 	if (info && info(GetCurrentProcess(), &c, sizeof c))
-		own_mb = unsigned(c.priv >> 20), ram_mb = unsigned(c.set >> 20), most_mb = unsigned(c.peak_set >> 20);
+		own_mb = unsigned(c.priv >> 20), ram_mb = unsigned(c.set >> 20), most_mb = unsigned(c.peak_set >> 20), g_own_most_mb = unsigned(c.peak_pagefile >> 20);
 #elif defined(__APPLE__)
 	task_vm_info_data_t v{};
 	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
@@ -123,6 +133,9 @@ static void memory_held(unsigned &own_mb, unsigned &ram_mb, unsigned &most_mb)
 #endif
 }
 
+#ifdef VF4_PROFILE_DUMP
+extern "C" void __gcov_dump(void);
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1084,6 +1097,13 @@ int main(int argc, char **argv)
 	else if (!isatty(fileno(stderr)) && !getenv("VF4PLAY_NO_LOG_FILE"))
 	{
 		std::error_code ec;
+		// (a second copy running on the same folder, a tester's, 13 Dec: it moved the first one's log aside and wrote into
+		// the same file, the two runs' lines tangled. A copy past the first keeps a log of its own, log.copyN.txt)
+		if (copy_place > 1)
+		{
+			if (freopen((data + "/log.copy" + std::to_string(copy_place) + ".txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
+		}
+		else {
 		for (int i = 3; i >= 1; i--)
 		{
 			const std::string from = data + (i == 1 ? std::string("/log.txt") : "/log." + std::to_string(i - 1) + ".txt");
@@ -1092,6 +1112,7 @@ int main(int argc, char **argv)
 			std::filesystem::rename(from, to, ec);
 		}
 		if (freopen((data + "/log.txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
+		}
 	}
 	fprintf(stderr, "Virtua Fighter 4 Recomp %s (%s, %s; online %s)\n", VF4_VERSION, VF4_DATE, VF4_COMMIT, vf4net::NET_VERSION);
 #ifdef _WIN32
@@ -1102,7 +1123,15 @@ int main(int argc, char **argv)
 	}
 #endif
 	crash_log_install();   // (a crash's report in the log: Windows)
-	if (getenv("VF4PLAY_TEST_CRASH")) { volatile int *nowhere = nullptr; *nowhere = 1; }   // (tests: the crash report itself)
+	if (const char *tc = getenv("VF4PLAY_TEST_CRASH"))   // (tests: the crash report itself; "stack": one that ran out; "heap": a corrupted heap's)
+	{
+#ifdef _WIN32
+		if (!strcmp(tc, "heap")) RaiseException(0xC0000374, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+#endif
+		if (!strcmp(tc, "stack")) { struct Deep { static int go(volatile int n) { volatile char pad[4096]; pad[0] = char(n); return go(n + 1) + pad[0]; } }; Deep::go(0); }
+		volatile int *nowhere = nullptr;
+		*nowhere = 1;
+	}
 	for (const std::string &l : where.log) fprintf(stderr, "%s\n", l.c_str());   // (the data folder: which, and why)
 	if (first_start && exists(data + "/settings.txt"))   // (an older build's settings: picture, renderer, volume)
 	{
@@ -1491,9 +1520,12 @@ int main(int argc, char **argv)
 		if (cfg.renderer3d != 0)
 		{
 			// (as VF2's: a marker left while the GPU starts, there next time if it crashed then, so SDL's usual
-			// renderer and the CPU's 3D; deleting gpu-start.crashed tries again. CRT Emudriver, the modified AMD
+			// renderer and the CPU's 3D; deleting gpu-starting tries again. CRT Emudriver, the modified AMD
 			// driver arcade cabinets use, crashes there: not tried at all.)
-			const std::string marker = data + "/gpu-start.crashed";
+			const std::string marker = data + "/gpu-starting";
+			// (its name till rc3 was gpu-start.crashed: a tester took a healthy start's for a crash's. An old one left
+			// behind is another build's, never counted: taken away)
+			SDL_RemovePath((data + "/gpu-start" ".crashed").c_str());
 			const std::string cards = gpu_names();
 			const bool known_bad = cards.find("CRT Emudriver") != std::string::npos;
 			const bool any_card = !cards.empty() && cards.find("Microsoft Basic Render") == std::string::npos;
@@ -1506,7 +1538,8 @@ int main(int argc, char **argv)
 				size_t n = 0;
 				if (void *d = SDL_LoadFile(marker.c_str(), &n)) { marker_build.assign(static_cast<const char *>(d), n); SDL_free(d); }
 			}
-			bool crashed = known_bad || (marker_there && marker_build == Config::BUILD);
+			// (a copy past the first: the marker may be the first copy's, still starting: not a start that closed)
+			bool crashed = known_bad || (marker_there && marker_build == Config::BUILD && copy_place == 1);
 			// (the driver that start was on passed over for this build and the other tried now, not the CPU: a Vulkan
 			// driver that closes the game goes to Direct3D 12 by itself, and the other way round. Both: the CPU.)
 			if (crashed && !known_bad && !getenv("SDL_GPU_DRIVER"))
@@ -1537,7 +1570,7 @@ int main(int argc, char **argv)
 			}
 			else
 			{
-				write_marker(marker, Config::BUILD);   // (flushed to the disk: a crash that takes the machine down keeps it)
+				if (copy_place == 1) write_marker(marker, Config::BUILD);   // (flushed to the disk: a crash that takes the machine down keeps it; the first copy's only)
 				// (as VF1-VF3's: Vulkan first on Windows for every card, Direct3D 12 if Vulkan won't start or draws
 				// no 3D, remembered; Display > Graphics driver: Direct3D 12 first instead. SDL_GPU_DRIVER chooses over
 				// this. A 5080 took ~77 ms a picture on Vulkan with two devices, one the window's and one the 3D's:
@@ -1591,7 +1624,7 @@ int main(int argc, char **argv)
 				}
 				// (the marker kept through the first 15 s of play, its shaders, first pictures and checks too, a driver
 				// that closes the game there caught as well as one in its start; taken away then, or on quitting)
-				marker_live = marker;
+				if (copy_place == 1) marker_live = marker;
 				marker_until = SDL_GetTicks() + 15000;
 			}
 			try_gpu = false;   // (done)
@@ -1990,6 +2023,7 @@ int main(int argc, char **argv)
 	// a late picture can be waited for and still make this refresh. 0: not known (no vsync, or the presents don't wait)
 	double slack_avg = 0, pic_waited = 0;
 	std::atomic<unsigned long long> late_pics{0}, sound_short{0}, sound_over{0}, catch_capped{0};   // (why pictures repeat, for the log: stat_line)
+	std::atomic<unsigned long long> let_go{0};   // (fields the clock asked for and the core, behind, was let off: the log's)
 	// V-Sync on with the 3D on the window's own GPU device, off a Mac: presented without waiting for the screen
 	// (MAILBOX, so a picture never tears; IMMEDIATE where the window doesn't offer it), the presents paced by the
 	// clock to the screen's refresh instead (own_pace). Vulkan and Direct3D 12 present inside SDL's lock for the whole
@@ -2223,7 +2257,7 @@ int main(int argc, char **argv)
 			{
 				lk.unlock();
 				fprintf(stderr, "quitting: the drawing thread waits for the GPU's last work\n");
-				renderer.drain();   // (nothing left for the GPU's thread to hand over)
+				if (!naomi2::rend::gpu_lost()) renderer.drain();   // (nothing left for the GPU's thread to hand over; a lost device: nothing to wait for, and the wait may never end)
 				fprintf(stderr, "quitting: the GPU's last work done\n");
 #ifdef _WIN32
 				// (Windows: the thread left standing, done said, never ended: testers' games died silently between the
@@ -2584,6 +2618,15 @@ int main(int argc, char **argv)
 	// own gain as the samples are handed out (aica.h); the game's state is untouched, so online's too
 	board->aica.sound.music_base = vf4_music_base(*board);
 	board->aica.music_gain = cfg.music * 256 / 100;
+	// (a tester, 13 Dec: "4 is pretty loud" beside VF1 and VF3. Measured, 30 s of a fight as the chip makes it: Final
+	// Tuned -5.4 LUFS with 1.4% of its samples cut off at 16 bits, Evolution -7.2, the first VF4 -8.9; VF1-VF3 are
+	// -13.6, -15.1 and -16.9 LUFS at Volume 100. Each version lowered to about -15 LUFS in a fight, made from the mix
+	// before the chip's clamp so nothing is cut off: Final Tuned 9.5 dB, Evolution 7.8, the first VF4 6.
+	// VF4PLAY_OUT_GAIN=256: as the chip makes it)
+	{
+		const int level = vf4_out_level(ver->set);   // (out_level.h)
+		board->aica.out_gain = getenv("VF4PLAY_OUT_GAIN") ? std::clamp(atoi(getenv("VF4PLAY_OUT_GAIN")), 16, 256) : level;
+	}
 	board->aica.effects_gain = cfg.effects * 256 / 100;
 	bool field_done = false;
 	// Final Tuned's, the VF4 disc's and the Evo disc's first start (no battery RAM yet): its card and network switches can only be turned off once the
@@ -2794,6 +2837,7 @@ int main(int argc, char **argv)
 				for (const Vf4Stage &st : vf4_stages())
 					if (st.number == v) stage = std::string("; stage ") + st.id;
 			}
+		if (const unsigned long long lg = let_go.exchange(0)) stage = "; behind its clock, " + std::to_string(lg) + " field(s) let go" + stage;
 		fprintf(stderr, "%s%lld fields, %.1f per second; per field: core %.1f ms, drawing %.1f ms (own thread: built %.1f (lighting %.1f), rastered %.1f, at %dx, %llu texture(s) decoded), showing "
 		        "%.1f ms; frames shown %llu, repeated %llu (late %llu, sound short %llu, over %llu, steps held %llu), dropped %llu, skipped %llu, presents %llu (%d a field%s); sound %.0f samples a field, %.1f fields queued, ran dry %d%s\n",
 		        online.playing() ? "[online] " : rec && rec->enabled() ? "[recompiled] " : "", (long long)fields, 1.0 / s, t_core / 600 * 1000,
@@ -2877,6 +2921,14 @@ int main(int argc, char **argv)
 			field_done = false;
 			while (!field_done)
 				board->cpu.run();
+			// (tests: VF4PLAY_TEST_SLOW_FIELD_MS=N[:from:to], each offline field N ms longer, from field `from` to `to`:
+			// a PC too slow for a stage, then fast enough again)
+			if (static const char *sf = getenv("VF4PLAY_TEST_SLOW_FIELD_MS"); sf && !booting)
+			{
+				static double ms = 0; static long long from = 0, to = 1LL << 60; static const int got = sscanf(sf, "%lf:%lld:%lld", &ms, &from, &to);
+				(void)got;
+				if (fields >= from && fields < to) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(ms));
+			}
 			fields++;
 			if (fields == 1) t0 = t_stat = clk::now();   // (a reset or the first start's restart counts again)
 			a_field = fields;
@@ -2927,6 +2979,10 @@ int main(int argc, char **argv)
 			if (booting && warm_at >= 0 && fields >= warm_at + WARM)
 			{
 				const bool back = board->load_state(warm_state.data(), warm_state.size());
+				// (the builds made in those fields are kept; the state put back is of a program from before them, so the
+				// recompiler looks for its kept builds often for the next 300 fields, not every field or ten: Windows
+				// testers' logs still had fields of 50-140 ms at 526-527 and 661-663, the interpreter's, after this)
+				if (back && rec) rec->hurry(board->cpu, 30);
 				fprintf(stderr, "vf4play: the game's code made ahead: %lld fields run unseen and taken back%s\n", (long long)(fields - warm_at), back ? "" : " (the state didn't go back: played on from here)");
 				if (back) fields = warm_at;
 				warm_state = {};
@@ -3425,7 +3481,7 @@ int main(int argc, char **argv)
 			                   gpu_rearmed = gpu_crashed || gpu_rearmed;
 			                   gpu_crashed = false;
 			                   cfg.gpu3d_failed.clear();   // (the player's choice: every GPU driver tried again from the next start, a crashed start too)
-			                   SDL_RemovePath((data + "/gpu-start.crashed").c_str());
+			                   SDL_RemovePath((data + "/gpu-starting").c_str());
 			                   apply_display();
 		                   }});
 #ifdef _WIN32
@@ -3433,7 +3489,7 @@ int main(int argc, char **argv)
 		                   [&] { return std::string(cfg.graphics ? "Direct3D 12" : tr::D_DRIVER_AUTO.c_str()); },
 		                   [&](int) {
 			                   cfg.graphics = !cfg.graphics;
-			                   SDL_RemovePath((data + "/gpu-start.crashed").c_str());   // (another driver: a crashed start tried again with it)
+			                   SDL_RemovePath((data + "/gpu-starting").c_str());   // (another driver: a crashed start tried again with it)
 			                   gpu_rearmed = gpu_crashed || gpu_rearmed;
 			                   gpu_crashed = false;
 			                   cfg.gpu3d_failed.clear();   // (and the drivers' failures forgotten: they'd choose the order over this)
@@ -3624,7 +3680,7 @@ int main(int argc, char **argv)
 	std::unique_ptr<vf4preview::Preview> preview;
 	// The preview's end, off the main loop (as VF1-VF3 Recomp's PreviewReaper): ending one joins its thread, which may
 	// still be loading or booting. Each is ended on a small thread of its own; the finished are joined at each put,
-	// two at most go at once (the menu opened and closed again and again: the oldest waited for), the rest at quit.
+	// the rest at quit.
 	struct PreviewReaper
 	{
 		std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> going;
@@ -3633,7 +3689,11 @@ int main(int argc, char **argv)
 			if (!p) return;
 			for (auto it = going.begin(); it != going.end();)
 				if (it->second->load()) { it->first.join(); it = going.erase(it); } else ++it;
-			while (going.size() >= 2) { going.front().first.join(); going.erase(going.begin()); }
+			// (no wait here for an older one still ending: with two going the main loop joined the oldest, and a tester's
+			// Customize opened and closed a few times in a row stood still 2.5 s and 1.6 s, 13 Dec. Each ends on its own;
+			// the finished are joined above, the rest at quit. Four at once is the most, each a board's memory: past that
+			// (the menu opened and closed over and over within their few seconds) the oldest is waited for after all)
+			while (going.size() >= 4) { going.front().first.join(); going.erase(going.begin()); }
 			auto done = std::make_shared<std::atomic<bool>>(false);
 			going.emplace_back(std::thread([q = std::move(p), done]() mutable { q.reset(); done->store(true); }), done);
 		}
@@ -3660,6 +3720,7 @@ int main(int argc, char **argv)
 	std::vector<uint32_t> preview_px;
 	customise::Host cu{menu, book};
 	cu.items = [&](int f, int place) { return preview ? preview->items(f, place) : vf4_custom_items(*board, f, place); };
+	cu.items_not_on = [&](int f, int c) { return preview ? preview->items_not_on(f, c) : vf4_items_not_on(*board, f, c); };
 	cu.changed = [&] { cfg_dirty = true; looks_dirty = true; share_looks(); };
 	cu.show = [&](int f, int c, const Vf4Look &l) {
 		if (preview) preview->want(f, c, l);
@@ -4926,13 +4987,15 @@ int main(int argc, char **argv)
 		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 		SDL_RenderClear(ren);
 		menu.render(false);
-		SDL_RenderPresent(ren);
+		if (!naomi2::rend::gpu_lost()) SDL_RenderPresent(ren);   // (a lost device: not presented on, the loop's next turn closes the game)
 	};
 	online.adapter.fresh_rec = [&] {   // (the recompiler's record of the game's start goes with the boot; its builds of the
 		if (!rec) return;               // game kept, taken back once the boot's loaded it again: Rec::restart, 4.1 s to 3.4)
 		rec->restart();
 		board->cpu.rec = rec.get();
 	};
+	online.adapter.rec_build = [&] { if (rec) rec->ensure(board->cpu); };   // (compiled only if it's neither the build running nor a kept one)
+	online.adapter.rec_hurry = [&] { if (rec) rec->hurry(board->cpu); };
 	online.adapter.rec_in_game = [&] { if (rec) rec->resume_game(); };   // (a kept boot's state loaded: past the game's entry)
 	online.adapter.on_begin = [&] {
 		if (!nvram_away)   // (this player's own, given back after the match)
@@ -5073,6 +5136,13 @@ int main(int argc, char **argv)
 		field_done = false;
 		while (!field_done)
 			board->cpu.run();
+		// (tests: VF4PLAY_TEST_SLOW_MS=N: every online frame N ms longer, run again or not, as on a slower machine: the
+		// testers' PCs take 7 ms a frame where this Mac takes 3, and only they heard what that does to rollbacks)
+		if (static const double slow = getenv("VF4PLAY_TEST_SLOW_MS") ? atof(getenv("VF4PLAY_TEST_SLOW_MS")) : 0; slow > 0)
+		{
+			const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(slow);
+			while (std::chrono::steady_clock::now() < until) {}
+		}
 		unseen = false;
 		if (!resim && !online.adapter.mute) play_samples();
 		samples.clear();
@@ -5600,6 +5670,22 @@ int main(int argc, char **argv)
 	static const bool hidden_window = getenv("VF4PLAY_HIDDEN") != nullptr;
 	while (running)
 	{
+		// The GPU's device lost (Windows reset the driver under the game): said, and closed as the menu's Quit does (the
+		// player's saves written), not drawn on till the driver crashes. On Windows the start marker's left, so the
+		// next start goes to the other driver (Vulkan to Direct3D 12, or back) as after a start that closed there
+		if (naomi2::rend::gpu_lost())
+		{
+			fprintf(stderr, "vf4play: the GPU's device was lost: closing (the next start tries the other driver, where there is one)\n");
+#ifdef _WIN32
+			write_marker(data + "/gpu-starting", Config::BUILD);
+			marker_live.clear();   // (not taken away as the game closes, as a start's own is: this one is to be found)
+#endif
+			if (!getenv("VF4PLAY_NO_DIALOGS") && !getenv("VF4PLAY_HIDDEN"))
+				SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtua Fighter 4 Recomp",
+				                         "The graphics driver stopped responding and was reset.\n\nThe game has to close. Your progress is saved. Start it again: it will use the other graphics driver if there is one.", nullptr);
+			running = false;
+			break;
+		}
 		frame++;
 		ensure_swatches();   // (own colours' masks and colours as made, from the cache: swatches.cpp)
 		// where the data's kept (data_folder.h), said once at the start, never over a match or the menu (as VF1-VF3's):
@@ -5950,6 +6036,15 @@ int main(int argc, char **argv)
 					menu.show_unlock({"2", tr::get(tr::CU_MOVES), tr::get(tr::UN_CARD_UNLOCKED),
 					                  std::string(tr::get(tr::CU_MOVES)) + " · " + tr::fill(tr::CU_OPTION_N, {{"n", "2"}}), who, false}, 5);
 				for (uint8_t it : e.items) item_card(ev.r.fighter, it, ev.lists);
+			}
+			// (testers, 13 Dec: in a room a player's rank and wins on the other's screen, and the ranks the game's ranking
+			// matches go by, stayed as they were when the Online page was last opened: match after match played against a
+			// card that never moved, till the room was left.) What this player sends with their next match made again from
+			// what was just scored: the record and the card. A match under way keeps what it was sent
+			if (!evs.empty() && online_ready)
+			{
+				online_identity();
+				fprintf(stderr, "online: this player's card and record made again after a match's result (sent with the next match)\n");
 			}
 			// Final Tuned's own awards, offline: what its missions, challenge coins and treasure gave a card, kept in the
 			// profile it was made from (items, the coins as the game left them, fight money added up) and shown as a win's
@@ -6633,6 +6728,13 @@ int main(int argc, char **argv)
 			                SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_TAB];
 			a_ff = ff;
 			if (ff) ticks = std::max<int64_t>(ticks, a_field.load() + 8);
+			// The core behind the clock offline (a field costing more than its time: a slower PC on a heavy stage): what
+			// it owes kept to 3 fields and the rest let go. Owed without limit, a harbour's minute at 53 fields a second
+			// was paid back on the next stage at 70-100 a second, its sound heaped up (a tester's log, 13 Dec): the game
+			// slower while the PC can't keep up, never faster after. (A match's fields are the session's, a watched one's
+			// its catching up's; a recording's each waited for.)
+			if (!match_on && !online.watching() && !lockstep && !booting && !ff)
+				if (const int64_t f = a_field.load(); ticks - f > 3 && !getenv("VF4PLAY_NO_DEBT_CAP")) let_go += (unsigned long long)(ticks - f - 3), ticks = f + 3;
 			// a picture due and not drawn yet: up to half a refresh waited for it, so it's shown now rather than a
 			// refresh later
 			if (lockstep && subs > 0 && !booting)   // (the field run and whatever it drew, drawn)
@@ -6767,9 +6869,18 @@ int main(int argc, char **argv)
 				preview_said = -1;
 				if (preview_tex) { SDL_DestroyTexture(preview_tex); preview_tex = nullptr; }   // (no picture of the old one over the new one's boot)
 				preview_px = {};
-				if (swatch_book) swatch_book->rest();
+				// (the swatches' background work stopped with it: the stop below needs the preview, gone from here on, so
+				// in rc3 a Customize left within half a second of its last picture kept the swatches' board making every
+				// fighter's, through an online match too: a tester's log, 13 Dec, 4.9 GB and its match's start stalled)
+				if (swatch_book) { swatch_book->background({}, {}); swatch_background = 0; swatch_book->rest(match_on || nvram_away || online.playing()); }   // (a match: at once, its piece in hand left too)
 				fprintf(stderr, "customize: the preview's board let go, %s (%.1f ms)\n", away ? (menu.is_open() ? "a match on" : "the menu closed") : "the menu left open, unused", double(SDL_GetTicksNS() - t0) / 1e6);
 			}
+			// (a match starting with the preview gone already, the menu closed before it: the swatches' board, still at
+			// the shown fighter's, stopped all the same)
+			static bool in_match_was = false;
+			const bool in_match = match_on || nvram_away || online.playing();
+			if (in_match && !in_match_was && swatch_book && !no_rest) swatch_book->rest(true);
+			in_match_was = in_match;
 		}
 		if (preview && SDL_GetTicks() - preview_drawn > 500)   // (Customise's screen not shown)
 		{
@@ -6886,7 +6997,8 @@ int main(int argc, char **argv)
 				unsigned own_mb, ram_mb, most_mb;
 				memory_held(own_mb, ram_mb, most_mb);
 				const double mins = std::chrono::duration<double>(clk::now() - mem_t0).count() / 60;
-				if (own_mb) fprintf(stderr, "memory: %u MB the program's own, %u MB in RAM (the most in RAM so far %u MB), %.0f minutes in\n", own_mb, ram_mb, most_mb, mins);
+				if (own_mb && g_limit_mb) fprintf(stderr, "memory: %u MB the program's own (the most so far %u MB), %u MB in RAM (the most in RAM so far %u MB), %.0f minutes in; the system has %u MB left to give of %u MB\n", own_mb, g_own_most_mb, ram_mb, most_mb, mins, g_left_mb, g_limit_mb);
+				else if (own_mb) fprintf(stderr, "memory: %u MB the program's own, %u MB in RAM (the most in RAM so far %u MB), %.0f minutes in\n", own_mb, ram_mb, most_mb, mins);
 				else if (ram_mb) fprintf(stderr, "memory: %u MB in RAM (the most so far %u MB), %.0f minutes in\n", ram_mb, most_mb, mins);
 			}
 		}
@@ -7107,7 +7219,7 @@ int main(int argc, char **argv)
 				due = now;
 		}
 		const auto pr0 = clk::now();
-		SDL_RenderPresent(ren);
+		if (!naomi2::rend::gpu_lost()) SDL_RenderPresent(ren);   // (a lost device: not presented on, the loop's next turn closes the game)
 		if (static const char *slow = getenv("VF4PLAY_TEST_SCREEN_HZ"); slow)   // (tests: a screen slower than it says, as Low Power Mode's)
 		{
 			static clk::time_point next = clk::now();
@@ -7287,9 +7399,13 @@ int main(int argc, char **argv)
 	SDL_Quit();
 	start_again();
 	fprintf(stderr, "quitting: done\n");
+	crash_log_quit_done();
 	// (and ended here, not by returning: main's locals let go of on the way out wait for their threads, Customize's swatch
 	// maker the whole fighter it's making (20 s and more on testers' Windows PCs: the game hung at Quit after Customize)
 	// and its preview's board. All's saved; the system takes back the rest)
 	fflush(stderr);
+#ifdef VF4_PROFILE_DUMP   // (a profiling build's counts written: _Exit runs no exit handlers, tools/win/build.sh's profile)
+	__gcov_dump();
+#endif
 	std::_Exit(0);
 }

@@ -108,7 +108,7 @@ static void old_data(const fs::path &user, const std::string &settings = "# sett
 	write(user / "running.pid", "4242");
 	write(user / "link.txt", "vf3recomp://vf3/join/ABC");
 	write(user / "room2.txt", "a room's seat");
-	write(user / "gpu-start.crashed", "1");
+	write(user / "gpu-starting", "1");
 	write(user / "Screenshots/vf3-1.png", "a screenshot");
 }
 
@@ -447,7 +447,7 @@ static void bringing_over()
 			const std::string u = pl.u();
 			CHECK(read(pl.program / "settings.ini") == "# settings\r\nscale = 3\r\nroms_folder = " + u + "/../ROMs\r\nonline_name = Akira\r\nroms_folder = " + u +
 			                                          "/my roms\r\nroms_folder = ~/ROMs\r\nroms_folder = /abs/ROMs\r\nroms_folder_x = ../no\r\nlanguage = fr");
-			for (const char *no : { "log.txt", "log.1.txt", "running.pid", "link.txt", "room2.txt", "gpu-start.crashed", "Screenshots", "roms", "looks.ini", "data_folder.txt" })
+			for (const char *no : { "log.txt", "log.1.txt", "running.pid", "link.txt", "room2.txt", "gpu-starting", "Screenshots", "roms", "looks.ini", "data_folder.txt" })
 				CHECK(!fs::exists(pl.program / no));
 			CHECK(c.old_roms == u8(pl.user / "roms"));   // (the ROM copy read where it is, never copied)
 			CHECK(!any_temp(pl.program));

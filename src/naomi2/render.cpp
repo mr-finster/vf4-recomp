@@ -499,6 +499,83 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		st->persist = kept;
 	const size_t bg_first = sc.polys.size();   // (the background plane's polygon, after the game's)
 	rend::add_background(sc, frame.pvr, vram);
+	// The 2D's pieces drawn finer than the game's own lines: a filtered piece's texture edges pulled in, so its last
+	// pictures' pixels read its last texel's middle and no further. A piece is cut from a texture with a margin
+	// round it (a logo's from several textures side by side, each with a blank texel at its edge): at 1x a pixel's
+	// middle is a texel's middle and the margin's never read, at 3x the pixels by the edge read a third of the way
+	// into it, a line where two pieces meet (the title's seams, a GitHub report; 13 Dec). Rectangles only: a piece
+	// whose every corner is a corner of its texture span and of its place on screen. VF4_NO_2D_INSET=1: as before.
+	if (const int fine = std::max(1, scale); fine > 1 && !ENV_ONCE("VF4_NO_2D_INSET"))
+	{
+		// (the 2D's own vertices alone are looked at: a fight's scene is 85,000 vertices, its 2D a few hundred)
+		struct Box { float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f, x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f; u32 poly = ~0u; bool ok = true; };
+		static thread_local std::vector<u32> root, slot, mine;   // (per vertex: its piece's first vertex; that one's box; the 2D's vertices)
+		static thread_local std::vector<Box> boxes;
+		auto wanted = [&](const rend::Tri &t) {
+			if (t.poly >= bg_first) return false;
+			const rend::Poly &p = sc.polys[t.poly];
+			return !p.elan3d && p.texture && ((p.tsp >> 13) & 3) != 0;
+		};
+		const u32 NONE = ~0u;
+		if (root.size() < sc.verts.size()) root.resize(sc.verts.size(), NONE), slot.resize(sc.verts.size(), NONE);
+		mine.clear();
+		boxes.clear();
+		auto find = [&](u32 v) { while (root[v] != v) v = root[v] = root[root[v]]; return v; };
+		for (const auto &list : sc.tris)
+			for (const rend::Tri &t : list)
+				if (wanted(t))
+				{
+					for (u32 vi : t.v)
+						if (root[vi] == NONE) root[vi] = vi, mine.push_back(vi);
+					const u32 r = find(t.v[0]);
+					root[find(t.v[1])] = r;
+					root[find(t.v[2])] = r;
+				}
+		if (!mine.empty())
+		{
+			for (const auto &list : sc.tris)
+				for (const rend::Tri &t : list)
+					if (wanted(t))
+					{
+						const u32 r = find(t.v[0]);
+						if (slot[r] == NONE) slot[r] = u32(boxes.size()), boxes.emplace_back();
+						Box &b = boxes[slot[r]];
+						if (b.poly == ~0u) b.poly = t.poly;
+						else if (b.poly != t.poly) b.ok = false;
+						for (u32 vi : t.v)
+						{
+							const rend::Vert &v = sc.verts[vi];
+							if (!(v.u == v.u && v.v == v.v && v.x == v.x && v.y == v.y)) { b.ok = false; continue; }
+							b.u0 = std::min(b.u0, v.u), b.u1 = std::max(b.u1, v.u), b.v0 = std::min(b.v0, v.v), b.v1 = std::max(b.v1, v.v);
+							b.x0 = std::min(b.x0, v.x), b.x1 = std::max(b.x1, v.x), b.y0 = std::min(b.y0, v.y), b.y1 = std::max(b.y1, v.y);
+						}
+					}
+			for (u32 vi : mine)
+			{
+				Box &b = boxes[slot[find(vi)]];
+				const rend::Vert &v = sc.verts[vi];
+				const float eu = (b.u1 - b.u0) * 1e-3f, ev = (b.v1 - b.v0) * 1e-3f, ex = 0.01f;
+				if (!((std::fabs(v.u - b.u0) <= eu || std::fabs(v.u - b.u1) <= eu) && (std::fabs(v.v - b.v0) <= ev || std::fabs(v.v - b.v1) <= ev) &&
+				      (std::fabs(v.x - b.x0) <= ex || std::fabs(v.x - b.x1) <= ex) && (std::fabs(v.y - b.y0) <= ex || std::fabs(v.y - b.y1) <= ex)))
+					b.ok = false;
+			}
+			for (u32 vi : mine)
+			{
+				const Box &b = boxes[slot[find(vi)]];
+				if (!b.ok) continue;
+				const u32 tsp = sc.polys[b.poly].tsp;
+				const float tw = float(8u << ((tsp >> 3) & 7)), th = float(8u << (tsp & 7));
+				const float sx = b.x1 - b.x0, sy = b.y1 - b.y0, nu = (b.u1 - b.u0) * tw, nv = (b.v1 - b.v0) * th;   // (the piece on screen, and in texels)
+				if (sx < 1 || sy < 1 || nu < 2 || nv < 2) continue;
+				// (a pixel's middle by the edge is half a fine pixel in: nu / sx / fine / 2 texels; half a texel's wanted)
+				const float au = std::max(0.f, 0.5f - 0.5f * nu / sx / float(fine)) / tw, av = std::max(0.f, 0.5f - 0.5f * nv / sy / float(fine)) / th;
+				rend::Vert &v = sc.verts[vi];
+				v.u += v.u < (b.u0 + b.u1) / 2 ? au : -au;
+				v.v += v.v < (b.v0 + b.v1) / 2 ? av : -av;
+			}
+			for (u32 vi : mine) root[vi] = NONE, slot[vi] = NONE;   // (as found, for the next scene)
+		}
+	}
 	// HUD off: in a frame with the Elan's 3D, the TA's textured 2D (the energy bars, timer, names, round calls) left
 	// out; 2D across the whole width (fades, letterbox bars), untextured 2D, the 3D, its shadows and the background
 	// plane drawn as ever. Frames of 2D only (menus, selects) as they are.

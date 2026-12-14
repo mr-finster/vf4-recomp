@@ -539,6 +539,12 @@ private:
 	bool room2_moving_on() const;
 	bool room2_win_sequence() const;
 	bool room2_wait_holder();
+	// (the challenger's boot made while the holder's ending plays: Adapter::preboot, from the lobby's start of the
+	// holder's last match. pre_step: 1 the match's id asked, 2 its start, 0 done or not to be had)
+	void room2_preboot();
+	std::shared_ptr<Fetch> pre_job;
+	int pre_step = 0;
+	std::string pre_token;
 	mutable double r2_local_out_at = 0;   // (the loser out on this game's own frames, the arcade's ending: room2_win_sequence)   // (decided, the arcade's KO, replay and win poses still on: the seat's changes wait)   // (this seat's decided match: the lobby calling the next in line, or about to: the rematch held)
 	bool rematch_coming() const;    // (a decided match's out player back in, or their Start pressed since: a rematch on its way)
 	void room2_next_cell(game_menu::net_cells &c) const;   // (the footer's: who plays next in the room)

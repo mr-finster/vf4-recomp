@@ -304,11 +304,14 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 	if (tap) tap_one(key, tcw, tsp, t);
 	if (recolours && !recolours->empty()) recolour(t);
 	// Drop textures not used for a while
-	if (map.size() > 4096)
+	// (and, every ten seconds, those not asked for in a minute, however few: as the rasterizers' own, 13 Dec)
+	// (past 1024, those not asked for in two seconds: a texture that changes every field is a new one each time)
+	if (const u32 old = map.size() > 1024 ? 120 : 3600; map.size() > 1024 || frame - swept > 600)
 	{
+		swept = frame;
 		for (auto i = map.begin(); i != map.end();)
 		{
-			if (frame - i->second.stamp > 120)
+			if (frame - i->second.stamp > old)
 				i = map.erase(i);
 			else
 				++i;
@@ -346,7 +349,7 @@ void TexCache::recolour(Texture &t)
 		double sr = 0, sg = 0, sb = 0;
 		u64 n = 0;
 		for (size_t i = 0; i < m.bits.size(); i++)
-			if (m.bits[i])
+			if (m.bits[i] == 1)   // (the whole ones: a weighted pixel is part skin)
 			{
 				const u32 c = t.texels[i];
 				sr += c & 255, sg += c >> 8 & 255, sb += c >> 16 & 255, n++;
@@ -378,7 +381,12 @@ void TexCache::recolour(Texture &t)
 					const float dr = cr - r0, db = cb - b0;   // (its own tint, off the average: turned, never stretched)
 					ncr = r1 + kd * (dr * ca + db * sa), ncb = b1 + kd * (db * ca - dr * sa);
 					const float R = Y + ncr, B = Y + ncb, G = (Y - 0.299f * R - 0.114f * B) / 0.587f;
-					c = rgba(clamp8(R), clamp8(G), clamp8(B), c >> 24);
+					if (const u8 mb = m.bits[size_t(fy) * t.w + fx]; mb == 1) c = rgba(clamp8(R), clamp8(G), clamp8(B), c >> 24);
+					else   // (a weight: that much of the colour, the rest its own)
+					{
+						const float k = float(mb) / 255, R0 = float(c & 255) / 255, G0 = float(c >> 8 & 255) / 255, B0 = float(c >> 16 & 255) / 255;
+						c = rgba(clamp8(R0 + (R - R0) * k), clamp8(G0 + (G - G0) * k), clamp8(B0 + (B - B0) * k), c >> 24);
+					}
 				}
 		}
 	}

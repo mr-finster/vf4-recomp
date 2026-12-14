@@ -219,7 +219,16 @@ menu_page page(Host &h)
 	auto look = [profile]() -> Vf4Look { return profile().worn(fighter()).as_costume(costume); };
 	auto set_look = [profile](const Vf4Look &l) { profile().worn(fighter()).set_costume(costume, l); };
 	auto slot = [profile]() -> looks::Slot & { looks::Profile &p = profile(); return p.slots[size_t(fighter())][p.active[size_t(fighter())]]; };
-	auto all = [&h](int place) { return h.items_work ? h.items(fighter(), place) : std::vector<uint8_t>{}; };
+	// (a place's items, less those the costume shown has no model for: listed, they said On and nothing was worn)
+	auto all = [&h](int place) {
+		std::vector<uint8_t> v = h.items_work ? h.items(fighter(), place) : std::vector<uint8_t>{};
+		if (h.items_not_on && !v.empty())
+		{
+			const std::vector<uint8_t> no = h.items_not_on(fighter(), costume);
+			std::erase_if(v, [&no](uint8_t i) { return std::find(no.begin(), no.end(), i) != no.end(); });
+		}
+		return v;
+	};
 	// The fighter's progress in the profile shown (rank, record, items earned: always kept), and what's still locked
 	// unless Cheats > All items open is on: an item not earned, the VF1 model below 1st dan, a change move's option 2
 	// below 1st kyu (earned() null: nothing locked)

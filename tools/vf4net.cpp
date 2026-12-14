@@ -61,6 +61,8 @@ struct Side
 			if (board->cart.rom.size() >= 0x424) { uint32_t e; memcpy(&e, &board->cart.rom[0x420], 4); rec->game_entry = e; }
 			board->cpu.rec = rec.get();
 		};
+		adapter->rec_build = [this] { if (rec) rec->ensure(board->cpu); };   // (compiled only if it's neither the build running nor a kept one)
+		adapter->rec_hurry = [this] { if (rec) rec->hurry(board->cpu); };
 		adapter->rec_in_game = [this] { if (rec) rec->resume_game(); };
 		return true;
 	}

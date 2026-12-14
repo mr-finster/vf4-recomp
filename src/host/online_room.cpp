@@ -452,6 +452,9 @@ void Online::room2_state(const Value &st)
 	if (had_state && new_last && was_pos == 0 && m.pos != 0 && m.last_result == "void" && m.last_why == "connect" && !m.lobby_ready && !m.test) {
 		log("Rooms 2: the lobby set this player AWAY (its session didn't start in time)" + std::string(m.last_twice ? "; the second time in a row with " + online_menu::clean_name(peer_name) + ": the two kept apart a while" : ""));
 		notices.push_back({ Notice::tip, m.last_twice ? tr::line(tr::ROOM2_PAIR_BARRED, { { "name", online_menu::clean_name(peer_name) } }) : tr::line(tr::ROOM2_SET_AWAY) });
+		// (a seat that never connected: this side's addresses or relay perhaps no good any more, so gathered again between
+		// seats, as after a session that didn't get going)
+		m.gathered_at = std::min(m.gathered_at, now - room2_regather_ms);
 	}
 	// (6h) the one who stays, the same two's second void (connect) in a row: told the next in line plays them (the lobby keeps
 	// the other off this table a while), never seated against them again at once
@@ -840,7 +843,9 @@ void Online::room2_regather()
 	                                               : !(m.has_a && m.has_b) || m.seat.token == m.failed_token);
 	const bool may = between || (no_relay && quiet && (next_up || at_table));
 	if (!r2_fresh) {
-		const double every = no_relay ? std::min(room2_regather_ms, ROOM2_NO_RELAY_MS) * double(1 << std::min(m.no_relay_tries, 3)) : room2_regather_ms;
+		// (a relay this link had and lost, not one that never answered: gathered again at once, the minute between tries still kept)
+		const bool lost = no_relay && now_link->relay_lost();
+		const double every = lost ? 0 : no_relay ? std::min(room2_regather_ms, ROOM2_NO_RELAY_MS) * double(1 << std::min(m.no_relay_tries, 3)) : room2_regather_ms;
 		if (!may || now - m.gathered_at < every || now < m.regather_at || r2_gather) return;
 		m.regather_at = now + 60000;   // (once a minute at most, whatever comes of it)
 		auto l = std::make_unique<vfnet::RoomLink>();
@@ -945,13 +950,60 @@ bool Online::room2_wait_holder()
 	return now - m.wait_since < HOLDER_WAIT_MS;
 }
 
+// (13 Dec, a tester: "can we speed up the next player") A challenger called to the table from the line, not watching:
+// its game booted now, while the holder's ending plays, not after it (4 s of the 6 between the ending and the match).
+// The boot is made from the host's settings, which come with its handshake, after the ending; but the holder's last
+// match started from the same ones, and the lobby has that start for its watchers: asked for as a watcher would
+// (the match's id, then its start), booted unseen and kept, and the handshake's boot finds it. One who watched has
+// it already (a watcher's boot is kept the same way). VF4PLAY_NO_PREBOOT=1: as before.
+void Online::room2_preboot()
+{
+	RoomMember &m = *r2;
+	static const bool off = getenv("VF4PLAY_NO_PREBOOT") != nullptr;
+	if (off || ph != Phase::off || session || m.wid.empty()) return;
+	if (pre_token != m.seat.token) {
+		pre_token = m.seat.token;
+		pre_step = 1;
+		pre_job = fetch("POST", lobby_url("/v1/watch/seen?w=" + m.wid + "&s=" + online_detail::hex(vfnet::watch::new_match_id())), "", 4000, 4096);
+		return;
+	}
+	if (!pre_job || !pre_job->done) return;
+	const std::shared_ptr<Fetch> j = std::move(pre_job);
+	pre_job.reset();
+	if (pre_step == 1) {
+		vfnet::json::Value v;
+		std::string match;
+		if (j->reply.status == 200 && vfnet::json::parse(j->reply.body, v)) match = v["match"].str();
+		pre_step = 0;
+		if (match.size() != 16) { log("Rooms 2: no match of the holder's at the lobby to boot ahead from"); return; }
+		pre_step = 2;
+		pre_job = fetch("GET", lobby_url("/v1/watch/start?w=" + m.wid + "&m=" + match), "", 6000, vfnet::watch::MAX_START + 8192);
+		return;
+	}
+	pre_step = 0;
+	const std::vector<uint8_t> b(j->reply.body.begin(), j->reply.body.end());
+	vfnet::watch::Start st;
+	if (j->reply.status != 200 || !vfnet::watch::decode(b, st) || st.meta.game != identity.game || st.meta.content != online_detail::hex(identity.content)) {
+		log("Rooms 2: the holder's last match's start not to be had: the boot after the handshake, as before");
+		return;
+	}
+	const uint64_t t0 = SDL_GetTicksNS();
+	const bool made = adapter.preboot(st.blob);
+	log(made ? "Rooms 2: the match's boot made ahead, during the holder's ending (" + std::to_string((SDL_GetTicksNS() - t0) / 1000000) + " ms)"
+	         : std::string("Rooms 2: the match's boot kept already: none made ahead"));
+}
+
 // What to do now, by the lobby's last word and what's on
 void Online::room2_react()
 {
 	if (!r2 || r2->step != 2 || !r2->have_state || r2->test) return;
 	RoomMember &m = *r2;
 	// at the table with an opponent: their session, if it's not the one on (a new pair; seated again cold)
-	if (m.pos == 0 && m.seated && m.seat.token != m.played_token && m.seat.token != m.failed_token) { if (!room2_win_sequence() && !room2_wait_holder()) room2_seat(); return; }
+	if (m.pos == 0 && m.seated && m.seat.token != m.played_token && m.seat.token != m.failed_token) {
+		if (!m.in_seat && m.seat.role != "host") room2_preboot();
+		if (!room2_win_sequence() && !room2_wait_holder() && !(pre_job && now - m.wait_since < HOLDER_WAIT_MS)) room2_seat();
+		return;
+	}
 	// (the session lost, the lobby's word since: the same two play on, its token kept (a lost match given to the holder,
 	// nobody next): a fresh session with it, both sides alike)
 	if (m.pos == 0 && m.seated && !m.in_seat && !m.retry_token.empty() && m.seat.token == m.retry_token && m.phase == "PLAYING" && m.n != m.reported_n) {
@@ -1231,6 +1283,7 @@ void Online::room2_decided()
 		else if (!sel_won_last) sel_keep = {};
 		log("Rooms 2: match " + std::to_string(m.n) + " decided: " + (in == 0 ? std::string("a draw") : std::string(won ? "this player" : opponent()) + " won") +
 		    " (side " + winner + "); " + (!m.next_ready() ? "nobody READY in the line: the two play on" : m.next_ready()->name + " is next"));
+		vf4net::Score::short_end = m.next_ready() != nullptr;   // (someone waits: the ending without its last 2 s, vf4_netplay.h)
 	}
 	const bool decided = (by_rounds || both_in_conf) && in != 3 && !m.result_armed && m.reported_n >= 0;
 	// the banners as it is: the line moving on (someone called, or about to be), "YOU LOST: NEXT IS ..." to the loser and

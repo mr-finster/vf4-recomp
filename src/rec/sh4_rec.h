@@ -90,6 +90,55 @@ struct Stats
 	double ms = 0;
 };
 
+// A table with an entry per halfword of the range compiled, held by pages of 512 entries: a page with nothing in it is
+// the one shared page of zeros. (As flat arrays a build's four tables took 146 MB for a program of 250,000
+// instructions whose first and last were 24 MB apart, the labels' alone 98 MB, and Customize's three machines kept
+// some fifteen builds: over 2 GB of its 6, 13 Dec. A few MB a build as pages.) The top's address and the pages' don't
+// change after assign, through a swap either: the native code's dispatcher holds the labels' top.
+template <class T> struct Paged
+{
+	static constexpr unsigned BITS = 9, PAGE = 1u << BITS;
+	std::vector<T *> top;                     // per page: its entries, or none's
+	std::vector<std::unique_ptr<T[]>> own;
+	std::unique_ptr<T[]> none;
+	size_t n = 0;
+	void assign(size_t count)
+	{
+		n = count;
+		own.clear();
+		if (!none) none.reset(new T[PAGE]());
+		top.assign((count + PAGE - 1) >> BITS, none.get());
+	}
+	void clear() { n = 0; own.clear(); top.clear(); }
+	size_t size() const { return n; }
+	T get(size_t i) const { return top[i >> BITS][i & (PAGE - 1)]; }
+	void set(size_t i, T v)
+	{
+		T *&pg = top[i >> BITS];
+		if (pg == none.get())
+		{
+			if (!v) return;
+			own.emplace_back(new T[PAGE]());
+			pg = own.back().get();
+		}
+		pg[i & (PAGE - 1)] = v;
+	}
+	void set_any(size_t i, T v) { if (v || top[i >> BITS] != none.get()) { if (v) set(i, v); else top[i >> BITS][i & (PAGE - 1)] = T(); } }   // (zero too)
+	void swap(Paged &o) { top.swap(o.top); own.swap(o.own); none.swap(o.none); std::swap(n, o.n); }
+	// (every entry that isn't zero, in order: f(index, value); false from f ends it, and each returns false then)
+	template <class F> bool each(F f) const
+	{
+		for (size_t pg = 0; pg < top.size(); pg++)
+		{
+			if (top[pg] == none.get()) continue;
+			const T *e = top[pg];
+			for (unsigned j = 0; j < PAGE; j++)
+				if (e[j] && !f((pg << BITS) + j, e[j])) return false;
+		}
+		return true;
+	}
+};
+
 class Rec : public sh4::Recompiler
 {
 public:
@@ -109,6 +158,18 @@ public:
 	// The game's entry reached; or, after restart, a state from past it loaded (an online match's boot kept,
 	// vf4net::Adapter): the game's program running, its kept builds to be taken back
 	void resume_game();
+	// A change of program known to be coming (an online match's start: the state from before its patches put back, the
+	// patches in again a field on): for the next two QUIETs the kept builds are looked for every QUIET / 40
+	// instructions, a quarter of a field, not every field or (after the boot's failed walks) every ten
+	// The build running is of the program RAM holds now (every instruction it compiled still there)
+	bool same_as_ram(const sh4::Cpu &c) const;
+	// The program RAM holds now made the one running, at once: nothing to do if it is; a kept build of it taken back;
+	// else compiled (an online match's start, its patches just put in)
+	bool ensure(sh4::Cpu &c);
+	// (a walk that finds another program waits twice as long for the next, as outside a hurry: a program with a kept
+	// build's code all there and more besides was walked four times a field otherwise)
+	void hurry(const sh4::Cpu &c, u64 quiets = 2) { hurry_until = c.s.instructions + quiets * QUIET; hurry_gap = QUIET / 40; last_recall = 0; }
+	u64 hurry_until = 0, hurry_gap = QUIET / 40;
 	static constexpr u64 QUIET = 30000000;   // instructions (about ten fields of the game)
 	u64 builds = 0;
 	bool built() const { return built_; }
@@ -132,7 +193,7 @@ public:
 	std::vector<std::unique_ptr<Spin>> spins;
 	bool spin(Spin &sp);              // one round on the interpreter, then any rounds that can be skipped
 	u32 lo = 0, hi = 0;               // the RAM offsets compiled: [lo, hi)
-	std::vector<uintptr_t> label;     // per halfword from lo: its native code, or 0
+	Paged<uintptr_t> label;           // per halfword from lo: its native code, or 0
 	// The builds before, kept (the game swaps code in and out of RAM: Final Tuned's loading and its fight run
 	// different programs at the same addresses, every look the Customize preview loads going from one to the other):
 	// at a walk, a program the same as one of theirs is taken back at once, not compiled again after QUIET more
@@ -143,8 +204,8 @@ private:
 	bool built_ = false;
 	void *code = nullptr;
 	void (*entry)(sh4::State *, uintptr_t) = nullptr;
-	std::vector<u16> compiled;        // per halfword from lo: the instruction compiled there
-	std::vector<u8> is_code, bad;     // per halfword from lo: compiled; compiled and RAM now differs
+	Paged<u16> compiled;              // per halfword from lo: the instruction compiled there
+	Paged<u8> is_code, bad;           // per halfword from lo: compiled; compiled and RAM now differs
 	std::vector<u8> pages;            // per 4 KB page of RAM: compiled code there (Recompiler::code_pages)
 	size_t mismatched = 0;
 	u64 program = 0;                  // the walked program's hash (program_hash) the code was made from
@@ -153,15 +214,15 @@ private:
 		void *code = nullptr;
 		u32 lo = 0, hi = 0;
 		u64 program = 0;
-		std::vector<uintptr_t> label;
-		std::vector<u16> compiled;
-		std::vector<u8> is_code;
+		Paged<uintptr_t> label;
+		Paged<u16> compiled;
+		Paged<u8> is_code;
 		std::vector<std::unique_ptr<Spin>> spins;
 		Stats stats;
 	};
 	std::vector<Kept> kept;           // (most recent last)
 	std::vector<Kept> parked;         // (restart's: the game's builds, kept once the boot's done, at the game's entry)
-	static constexpr size_t KEEP = 2;
+	static constexpr size_t KEEP = 3;   // (three: an online match goes through three programs (the game as loaded, as its boot leaves it, with the match's patches); with two, one was compiled again in every match's boot. About 52 MB each)
 	void keep();                      // the build now into kept, none left running
 	bool recall(u64 h);               // the kept build of program h made the one running
 	bool in_ram(const Kept &k) const; // every instruction it was made from in RAM as it was

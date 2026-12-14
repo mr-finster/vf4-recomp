@@ -1158,7 +1158,10 @@ int game_menu::row_at(int *dir) const
 	if (!m || !m->ctx || m->mx < 0) return -1;
 	Rml::Element *e = m->ctx->GetElementAtPoint(Rml::Vector2f(float(m->mx), float(m->my)));
 	for (; e; e = e->GetParentNode()) {
-		if (dir && e->IsClassSet("tri")) *dir = e->IsClassSet("back") ? -1 : +1;   // (the "<" down, the ">" up)
+		// (a tester, 13 Dec: clicking a setting's "<" took it up, not down. Only Customise's picture arrows ("tri") were
+		// looked for; every other row's are text ("arrow"), so its "<" was a click on the row: a step up, and down
+		// only from the top, round to the other end)
+		if (dir && (e->IsClassSet("tri") || e->IsClassSet("arrow"))) *dir = e->IsClassSet("back") ? -1 : +1;   // (the "<" down, the ">" up)
 		if (e->IsClassSet("row")) {
 			if (e->IsClassSet("info")) return -1;
 			return row_now(atoi(e->GetId().c_str() + 1));   // (as the page is now: made again while the button was down, by its id)

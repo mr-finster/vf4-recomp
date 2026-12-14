@@ -26,7 +26,16 @@ because the online checks only asked whether the two sides agreed, not whether w
 3. **`tools/mac/card-matrix.sh ROMS LOBBY OUT`**, and every sheet looked at, not only results.txt: who has a card
    (both, each one, neither), lived-in and fresh folders, Evolution, a Quick match, the card text's languages.
 3b. **`tools/mac/customize-memory.sh ROMS OUT`**: Customize opened and closed, the game played on: the memory given
-   back (under 3 GB at the end), and its canary (the boards kept, VF4PLAY_NO_REST=1) still over 4.5 GB.
+   back (under 3 GB at the end), and its canary (the boards kept, VF4PLAY_NO_REST=1) still over 3.8 GB.
+3c. **`VF4_TEST_LOBBY=... tools/mac/room-scenario.sh ROMS OUT`**, on a staging lobby, three times: as it is, with a
+   120 ms link (`... vf4tuned 120`), and as a slow machine (`... vf4tuned 0 6`). A room of three through four
+   matches, and what each player was shown: NEXT names the challenger, cards and records made again after each
+   result, no step of a match over its limit, nothing compiled after the first match, the wait between matches.
+   "ROOM SCENARIO PASSED" each time. (rc3's first day: every one of these was wrong or slow with two games in step.)
+3d. **`tools/mac/budgets.sh ROMS OUT`**: numbers with limits, not opinions: Customize's memory, each version's
+   loudness in a fight, the rollback stress's step, the start's worst step and memory.
+3e. **`tools/mac/soak.sh ROMS OUT 30`**: half an hour's play with Customize opened every few minutes: no crash, and
+   the memory at the end no more than 400 MB over the start's.
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder
@@ -49,7 +58,7 @@ because the online checks only asked whether the two sides agreed, not whether w
 
 ```
 VF4_VERSION=v1.0.0 tools/mac/package.sh            # build/package/VirtuaFighter4Recomp-mac.zip (on a Mac)
-VF4_VERSION=v1.0.0 tools/win/build.sh              # build/win/VirtuaFighter4Recomp-windows.zip
+VF4_VERSION=v1.0.0 tools/win/build-pgo.sh GAME.zip # build/win/VirtuaFighter4Recomp-windows.zip (with a profile; needs Wine)
 VF4_VERSION=v1.0.0 tools/linux/build.sh x86_64     # build/linux-x86_64/VirtuaFighter4Recomp-linux-x86_64.tar.gz
 VF4_VERSION=v1.0.0 tools/linux/build.sh arm64      # build/linux-arm64/VirtuaFighter4Recomp-linux-arm64.tar.gz
 ```
@@ -76,7 +85,9 @@ offers pre-releases only to builds that are pre-releases themselves.
 
 **The notes carry screenshots** (every release, from rc3 on: the maintainer's rule): one for each thing that changed
 or is new and can be seen, taken from the build being released, placed with its line. What can't be seen (a log
-line, a crash fixed) has none. They're attached to the release, not kept in the tree.
+line, a crash fixed) has none. They go on the public repo's `media` branch (an orphan: pictures only, `rcN/` a
+folder a release, `raw.githubusercontent.com/mr-finster/vf4-recomp/media/...` in the notes), not in the tree and not
+among the release's files: there they sit in the downloads' list beside the four packages (rc3's did, for an hour).
 
 **(the maintainer)** Then make the repository public (Settings > General > Danger Zone > Change visibility): the site, the
 README and the trailer link to it.

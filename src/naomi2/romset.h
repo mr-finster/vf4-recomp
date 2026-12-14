@@ -1,5 +1,6 @@
 // Reading the player's own ROM files from their zips at run time (nothing from them is ever in this repo).
 #pragma once
+#include "rom_image.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -21,12 +22,12 @@ struct RomSet
 	// Japan only (the Evo disc) is let run there, its header byte set in memory, which also spares it the Japan
 	// BIOS's 10 s "only in Japan" warning. VF4_JAPAN_BIOS=1 loads the Japan or USA BIOS for it instead (true
 	// when the BIOS changed).
-	bool fit_region(std::vector<uint8_t> &game);
+	bool fit_region(RomImage &game);
 	// The region played in (Game > Region): its BIOS from naomi2.zip (Japan epr-23605c, USA epr-23607b, Export
 	// epr-23608c), and the game's header marked as running there if it isn't (the bit added: the game's other regions
 	// kept). False if that BIOS couldn't be read (the BIOS stays as it was).
 	enum Region { JAPAN, USA, EXPORT, REGIONS };
-	bool set_region(std::vector<uint8_t> &game, int region);
+	bool set_region(RomImage &game, int region);
 	int region = EXPORT;           // (the one set: load's, fit_region's or set_region's)
 };
 

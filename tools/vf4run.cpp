@@ -628,7 +628,7 @@ int main(int argc, char **argv)
 			{
 				sh4::u16 op;
 				memcpy(&op, board.cpu.ram + a, 2);
-				const bool lab = a >= rec.lo && a < rec.hi && rec.label[(a - rec.lo) >> 1];
+				const bool lab = a >= rec.lo && a < rec.hi && rec.label.get((a - rec.lo) >> 1);
 				printf("  %08X %04X %-28s %s\n", 0x0C000000 | a, op, sh4::info(op).name, lab ? "compiled" : "");
 			}
 		}

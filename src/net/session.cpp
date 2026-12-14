@@ -1,4 +1,5 @@
 #include "session.h"
+#include <cstdlib>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -176,10 +177,19 @@ const std::vector<uint8_t> *Session::kept_state(uint32_t &frame) const
 	return best;
 }
 
+// (tests: VF4PLAY_TEST_PING_MS=N: every packet of a session held back N / 2 ms on its way out, each side's, so two
+// games on one machine play as over a link of N ms: what one Mac's own network never showed, 13 Dec)
+static double test_ping_ms()
+{
+	static const double v = getenv("VF4PLAY_TEST_PING_MS") ? atof(getenv("VF4PLAY_TEST_PING_MS")) : 0;
+	return v;
+}
+
 void Session::send_packet(const std::vector<uint8_t> &p)
 {
-	link.send(p.data(), p.size());
 	last_sent = now;
+	if (test_ping_ms() > 0) { held_out.push_back({ now + test_ping_ms() / 2, p }); return; }
+	link.send(p.data(), p.size());
 }
 
 void Session::send_hello()
@@ -276,6 +286,7 @@ int Session::quiet_left_s() const
 void Session::poll(double t)
 {
 	now = t;
+	while (!held_out.empty() && held_out.front().first <= now) { link.send(held_out.front().second.data(), held_out.front().second.size()); held_out.pop_front(); }   // (tests: VF4PLAY_TEST_PING_MS)
 	if (started == 0) started = last_heard = t ? t : 1e-9;
 	if (restart_clock) { restart_clock = false; started = last_heard = t; }
 	std::vector<uint8_t> p;
@@ -745,10 +756,16 @@ bool Session::step(uint16_t input)
 	const auto t0 = Clock::now();
 	game.save(ring[cur % R]);
 	ring_frame[cur % R] = cur;
-	stats_.save_ms += ms_since(t0);
+	const double save_now = ms_since(t0);
+	stats_.save_ms += save_now;
 	const auto t1 = Clock::now();
 	run_frame(cur, false);
-	stats_.run_ms += ms_since(t1);
+	const double run_now = ms_since(t1);
+	stats_.run_ms += run_now;
+	// (a log's: a step long enough to hear, and which part of it: the first match's start had two of half a second)
+	if (ms_since(t_step) > 40)
+		fprintf(stderr, "online: hitch: frame %u's step took %.0f ms (before its save %.0f, its save %.0f, its frame %.0f, frames run again %.0f)\n",
+		        unsigned(cur), ms_since(t_step), std::max(0.0, ms_since(t_step) - save_now - run_now - resim_now), save_now, run_now, resim_now);
 	{
 		// (the whole step but its frames run again: the inputs sent, a rollback's load, the save and the frame, of late,
 		// over the last ~50. Only the save and the frame were counted, 11 Dec: the room told the other side a frame

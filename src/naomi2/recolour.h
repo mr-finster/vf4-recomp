@@ -12,7 +12,8 @@
 namespace naomi2 {
 
 // Where a texture's pixels change between a part's values: the value-1 texture's content (its video RAM's hash,
-// wherever it is), its size, and a byte a pixel at full size, 1 where it changes
+// wherever it is), its size, and a byte a pixel at full size, 1 where it changes; 17 to 255, a pixel that takes that
+// much of the colour, of 255, and keeps the rest its own (a hair's roots, fading into the skin)
 struct TexMask
 {
 	uint64_t content = 0;

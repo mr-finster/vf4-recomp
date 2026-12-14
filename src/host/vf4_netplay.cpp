@@ -88,7 +88,15 @@ void Score::feed(const uint8_t r_in[3])
 	// the match's), the loser's fighter still there. Held in through them, as VF1-VF3's are till their continue, after a
 	// fight both were in: so a Rooms 2 seat lets the ending play out (Online::room2_win_sequence) before it changes
 	const uint8_t phase = r_in[2] >> 2, human = r_in[2] & 3;
-	const bool ending = phase >= 12 && phase <= 15;
+	{   // (VF4_TEST_PHASES=1: each change of the fight's phase or of who's in, and the feeds since the last)
+		static const bool said = getenv("VF4_TEST_PHASES") != nullptr;
+		static uint8_t was_in = 255;
+		static unsigned feeds = 0;
+		feeds++;
+		if (said && r_in[2] != was_in) { fprintf(stderr, "score: phase %d, in %d, rounds %d-%d (%u feeds on)\n", phase, human, r_in[0], r_in[1], feeds); was_in = r_in[2]; feeds = 0; }
+	}
+	end15 = phase == 15 ? end15 + 1 : 0;
+	const bool ending = phase >= 12 && phase <= 15 && !(phase == 15 && end15 > SHORT_END && short_end.load());
 	if (human == 3) both_fight = phase >= 4 && phase <= 15;
 	else if (!ending) both_fight = false;
 	const uint8_t r[3] = {r_in[0], r_in[1], uint8_t(both_fight && ending ? 3 : human)};
@@ -802,6 +810,29 @@ uint64_t Adapter::boot_key(const std::vector<uint8_t> &blob, int shape)
 	return h;
 }
 
+bool Adapter::preboot(const std::vector<uint8_t> &blob)
+{
+	uint32_t head[2];
+	if (blob.size() < BLOB_BYTES) return false;
+	memcpy(head, blob.data(), 8);
+	if (head[0] != BLOB_MAGIC) return false;
+	const std::vector<uint8_t> b(blob.begin(), blob.begin() + ptrdiff_t(BLOB_BYTES));
+	int s = int(head[1] >> 4 & 15);
+	if (s >= naomi2::SHAPE_COUNT) s = naomi2::SHAPE_4_3;
+	const int hosts = s;
+	if (s == naomi2::SHAPE_4_3 && own_shape >= 0 && own_shape < naomi2::SHAPE_COUNT) s = own_shape;
+	const bool cards = (blob.size() > BLOB_BYTES && (blob[BLOB_BYTES] & 1)) || own_card.on;
+	const uint64_t key = boot_key(b, s) ^ (cards ? 0x9E3779B97F4A7C15ull : 0);
+	for (const KeptBoot &k : kept_boots)
+		if (k.key == key) return false;
+	watching = false;
+	is_host = false;
+	peer_shape = hosts;
+	sent_shape = -1;
+	cards_on = cards;
+	return begin(b) && !began_kept;
+}
+
 bool Adapter::begin(const std::vector<uint8_t> &blob)
 {
 	uint32_t head[2];
@@ -922,6 +953,24 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 		board.save_state(kept_boots.back().state);
 	}
 	frame = 0;
+	// The match's program compiled now, unseen, not a dozen frames into the match: its own patches (the cards', the
+	// looks', the card text) change the game's code at frame 0's end, so the recompiler ran the interpreter till the
+	// program had kept still, then compiled it all, a quarter to half a second's stop in the first match of a
+	// start (testers, 13 Dec: "the sound slows down, mostly in character select"; a later match took its build
+	// back). Here: the patches put in, the build made and kept, and the state from before put back, so the match
+	// itself is as it was, field for field; at frame 0's end the patches make the program the kept build's again
+	// and it's taken back at the next walk, a field or so.
+	if (rec_build && !getenv("VF4_TEST_NO_PREBUILD"))
+	{
+		// (the adapter's own save and load: the cards, the match end's watch and the own colours' words the patches
+		// may touch go back with the board, as at a rollback)
+		std::vector<uint8_t> was;
+		save(was);
+		field_patches();
+		rec_build();
+		load(was);
+		if (rec_hurry) rec_hurry();
+	}
 	if (const char *d = getenv("VF4_NET_DUMP"))   // (tests: the state the match starts from, to compare two sides')
 	{
 		std::vector<uint8_t> st;

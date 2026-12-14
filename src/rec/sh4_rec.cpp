@@ -136,7 +136,7 @@ struct Gen
 	Cpu &cpu;
 	const u8 *ram;
 	u32 mirror, lo, hi;
-	const std::vector<u8> &is_code;
+	const Paged<u8> &is_code;
 	const u8 *pages;
 	std::vector<sljit_label *> lab;
 	std::vector<std::pair<sljit_jump *, u32>> to_label;
@@ -156,10 +156,10 @@ struct Gen
 	static sljit_sw PAIR(int r) { return ((r & 1) ? o_xf : o_fr) + 8 * (r >> 1); }
 	static sljit_sw R(int n) { return o_r + 4 * n; }
 
-	Gen(Rec &r, Cpu &c, const u8 *ram, u32 mirror, u32 lo, u32 hi, const std::vector<u8> &is_code, const u8 *pages)
+	Gen(Rec &r, Cpu &c, const u8 *ram, u32 mirror, u32 lo, u32 hi, const Paged<u8> &is_code, const u8 *pages)
 		: rec(r), cpu(c), ram(ram), mirror(mirror), lo(lo), hi(hi), is_code(is_code), pages(pages) {}
 
-	bool compiled(u32 off) const { return off >= lo && off < hi && !(off & 1) && is_code[(off - lo) >> 1]; }
+	bool compiled(u32 off) const { return off >= lo && off < hi && !(off & 1) && is_code.get((off - lo) >> 1); }
 	bool called = false;   // (a call out emitted since it was last cleared: insn's, for the slice's end folded into the timing)
 	void call(sljit_s32 types, void *fn) { called = true; sljit_emit_icall(C, SLJIT_CALL, types, SLJIT_IMM, SLJIT_FUNC_ADDR(fn)); }
 	static sljit_sw imm(u32 v) { return (sljit_sw)(int32_t)v; }
@@ -1191,7 +1191,7 @@ struct Gen
 		C = sljit_create_compiler(nullptr);
 		if (!C) return false;
 		lab.assign((hi - lo) / 2, nullptr);
-		rec.label.assign((hi - lo) / 2, 0);   // (its address is in the dispatcher: filled in place below)
+		rec.label.assign((hi - lo) / 2);   // (its top's address is in the dispatcher: filled in place below)
 		// entry(state, label): RAM's base in S1, then straight to the instruction's code
 		// S0 the state, S1 RAM's base, S2 an indirect branch's target, S3 a pre-decrement store's address
 		// (S4-S7: the counters, see flush)
@@ -1252,7 +1252,12 @@ struct Gen
 		sljit_jump *none2 = sljit_emit_jump(C, SLJIT_NOT_ZERO);
 		sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R0, 0);
 		sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
-		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, (sljit_sw)rec.label.data());
+		// (the label's page from the table's top, then the label in it: Paged)
+		sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, Paged<uintptr_t>::BITS);
+		sljit_emit_op2(C, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, SLJIT_WORD_SHIFT);
+		sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, (sljit_sw)rec.label.top.data());
+		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R1), 0);
+		sljit_emit_op2(C, SLJIT_AND, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, Paged<uintptr_t>::PAGE - 1);
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), SLJIT_WORD_SHIFT);
 		sljit_jump *none3 = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 		sljit_emit_ijump(C, SLJIT_JUMP, SLJIT_R0, 0);
@@ -1276,7 +1281,7 @@ struct Gen
 		}
 		stats.code_bytes = sljit_get_generated_code_size(C);
 		for (u32 off : addrs)
-			rec.label[(off - lo) >> 1] = sljit_get_label_addr(lab[(off - lo) >> 1]);
+			rec.label.set((off - lo) >> 1, sljit_get_label_addr(lab[(off - lo) >> 1]));
 		// (VF4_REC_SYMS=FILE: each instruction's native address and its SH-4 address, for reading a profiler's samples
 		// of the native code; appended, one build after another)
 		if (const char *syms = getenv("VF4_REC_SYMS"))
@@ -1410,11 +1415,15 @@ void Rec::resume_game()
 	last_check = 0;
 }
 
+bool Rec::same_as_ram(const Cpu &c) const
+{
+	if (!built_ || !code) return false;
+	return is_code.each([&](size_t j, u8) { return op_at(c.ram, lo + u32(j) * 2) == compiled.get(j); });
+}
+
 bool Rec::in_ram(const Kept &k) const
 {
-	for (size_t j = 0; j < k.is_code.size(); j++)
-		if (k.is_code[j] && op_at(cpu->ram, k.lo + u32(j) * 2) != k.compiled[j]) return false;
-	return true;
+	return k.is_code.each([&](size_t j, u8) { return op_at(cpu->ram, k.lo + u32(j) * 2) == k.compiled.get(j); });
 }
 
 bool Rec::recall(u64 h)
@@ -1438,11 +1447,10 @@ bool Rec::recall(u64 h)
 		// called that the build doesn't hold, and that may be another program's now)
 		for (const std::unique_ptr<Spin> &sp : spins) sp->proof[0].proven = sp->proof[1].proven = false;
 		stats = k.stats;
-		bad.assign(compiled.size(), 0);
+		bad.assign(compiled.size());
 		std::fill(pages.begin(), pages.end(), 0);
 		watch_lost++;   // (the save states' watch on RAM went with it, as at a build)
-		for (size_t j = 0; j < is_code.size(); j++)
-			if (is_code[j]) pages[(lo + u32(j) * 2) >> 12] = 1;
+		is_code.each([&](size_t j, u8) { pages[(lo + u32(j) * 2) >> 12] = 1; return true; });
 		mismatched = 0;
 		built_ = true;
 		recalls++;
@@ -1451,6 +1459,14 @@ bool Rec::recall(u64 h)
 		return true;
 	}
 	return false;
+}
+
+bool Rec::ensure(Cpu &c)
+{
+	cpu = &c;
+	if (same_as_ram(c)) return true;
+	if (!kept.empty() && recall(program_hash(c.ram, analyse(c.ram, map_.mirror, seed_list(c))))) return true;
+	return build(c);
 }
 
 bool Rec::build(Cpu &c)
@@ -1464,13 +1480,13 @@ bool Rec::build(Cpu &c)
 	lo = addrs.front();
 	hi = addrs.back() + 2;
 	const size_t n = (hi - lo) / 2;
-	is_code.assign(n, 0);
-	bad.assign(n, 0);
-	compiled.assign(n, 0);
+	is_code.assign(n);
+	bad.assign(n);
+	compiled.assign(n);
 	for (u32 off : addrs)
 	{
-		is_code[(off - lo) >> 1] = 1;
-		compiled[(off - lo) >> 1] = op_at(c.ram, off);
+		is_code.set((off - lo) >> 1, 1);
+		compiled.set((off - lo) >> 1, op_at(c.ram, off));
 	}
 	std::fill(pages.begin(), pages.end(), 0);
 	watch_lost++;   // (the save states' watch on RAM went with it)
@@ -1501,7 +1517,7 @@ bool Rec::build(Cpu &c)
 	stats = st;
 	if (getenv("VF4_REC_LOG"))
 		fprintf(stderr, "rec: build %llu at instruction %llu (PC %08X): %zu instructions, %.1f ms, %zu KB of code, %u KB of labels, %zu kept\n", (unsigned long long)builds,
-		        (unsigned long long)c.s.instructions, c.s.pc, addrs.size(), st.ms, st.code_bytes / 1024, (hi - lo) / 2 * 8 / 1024, kept.size());
+		        (unsigned long long)c.s.instructions, c.s.pc, addrs.size(), st.ms, st.code_bytes / 1024, unsigned((label.own.size() * Paged<uintptr_t>::PAGE * 8 + label.top.size() * 8) / 1024), kept.size());
 	return true;
 }
 
@@ -1521,7 +1537,9 @@ bool Rec::run(Cpu &c)
 		// up to QUIET, so it isn't walked again every field
 		bool ok = false;
 		const bool full = c.s.instructions - last_check >= QUIET;
-		if (is_seed(pc) && (full || (!kept.empty() && c.s.instructions - last_recall >= recall_gap)))
+		const bool hurrying = c.s.instructions < hurry_until;
+		const u64 gap = hurrying ? std::min(hurry_gap, recall_gap) : recall_gap;
+		if (is_seed(pc) && (full || (!kept.empty() && c.s.instructions - last_recall >= gap)))
 		{
 			last_recall = c.s.instructions;
 			bool walk = full;
@@ -1532,6 +1550,7 @@ bool Rec::run(Cpu &c)
 				const u64 h = program_hash(c.ram, analyse(c.ram, map_.mirror, seed_list(c)));
 				ok = recall(h);
 				recall_gap = ok ? QUIET / 10 : std::min(QUIET, recall_gap * 2);
+				if (hurrying) hurry_gap = ok ? QUIET / 40 : std::min(QUIET, hurry_gap * 2);
 				if (!ok && full)
 				{
 					last_check = c.s.instructions;
@@ -1554,7 +1573,7 @@ bool Rec::run(Cpu &c)
 		interp_outside++;
 		return false;
 	}
-	const uintptr_t l = label[(off - lo) >> 1];
+	const uintptr_t l = label.get((off - lo) >> 1);
 	if (!l)
 	{
 		interp_unmapped++;
@@ -1582,13 +1601,13 @@ void Rec::code_written(u32 off, u32 len)
 		return;
 	for (u32 a = off & ~1u; a < off + len; a += 2)
 	{
-		if (a < lo || a >= hi || !is_code[(a - lo) >> 1])
+		if (a < lo || a >= hi || !is_code.get((a - lo) >> 1))
 			continue;
 		const size_t i = (a - lo) >> 1;
-		const bool now = op_at(cpu->ram, a) != compiled[i];
-		if (now != (bool)bad[i])
+		const bool now = op_at(cpu->ram, a) != compiled.get(i);
+		if (now != (bool)bad.get(i))
 		{
-			bad[i] = now;
+			bad.set_any(i, now);
 			if (now && mismatched == 0 && getenv("VF4_REC_LOG"))
 				fprintf(stderr, "rec: off at instruction %llu (write to %08X, PC %08X)\n",
 				        (unsigned long long)cpu->s.instructions, map_.mirror | a, cpu->s.pc);

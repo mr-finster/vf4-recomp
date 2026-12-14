@@ -3,7 +3,7 @@
 # for 80 s; the log's memory line (the program's own, MB) read before Customize, in it, and at the end. Run twice:
 # as it is (the boards let go as the menu closes), and with VF4PLAY_NO_REST=1 (kept, as before 12 Dec: over 5 GB to
 # the end). Before a release
-# (docs/RELEASE.md): PASSED when the first run ends under 3 GB and the second, the canary, stays over 4.5 GB.
+# (docs/RELEASE.md): PASSED when the first run ends under 3 GB and the second, the canary, stays over 3.8 GB (4.5 till 13 Dec, when Customize itself came down).
 #
 #   tools/mac/customize-memory.sh ROMS OUT [GAME]      (GAME: vf4tuned by default)
 set -u
@@ -19,4 +19,4 @@ run() {   # name, extra environment
   echo "$1: before Customize $BEFORE MB, in it $IN MB, at the end $END MB ($(grep -ac 'board let go' "$D/log.txt") boards let go; $(grep -ac 'quitting: done' "$D/log.txt") clean quit)"
 }
 run given-back ""; A=$END; run kept VF4PLAY_NO_REST=1; K=$END
-if [ "${A:-99999}" -lt 3000 ] && [ "${K:-0}" -gt 4500 ]; then echo "CUSTOMIZE MEMORY PASSED"; else echo "CUSTOMIZE MEMORY FAILED"; exit 1; fi
+if [ "${A:-99999}" -lt 3000 ] && [ "${K:-0}" -gt 3800 ]; then echo "CUSTOMIZE MEMORY PASSED"; else echo "CUSTOMIZE MEMORY FAILED"; exit 1; fi

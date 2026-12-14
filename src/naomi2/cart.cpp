@@ -1,4 +1,6 @@
 #include "cart.h"
+#include <mutex>
+#include <map>
 #include "gdrom.h"
 #include "romset.h"
 
@@ -78,15 +80,48 @@ enum : uint32_t
 
 } // namespace
 
+// (the images loaded and still held by some board, by their zip: the next board of the same game shares it)
+static std::mutex images_m;
+static std::map<std::string, std::weak_ptr<std::vector<uint8_t>>> images;
+
 bool Cart::load(const std::string &game_zip)
 {
 	gdrom = gdrom_is_set(game_zip);
 	m2 = false;
+	top.clear();
+	top_from = 0;
+	std::lock_guard<std::mutex> lk(images_m);   // (held through a load: a second board waits and shares)
+	auto share = [&](std::vector<uint8_t> &&made) {
+		auto sp = std::make_shared<std::vector<uint8_t>>(std::move(made));
+		images[game_zip] = sp;
+		rom.p = sp;
+	};
+	if (auto have = images[game_zip].lock())
+	{
+		rom.p = have;
+		std::string probe;
+		if (!gdrom) m2 = !zip_read(game_zip, vf4cart_parts[0].name, probe).empty();
+		if (m2) crypt.key = VF4CART_KEY;
+	}
 	if (gdrom)
 	{
-		rom = gdrom_load_game(game_zip, error);
 		if (rom.empty())
-			return false;
+		{
+			std::vector<uint8_t> made = gdrom_load_game(game_zip, error);
+			if (made.empty())
+				return false;
+			share(std::move(made));
+		}
+		if (rom.size() > 0x1000000)
+		{
+			top_from = uint32_t(rom.size()) - 0x1000000;
+			top.assign(rom.data() + top_from, rom.data() + rom.size());
+		}
+		reset();
+		return true;
+	}
+	if (!rom.empty())
+	{
 		reset();
 		return true;
 	}
@@ -97,18 +132,20 @@ bool Cart::load(const std::string &game_zip)
 	}
 	if (m2)
 	{
-		rom.assign(VF4CART_SIZE, 0xFF);
-		if (!load_parts(rom, game_zip, vf4cart_parts, std::size(vf4cart_parts), error))
+		std::vector<uint8_t> made(VF4CART_SIZE, 0xFF);
+		if (!load_parts(made, game_zip, vf4cart_parts, std::size(vf4cart_parts), error))
 			return false;
+		share(std::move(made));
 		crypt.key = VF4CART_KEY;
 		reset();
 		return true;
 	}
-	rom.assign(ROM_SIZE, 0xFF);
-	if (!load_parts(rom, game_zip, parts, std::size(parts), error))
+	std::vector<uint8_t> made(ROM_SIZE, 0xFF);
+	if (!load_parts(made, game_zip, parts, std::size(parts), error))
 		return false;
 	// The set also mirrors 12 MB from 0x1000000 to 0x400000
-	memcpy(&rom[0x400000], &rom[0x1000000], 0xC00000);
+	memcpy(&made[0x400000], &made[0x1000000], 0xC00000);
+	share(std::move(made));
 	reset();
 	return true;
 }
@@ -183,7 +220,7 @@ uint32_t Cart::read(uint32_t addr, int size)
 		if (gdrom)
 			off &= (uint32_t)rom.size() - 1;   // the DIMM's memory repeats
 		if (off + 2 <= rom.size())
-			memcpy(&v, &rom[off], 2);
+			memcpy(&v, at(off), 2);
 		else
 			v = 0xFFFF;
 		if (pio_autoinc)
@@ -245,7 +282,13 @@ void Cart::write(uint32_t addr, uint32_t v, int size)
 		if (gdrom)                                    // the DIMM's memory is RAM: the game keeps buffers there
 		{
 			uint32_t off = pio_offset & ((uint32_t)rom.size() - 1);
-			memcpy(&rom[off], &v, std::min<uint32_t>((uint32_t)size, (uint32_t)rom.size() - off));
+			{   // (VF4_TEST_DIMM_WRITES=1: where the game writes in the DIMM's memory, each new megabyte once)
+				static const bool said = getenv("VF4_TEST_DIMM_WRITES") != nullptr;
+				static uint8_t seen[4096];
+				if (said && (off >> 20) < 4096 && !seen[off >> 20]) { seen[off >> 20] = 1; fprintf(stderr, "dimm: a write at %08X (megabyte %u of %zu)\n", off, off >> 20, rom.size() >> 20); }
+			}
+			// (its own top 16 MB alone: a write below it, into the game's image, has never been seen and is left out)
+			if (top_from && off >= top_from) memcpy(&top[off - top_from], &v, std::min<uint32_t>((uint32_t)size, (uint32_t)rom.size() - off));
 		}
 		if (pio_autoinc)
 			pio_offset += 2;                          // writes to a cart's ROM do nothing else
@@ -333,7 +376,7 @@ void Cart::dimm_process()
 	{
 		uint32_t base = (uint32_t)rom.size() - 0x1000000 + 0x800000 + 0x1000 * (dimm_command & 0xFF);
 		uint32_t w[6] = {};
-		if (group == 1) memcpy(w, &rom[base], sizeof w);
+		if (group == 1) memcpy(w, at(base), sizeof w);
 		fprintf(stderr, "DIMM cmd %04x off %04x par %04x%04x | %x %x %x %x %x %x\n", dimm_command, dimm_offsetl,
 		        dimm_paramh, dimm_paraml, w[0], w[1], w[2], w[3], w[4], w[5]);
 	}
@@ -352,8 +395,8 @@ void Cart::dimm_process()
 		uint32_t call = 0, sock = 0;
 		if (base + 8 <= rom.size())
 		{
-			memcpy(&call, &rom[base], 4);
-			memcpy(&sock, &rom[base + 4], 4);
+			memcpy(&call, at(base), 4);
+			memcpy(&sock, at(base + 4), 4);
 		}
 		bool takes_socket = call == 1 || call == 2 || call == 3 || call == 4 || (call >= 7 && call <= 10) ||
 		                    (call >= 12 && call <= 17) || call == 22 || call == 23;
@@ -554,7 +597,8 @@ const uint8_t *Cart::dma_ptr(uint32_t &size)
 		return nullptr;
 	}
 	size = std::min<uint32_t>(size, (uint32_t)rom.size() - off);
-	return &rom[off];
+	if (top_from && off < top_from) size = std::min<uint32_t>(size, top_from - off);   // (up to the board's own part: the next block from there)
+	return at(off);
 }
 
 void Cart::dma_advance(uint32_t size)

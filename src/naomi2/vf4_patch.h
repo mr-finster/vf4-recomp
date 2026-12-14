@@ -161,6 +161,9 @@ bool vf4_custom_items_work(const Board &board);  // (the items' models there to 
 // not supported). The first VF4's items, a set of their own, are numbered from 193 (Evolution's and Final Tuned's up
 // to 192), so a look made on one never wears the other's.
 std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place);
+// Those of a fighter's items (vf4_custom_items', any place) that one costume has no model for: the table keeps a kind
+// and a model for each costume, and which of the two is which is a byte a fighter (Final Tuned; none known: empty)
+std::vector<uint8_t> vf4_items_not_on(const Board &board, int fighter, int costume);
 // A part's colour on screen as made (0xRRGGBB, the swatches' value 0; -1 not known), fighter, costume (0 A, 1 B) and
 // part 0-3: own colours (Vf4Look::rgb) shift a textured part's texture from it while its textures aren't known (masks
 // 2-5, vf4_custom_masks). For every board; any thread.

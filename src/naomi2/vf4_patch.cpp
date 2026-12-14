@@ -640,6 +640,30 @@ std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place
 	return out;
 }
 
+std::vector<uint8_t> vf4_items_not_on(const Board &board, int fighter, int costume)
+{
+	// (13 Dec, a GitHub report: a hat modelled for Type B alone said On for Type A, and nothing was worn. An entry's
+	// byte 1 + n is costume n's kind, 0xFF none, and the word at 4 + 4n its model, 0 none; the costume's n is its
+	// number XOR bit 0 of the fighter's byte at SWAP. The list above reads n 0 alone. Final Tuned's addresses, with
+	// thanks to the VF4 Final Tuned Rev B recomp's notes for the table's reading)
+	constexpr uint32_t FT_ITEMS = 0x2DD3D8, FT_SWAP = 0x1682FC;
+	std::vector<uint8_t> out;
+	const CustomAt *c = custom_at(board);
+	if (!c || c->items != FT_ITEMS || c->item_entry < 12 || fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1) return out;
+	const uint8_t *r = board.ram.data();
+	const uint32_t at = c->items_other && fighter == (int)c->other_fighter && r[c->region] != 0 ? c->items_other : c->items + c->item_stride * uint32_t(fighter);
+	const uint32_t n = c->items_counted ? rd32(r, at) : rd32(r, at) / c->item_entry, list = rd32(r, at + 4) & 0x1FFFFFF;
+	if (list == 0 || n > 255 - c->look_base || list + n * c->item_entry > board.ram.size()) return out;
+	const uint32_t set = uint32_t(costume) ^ (r[FT_SWAP + uint32_t(fighter)] & 1u);
+	for (uint32_t i = 0; i < n; i++)
+	{
+		const uint8_t *e = r + list + c->item_entry * i;
+		if (e[0] > 3 || e[1] == 0xFF || rd32(e, 4) == 0) continue;   // (not in the lists at all)
+		if (e[1 + set] == 0xFF || rd32(e, 4 + 4 * set) == 0) out.push_back(uint8_t(c->look_base + i + 1));
+	}
+	return out;
+}
+
 bool vf4_fight_read(const Board &board, Vf4Fight &f)
 {
 	f = Vf4Fight{};
@@ -2025,11 +2049,12 @@ namespace {
 constexpr uint32_t FT_STRINGS = 0x236800, FT_STRINGS_END = 0x2370B0, FT_TEAM = 0x21B898;
 struct CardMsg { uint32_t entry; const char *en; };
 // Evolution's: the same messages (its table 0x16E4DC, 20 bytes an entry, the string's pointer at +8: ids 8, 4, 3, 25,
-// 26, 27; no renewal hint), their strings 0x16E094 up to the table, 「チーム」 at 0x13B9BC; no PERSONAL DATA labels
+// 26, 27, 28, 29, 30; no renewal hint), their strings 0x16E094 up to the table, 「チーム」 at 0x13B9BC; no PERSONAL DATA labels
 constexpr uint32_t EVO_STRINGS = 0x16E094, EVO_STRINGS_END = 0x16E4DC, EVO_TEAM = 0x13B9BC;
 const CardMsg EVO_MSGS[] = {
 	{0x16E4DC + 20 * 8 + 8, "Saving results."}, {0x16E4DC + 20 * 4 + 8, "Results saved."}, {0x16E4DC + 20 * 3 + 8, "Card read."},
 	{0x16E4DC + 20 * 25 + 8, "Don't remove card in play."}, {0x16E4DC + 20 * 26 + 8, "Win to rank up"}, {0x16E4DC + 20 * 27 + 8, "Ranking match"},
+	{0x16E4DC + 20 * 28 + 8, "Lose: rank down"}, {0x16E4DC + 20 * 29 + 8, "Win: up. Lose: rank down"}, {0x16E4DC + 20 * 30 + 8, "Item match"},
 };
 const CardMsg FT_MSGS[] = {
 	{0x187C1C, "Saving results."},       // 試合結果をセーブしています。
@@ -2038,6 +2063,9 @@ const CardMsg FT_MSGS[] = {
 	{0x187D70, "Don't remove card in play."},   // ゲーム中の抜き差しは禁止です。
 	{0x187D84, "Win to rank up"},        // 勝てば昇格
 	{0x187D98, "Ranking match"},         // 昇格戦
+	{0x187DAC, "Lose: rank down"},       // 負ければ降格 (its string the ending of the next one's)
+	{0x187DC0, "Win: up. Lose: rank down"},   // 勝てば昇格、負ければ降格
+	{0x187DD4, "Item match"},            // 勝てば獲得 (an item match's bar: the winner gets the item)
 	{0x187E10, "Hold P+K+G 1s to renew card"},  // Ｐ+Ｋ+Ｇを１秒以上でカード更新
 };
 // The labels' boxes (x0, y0, x1, y1, as the texture is seen: y down from its top) and their English
@@ -2048,19 +2076,22 @@ const CardLabel FT_LABELS[] = {
 	{105, 48, 118, 62, "L"}, {69, 64, 108, 79, "PLAYS"},
 };
 // The card messages in each language (vf4_card_text's lang: 0 English, then German, Spanish, French, Italian, Polish,
-// Portuguese, Turkish), in FT_MSGS' order (Evolution's the first six), each at most 30 letters (the pool's places), and
-// TEAM's word (6 at most). Letters past ASCII drawn in the game's own font's 32 empty cells (lang_font)
+// Portuguese, Turkish), in FT_MSGS' order (Evolution's the first nine), each at most 30 letters (the pool's places), and
+// TEAM's word (6 at most). The pool is tight: the bar's 「負ければ降格」 is written as the ending of
+// 「勝てば昇格、負ければ降格」's line in every language (as the game's own is in Final Tuned) and takes no room, and
+// the wording's as short as it is so each language packs in both versions (13 Dec: with "Win: rank up. Lose: rank
+// down" or "Win to get item" the English had no way in). Letters past ASCII drawn in the game's own font's 32 empty cells (lang_font)
 const char *const CARD_LANG_CODES[] = {"en", "de", "es", "fr", "it", "pl", "pt-BR", "tr"};
-struct CardLang { const char *msg[7]; const char *team; };
+struct CardLang { const char *msg[10]; const char *team; };
 const CardLang CARD_LANGS[] = {
-	{{"Saving results.", "Results saved.", "Card read.", "Don't remove card in play.", "Win to rank up", "Ranking match", "Hold P+K+G 1s to renew card"}, "TEAM"},
-	{{"Speichern...", "Gespeichert.", "Karte gelesen.", "Karte nicht entfernen.", "Sieg = Aufstieg", "Aufstiegskampf", "P+K+G 1s halten: neue Karte"}, "TEAM"},
-	{{"Guardando...", "Guardado.", "Tarjeta le\xC3\xAD" "da.", "No retires la tarjeta.", "Gana para subir", "Combate de ascenso", "P+K+G 1s: renovar tarjeta"}, "EQUIPO"},
-	{{"Sauvegarde...", "Sauvegard\xC3\xA9.", "Carte lue.", "Ne retirez pas la carte.", "Gagnez pour monter", "Combat de promotion", "P+K+G 1s : nouvelle carte"}, "\xC3\x89QUIPE"},
-	{{"Salvataggio...", "Salvato.", "Carta letta.", "Non togliere la carta.", "Vinci per salire", "Incontro promozione", "P+K+G 1s: rinnova carta"}, "TEAM"},
-	{{"Zapisywanie...", "Zapisano.", "Karta odczytana.", "Nie wyjmuj karty.", "Wygraj, by awansowa\xC4\x87", "Walka o awans", "P+K+G 1s: nowa karta"}, "ZESP\xC3\x93\xC5\x81"},
-	{{"Salvando...", "Salvo.", "Cart\xC3\xA3o lido.", "N\xC3\xA3o retire o cart\xC3\xA3o.", "Ven\xC3\xA7" "a para subir", "Luta de promo\xC3\xA7\xC3\xA3o", "P+K+G 1s: renovar cart\xC3\xA3o"}, "EQUIPE"},
-	{{"Sonu\xC3\xA7lar kaydediliyor.", "Sonu\xC3\xA7lar kaydedildi.", "Kart okundu.", "Oyunda kart\xC4\xB1 \xC3\xA7\xC4\xB1karma.", "Kazan, terfi et", "Terfi ma\xC3\xA7\xC4\xB1", "P+K+G 1sn: kart\xC4\xB1 yenile"}, "TAKIM"},
+	{{"Saving results.", "Results saved.", "Card read.", "Don't remove card in play.", "Win to rank up", "Ranking match", "Lose: rank down", "Win: up. Lose: rank down", "Item match", "Hold P+K+G 1s to renew card"}, "TEAM"},
+	{{"Speichern...", "Gespeichert.", "Karte gelesen.", "Karte nicht entfernen.", "Sieg = Aufstieg", "Aufstiegskampf", "Abstieg droht", "Sieg: auf. Abstieg droht", "Item-Kampf", "P+K+G 1s halten: neue Karte"}, "TEAM"},
+	{{"Guardando...", "Guardado.", "Tarjeta le\xC3\xAD" "da.", "No retires la tarjeta.", "Gana para subir", "Combate de ascenso", "Pierde y bajas", "Gana y subes. Pierde y bajas", "Por objeto", "P+K+G 1s: renovar tarjeta"}, "EQUIPO"},
+	{{"Sauvegarde...", "Sauvegard\xC3\xA9.", "Carte lue.", "Ne retirez pas la carte.", "Gagnez pour monter", "Combat de promotion", "Descente en jeu", "Mont\xC3\xA9" "e / Descente en jeu", "Objet en jeu", "P+K+G 1s : nouvelle carte"}, "\xC3\x89QUIPE"},
+	{{"Salvataggio...", "Salvato.", "Carta letta.", "Non togliere la carta.", "Vinci per salire", "Incontro promozione", "Perdi e scendi", "Vinci e sali. Perdi e scendi", "Vinci l'oggetto", "P+K+G 1s: rinnova carta"}, "TEAM"},
+	{{"Zapisywanie...", "Zapisano.", "Karta odczytana.", "Nie wyjmuj karty.", "Wygraj, by awansowa\xC4\x87", "Walka o awans", "Grozi spadek", "Szansa na awans. Grozi spadek", "O przedmiot", "P+K+G 1s: nowa karta"}, "ZESP\xC3\x93\xC5\x81"},
+	{{"Salvando...", "Salvo.", "Cart\xC3\xA3o lido.", "N\xC3\xA3o retire o cart\xC3\xA3o.", "Ven\xC3\xA7" "a para subir", "Luta de promo\xC3\xA7\xC3\xA3o", "Perca e des\xC3\xA7" "a", "Ven\xC3\xA7" "a e suba. Perca e des\xC3\xA7" "a", "Vale um item", "P+K+G 1s: renovar cart\xC3\xA3o"}, "EQUIPE"},
+	{{"Sonu\xC3\xA7lar kaydediliyor.", "Sonu\xC3\xA7lar kaydedildi.", "Kart okundu.", "Oyunda kart\xC4\xB1 \xC3\xA7\xC4\xB1karma.", "Kazan, terfi et", "Terfi ma\xC3\xA7\xC4\xB1", "Kaybet, d\xC3\xBC\xC5\x9F", "Kazan, y\xC3\xBCksel. Kaybet, d\xC3\xBC\xC5\x9F", "E\xC5\x9Fya ma\xC3\xA7\xC4\xB1", "P+K+G 1sn: kart\xC4\xB1 yenile"}, "TAKIM"},
 };
 // A letter past ASCII made from a base letter of the game's font and a mark (above for a small letter, the capital
 // squeezed 3 rows to make room; or below; or drawn whole), as its own 2-px strokes
@@ -2328,10 +2359,27 @@ void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick, int lang
 			places.push_back({o, uint32_t((const uint8_t *)z - (r + o)) + 1});
 			t.ptrs.push_back({m.entry, p});
 		}
+		// (a string inside another's place, Final Tuned's 「負ければ降格」 the ending of the line before it: one place, the longer's)
+		for (size_t a = 0; ok && a < places.size();)
+		{
+			bool inside = false;
+			for (size_t b = 0; b < places.size() && !inside; b++)
+				inside = b != a && places[b].first <= places[a].first && places[a].first + places[a].second <= places[b].first + places[b].second &&
+				         (places[b].second > places[a].second || b < a);
+			if (inside) places.erase(places.begin() + long(a)); else a++;
+		}
 		std::vector<std::string> text;   // (each message's bytes in this language)
 		for (int i = 0; i < int(NMSG); i++) text.push_back(lang_bytes(L.msg[i], bytes));
+		// a message that's a longer one's ending is said from inside it (the longest such): no room of its own
+		std::vector<int> inside_of(NMSG, -1);
+		for (int i = 0; i < int(NMSG); i++)
+			for (int j = 0; j < int(NMSG); j++)
+				if (j != i && text[size_t(j)].size() > text[size_t(i)].size() &&
+				    text[size_t(j)].compare(text[size_t(j)].size() - text[size_t(i)].size(), std::string::npos, text[size_t(i)]) == 0 &&
+				    (inside_of[size_t(i)] < 0 || text[size_t(j)].size() > text[size_t(inside_of[size_t(i)])].size()))
+					inside_of[size_t(i)] = j;
 		std::vector<int> order;
-		for (int i = 0; i < int(NMSG); i++) order.push_back(i);
+		for (int i = 0; i < int(NMSG); i++) if (inside_of[size_t(i)] < 0) order.push_back(i);
 		std::sort(order.begin(), order.end(), [&text](int a, int b) { return text[size_t(a)].size() > text[size_t(b)].size(); });
 		std::vector<std::pair<uint32_t, int>> put;   // (where each goes: every way tried, longest first, till all fit)
 		auto room = places;
@@ -2361,6 +2409,15 @@ void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick, int lang
 				ram_set(board, MSGS[i].entry, &p, 4);
 				t.ours.push_back({MSGS[i].entry, p});
 			}
+			for (int i = 0; i < int(NMSG); i++)   // (the endings: each pointed into its longer one)
+				if (const int j = inside_of[size_t(i)]; j >= 0)
+					for (auto [at, k] : put)
+						if (k == j)
+						{
+							const uint32_t p = 0x0C000000 | (at + uint32_t(text[size_t(j)].size() - text[size_t(i)].size()));
+							ram_set(board, MSGS[i].entry, &p, 4);
+							t.ours.push_back({MSGS[i].entry, p});
+						}
 			t.msgs = true;
 		}
 		else t.ptrs.clear();

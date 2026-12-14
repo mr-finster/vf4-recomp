@@ -270,6 +270,7 @@ private:
 
 	void finish(End e, const std::string &text);
 	void send_packet(const std::vector<uint8_t> &p);
+	std::deque<std::pair<double, std::vector<uint8_t>>> held_out;   // (tests: packets on their way out, VF4PLAY_TEST_PING_MS)
 	void send_hello();
 	void send_blob();
 	void send_chunks(uint32_t from_chunk, uint32_t to_chunk);

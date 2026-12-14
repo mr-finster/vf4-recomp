@@ -422,19 +422,21 @@ void Aica::time_step()
 	samples++;
 	if (audio)
 	{
-		if ((music_gain == 256 && effects_gain == 256) || !sound.music_base)
+		if (out_gain == 256 && ((music_gain == 256 && effects_gain == 256) || !sound.music_base))
 		{
 			audio->push_back(out_l);
 			audio->push_back(out_r);
 		}
-		else   // effects (output less music) and music, each at its own gain
+		else   // effects (output less music) and music, each at its own gain; lowered (out_gain), from the mix before the clamp
 		{
-			auto mix = [&](int32_t out, int32_t mus) {
-				const int64_t v = ((int64_t)(out - mus) * effects_gain + (int64_t)mus * music_gain) >> 8;
-				return (int16_t)std::clamp<int64_t>(v, -32768, 32767);
+			const bool parts = sound.music_base && !(music_gain == 256 && effects_gain == 256);
+			auto mix = [&](int32_t out, int32_t wide, int32_t mus) {
+				const int64_t from = out_gain == 256 ? out : wide;
+				const int64_t v = parts ? ((from - mus) * effects_gain + (int64_t)mus * music_gain) >> 8 : from;
+				return (int16_t)std::clamp<int64_t>((v * out_gain) >> 8, -32768, 32767);
 			};
-			audio->push_back(mix(out_l, sound.music_left));
-			audio->push_back(mix(out_r, sound.music_right));
+			audio->push_back(mix(out_l, sound.wide_left, sound.music_left));
+			audio->push_back(mix(out_r, sound.wide_right, sound.music_right));
 		}
 	}
 	update_arm_interrupts();

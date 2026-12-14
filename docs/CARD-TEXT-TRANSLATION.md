@@ -85,6 +85,17 @@ Evolution: the same message ids in its table (0x16E4DC; strings 0x16E094 up to i
 PERSONAL DATA label sheet, so its labels stay. Online, the host's setting plays for both, its video RAM swaps timed by
 the match's frame.
 
+**13 Dec (after rc3, a tester's 「勝てば獲得」 still Japanese on an item match's bar):** the table's ids 28-30 added
+in both versions and every language: 28 「負ければ降格」 "Lose: rank down", 29 「勝てば昇格、負ければ降格」 "Win: up.
+Lose: rank down", 30 「勝てば獲得」 "Item match" (Final Tuned's entries 0x187DAC, 0x187DC0, 0x187DD4; Evolution's
+0x16E4DC + 20 x id + 8). Final Tuned's 28 is the ending of 29's own string, so the two are one place in the pool
+(a place inside another is dropped), and in every language 28 is worded as 29's ending and pointed into it (no
+room of its own). The pool has about ten bytes to spare in English: "Win: rank up. Lose: rank down" and "Win to
+get item" had no way in, hence the short forms. Ids 31 and 32 are the players' comments' places (not translated).
+The check: vf4shot with `VF4_TEST_BAR_MSG=ID:SLOTS:TABLE:FROM` (Final Tuned 43137C:187B74, Evolution
+40D810:16E4DC) holds a message in the bar and says what the table's 26, 28, 29, 30 point at once the text is in:
+every language, both versions. It changes the game's memory with Card text on: NET_VERSION vf4-online-31.
+
 ## Built: Challenge mode's text (Final Tuned, 6 Dec)
 
 `vf4_challenge_text` (vf4_patch.cpp), always on since 10 Dec (the owner's; the `challenge_text` setting no longer read). Challenge mode's goals, notes, results

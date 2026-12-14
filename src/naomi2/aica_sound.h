@@ -46,6 +46,10 @@ public:
 	// nothing to the effects DSP, so its part is exact.
 	uint32_t music_base = 0;                  // 0: not added up
 	int32_t music_left = 0, music_right = 0;
+	// The mix before the DAC's 16 bits cut it off (sample() clamps as the chip does: left/right, what the checks
+	// compare). The player's sound is made from this, lowered first (Aica::out_gain): VF4 mixes hot, a fight's
+	// output over 16 bits in more than one sample in a hundred. Not read back: no state
+	int32_t wide_left = 0, wide_right = 0;
 
 	// The DSP's program compiled to native code (sljit) once it has run this many passes unchanged (interpreted
 	// till then; the same results either way); -1 never (VF4_DSP_NOJIT=1). Compiled programs are kept, so a state

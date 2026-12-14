@@ -5,11 +5,13 @@
 // the PIO port (sega5881.h), with 4 MB or 8 MB ROM addressing. Or a GD-ROM set's DIMM board (vf4tuned and the
 // others, gdrom.h): the disc's game, decrypted at load, read like a plain ROM board.
 #pragma once
+#include "rom_image.h"
 #include "sega5881.h"
 #include "x76f100.h"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,7 +20,7 @@ namespace naomi2 {
 class Cart
 {
 public:
-	std::vector<uint8_t> rom;
+	RomImage rom;
 	bool gdrom = false;              // a GD-ROM DIMM board serving the decrypted game (gdrom.h), not the M1 cart
 	bool m2 = false;                 // an M2 cart (vf4cart) with its 315-5881, not the M1 cart
 	X76F100 *serial = nullptr;       // the cart's game-ID chip
@@ -51,6 +53,11 @@ public:
 	}
 
 private:
+	// A DIMM board's memory is RAM, and the game keeps its buffers in the top 16 MB (the network calls' too): that
+	// part is this board's own, the rest read from the shared image. top_from: where it starts (0: no such part)
+	std::vector<uint8_t> top;
+	uint32_t top_from = 0;
+	const uint8_t *at(uint32_t off) const { return top_from && off >= top_from ? &top[off - top_from] : rom.data() + off; }
 	uint32_t pio_offset = 0, dma_offset = 0, dma_count = 0xFFFF;
 	bool pio_autoinc = false;
 	void dma_offset_changed();

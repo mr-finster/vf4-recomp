@@ -17,6 +17,7 @@
 #include "../src/naomi2/naomi_eeprom.h"
 #include "../src/rec/sh4_rec.h"
 #include "../src/host/unlocks.h"
+#include "../src/host/out_level.h"
 
 #include <cmath>
 #include <algorithm>
@@ -258,6 +259,12 @@ int main(int argc, char **argv)
 	};
 	// VF4_MUSIC=PERCENT, VF4_EFFECTS=PERCENT: Sound > Music and Effects for --audio and --video (100: as made)
 	board.aica.sound.music_base = vf4_music_base(board);
+	if (const char *v = getenv("VF4_OUT_GAIN"))   // (the output level, 256 as made: Aica::out_gain; "player": the player's for this version, out_level.h)
+	{
+		std::string set = game.substr(game.find_last_of("/\\") + 1);
+		set = set.substr(0, set.find('.'));
+		board.aica.out_gain = strcmp(v, "player") == 0 ? vf4_out_level(set) : atoi(v);
+	}
 	if (const char *v = getenv("VF4_MUSIC")) board.aica.music_gain = atoi(v) * 256 / 100;
 	if (const char *v = getenv("VF4_EFFECTS")) board.aica.effects_gain = atoi(v) * 256 / 100;
 	FILE *apcm = nullptr;
@@ -824,6 +831,37 @@ int main(int argc, char **argv)
 				const char *off = strchr(ct, ',');
 				const bool on = ct[0] == '+' ? field >= (u32)atoi(ct + 1) : !(off && field >= (u32)atoi(ct));
 				vf4_card_text(board, text, on, -1, vf4_card_text_lang(getenv("VF4_CARD_LANG")));   // (VF4_CARD_LANG=de, es, fr ...: its language)
+				// (tests) VF4_TEST_BAR_MSG=ID:SLOTS:TABLE:FROM (hex addresses: the bar's slots and the card messages' table, Final
+				// Tuned 43137C:187B74, Evolution 40D810:16E4DC): message ID held in both players' slots of the fight's bottom bar
+				// from field FROM, and once the text is in, where the table's 26, 28, 29 and 30 point and what's there
+				if (const char *bm = getenv("VF4_TEST_BAR_MSG"))
+				{
+					unsigned id = 0, slots = 0, table = 0, from = 0;
+					if (sscanf(bm, "%u:%x:%x:%u", &id, &slots, &table, &from) == 4 && slots + 16 < board.ram.size() && table + 20 * 34 < board.ram.size())
+					{
+						static bool said = false;
+						if (text.msgs && !said)
+						{
+							said = true;
+							for (unsigned m : {26u, 28u, 29u, 30u})
+							{
+								uint32_t ptr;
+								memcpy(&ptr, board.ram.data() + table + 20 * m + 8, 4);
+								const uint32_t o = ptr & 0xFFFFFF;
+								std::string hex;
+								for (uint32_t k = o; k < board.ram.size() && board.ram[k] && k < o + 40; k++) { char h[4]; snprintf(h, sizeof h, "%02X", board.ram[k]); hex += h; }
+								fprintf(stderr, "(test) card message %u at %06X: %s\n", m, o, hex.c_str());
+							}
+						}
+						if (field >= from)
+							for (unsigned pl = 0; pl < 2; pl++)
+							{
+								board.ram[slots + 8 * pl] = uint8_t(id);
+								const uint16_t hold = 2;
+								memcpy(board.ram.data() + slots + 8 * pl + 2, &hold, 2);
+							}
+					}
+				}
 			}
 			for (int p = 0; p < 2; p++)
 				if (cards[p].award_new)

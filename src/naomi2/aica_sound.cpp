@@ -944,6 +944,7 @@ void AicaSound::sample(int16_t &left, int16_t &right)
 		music_left = musl;
 		music_right = musr;
 	}
+	wide_left = mixl, wide_right = mixr;
 	if (mixl != (s16)mixl || mixr != (s16)mixr)
 		COV(clip);
 	left = (int16_t)std::clamp(mixl, -32768, 32767);

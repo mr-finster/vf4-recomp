@@ -49,6 +49,9 @@ public:
 	// plus the music at music_gain (256 is as made). Only the samples handed out change: out_l/out_r, and so the
 	// state, stay as made. The music's own part needs sound.music_base (vf4_music_base).
 	int music_gain = 256, effects_gain = 256;
+	// The player's output level (256 as the chip makes it, clamped at 16 bits there): under 256 the sound is made
+	// from the mix before that clamp, so what was cut off at full level has room (sound.wide_left/right)
+	int out_gain = 256;
 	template <class IO> void state_io(IO &io)   // save states (state_io.h); sound RAM is the board's
 	{
 		arm.state_io(io);

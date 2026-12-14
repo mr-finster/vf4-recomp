@@ -461,7 +461,7 @@ private:
 	std::unordered_map<u32, id<MTLDepthStencilState>> dss;
 	struct TexEntry { id<MTLTexture> t; u32 used; };
 	std::unordered_map<u64, TexEntry> texs;
-	u32 frame = 0;
+	u32 frame = 0, swept = 0;
 	std::vector<PS> ps;
 	std::vector<u32> idx;
 	std::vector<Run> runs[3];
@@ -922,11 +922,18 @@ private:
 		}
 
 		// Textures not used for a while
-		if (texs.size() > 2048)
+		// (and, every ten seconds, those not drawn for a minute, however few there are: only past 2048 were any let
+		// go, and a stage's are up to 4 MB each: through an attract or a long sitting the program grew a hundred MB
+		// a minute, 1.1 GB in half an hour's soak, 13 Dec)
+		// (past 512 of them, those not drawn for four seconds: a scene that changes a texture every field made a new
+		// one each time, 3600 in the minute, 900 MB: the soak again)
+		if (texs.size() > 512 || frame - swept > 600)
 		{
+			const u32 old = texs.size() > 512 ? 240 : 3600;
+			swept = frame;
 			for (auto it = texs.begin(); it != texs.end();)
 			{
-				if (frame - it->second.used > 240) it = texs.erase(it); else ++it;
+				if (frame - it->second.used > old) it = texs.erase(it); else ++it;
 			}
 		}
 	}

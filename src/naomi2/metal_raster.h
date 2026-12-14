@@ -11,6 +11,12 @@
 
 namespace naomi2::rend {
 
+// The GPU's device lost under the game (Windows reset its driver: a submit answered VK_ERROR_DEVICE_LOST, Direct3D's
+// device removed or hung). Nothing more is drawn on it from then: a tester's game went on, and crashed inside the
+// driver, 13 Dec. The player's program says so and closes (vf4play). (sdlgpu_raster.cpp's)
+bool gpu_lost();
+void gpu_lost_note(const char *error);   // (an SDL GPU error: taken as the device's loss if it says so)
+
 class GpuRaster
 {
 public:
