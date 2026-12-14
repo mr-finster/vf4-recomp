@@ -333,6 +333,19 @@ public:
 		wake.notify_all();
 		for (std::thread &t : th) t.join();
 	}
+	// The helpers ended now, by the thread they're for, before it ends (thread_pool_end below); run() starts them again
+	void end()
+	{
+		{
+			std::lock_guard<std::mutex> g(m);
+			quit = true;
+		}
+		wake.notify_all();
+		for (std::thread &t : th) t.join();
+		th.clear();
+		std::lock_guard<std::mutex> g(m);
+		quit = false;
+	}
 	// f over [0, n) by `parts` threads (the calling thread one of them); returns when all is done. The work is cut in
 	// small slices taken in turn, the calling thread taking them too, so a helper slow to wake or kept off a core (a
 	// busy computer) costs a slice at most, not a quarter of the frame's lighting waited for
@@ -402,6 +415,13 @@ Pool &pool_here()
 }
 
 } // namespace
+
+// A drawing thread's helpers ended before the thread itself ends. Left to the thread's own end they are joined by a
+// thread_local's destructor, which on Windows runs while the thread is being taken down, and there waiting for
+// another thread to end never returns: a Customize board's thread never ended, and the game froze at the next thing
+// that needed what it held (rc3 and rc4 on Windows: "Not Responding" after Customize, with nothing in the log;
+// reproduced under Wine, 14 Dec: "preview end: drained", then nothing)
+void thread_pool_end() { pool_here().end(); }
 
 // A model's vertex list made into vertices and triangles (ich's batch): what it takes from the Elan's state then,
 // and what it makes, numbered from 0 (joined in run_batches)

@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 namespace naomi2 {
@@ -1465,6 +1466,19 @@ void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const Car
 		memcpy(p + body + 18, e.data(), std::min(e.size(), size_t(VF4_CARD_NAME_BYTES)));
 	}
 	else card_text(p + body + 18, c.name, 20);
+	// (tests: VF4_TEST_CARD_BYTES=I=V,... (decimal I, hex V): the record's byte I made V before its CRCs, for finding
+	// what the game keeps where)
+	static const char *const test_bytes = getenv("VF4_TEST_CARD_BYTES");
+	if (test_bytes)
+		for (const char *q = test_bytes; *q;)
+		{
+			char *e;
+			const long i = strtol(q, &e, 10);
+			if (*e != '=') break;
+			const long v = strtol(e + 1, &e, 16);
+			if (i >= 2 && i < 108) p[i] = uint8_t(v);
+			q = *e == ',' ? e + 1 : e;
+		}
 	const uint16_t poly = ft ? 0x8005 : 0x1021;
 	const int head = ft ? 22 : 24, copy = ft ? 84 : 82, body_n = ft ? 58 : 54;
 	const uint16_t h = card_crc(p + 2, head, poly);
@@ -1661,6 +1675,21 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 			memcpy(&w, r + off, 2);
 			memcpy(&next, r + off + 2, 2);
 			if ((w == 0xE103 || w == 0xE109) && next == 0x3917) { const uint16_t all = 0xE1FF; ram_set(board, off, &all, 2); }
+		}
+	// Evolution's the same (14 Dec, found on a new folder's select: a new player's count is 1, and up to 9 the game put
+	// its warning over the fighter, 注意 このカードの使用回数は残りわずかです, for their first nine games): the colours' mov #3,r1
+	// and mov #9,r1 at 0x0C03A9CA and 0x0C03A9D2 (each before a cmp/gt r1,r8), and the warning's own mov #9,r1 at
+	// 0x0C0481EE (before cmp/gt r1,r2, the count read from the card's image +0x12), made mov #-1,r1: never few
+	// (held for the version after rc5: it changes Evolution's memory with a card in, so the online version with it, and
+	// rc5 is a fix for rc4's freeze that plays with rc4. EVO_NEVER_FEW true and NET_VERSION 32 together)
+	constexpr bool EVO_NEVER_FEW = false;
+	if (EVO_NEVER_FEW && a.format == 2)
+		for (const auto &[off, was, next_is] : {std::tuple<uint32_t, uint16_t, uint16_t>{0x3A9CAu, 0xE103, 0x3817}, {0x3A9D2u, 0xE109, 0x3817}, {0x481EEu, 0xE109, 0x3217}})
+		{
+			uint16_t w, next;
+			memcpy(&w, r + off, 2);
+			memcpy(&next, r + off + 2, 2);
+			if (w == was && next == next_is) { const uint16_t all = 0xE1FF; ram_set(board, off, &all, 2); }
 		}
 	// The panel's plays (カード残): the games played, all of them, not the card's 9 bits (510 at most). The panel reads
 	// the card's copy, a 16-bit word (card_images +0x12), capped at 999 by its routine (the mov.w's word at

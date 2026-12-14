@@ -275,7 +275,9 @@ Preview::~Preview()
 		d->quit = true;
 	}
 	d->cv.notify_all();
+	if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: told\n");
 	if (d->th.joinable()) d->th.join();
+	if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: its thread joined\n");
 }
 
 // Loads the version and makes the board ready to run (on the preview's own thread: a disc's image takes seconds)
@@ -314,6 +316,8 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 	x.shape = p.shape;
 	x.ren.shape = p.shape;
 	x.ren.gpu = p.gpu;
+	// (tests: VF4PLAY_TEST_PREVIEW_SDLGPU=1: a board's pictures drawn through SDL's GPU API on a Mac too, a device of its own, as Windows' and Linux's are)
+	if (getenv("VF4PLAY_TEST_PREVIEW_SDLGPU")) x.ren.sdl_gpu = true;
 	x.ren.hide_2d = true;   // (the round's name, Ready, the bars: only the 3D)
 	x.ren.async = true;     // (on the GPU: not waited for, as the player's drawing)
 	x.ren.defer = true;
@@ -408,7 +412,11 @@ bool Preview::open(const std::string &zip, std::string &)
 			return;
 		}
 		x.loop();
+		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: its loop left\n");
 		x.ren.drain();   // (nothing left for the GPU's thread to fill)
+		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: drained\n");
+		naomi2::Renderer::thread_end();   // (its lighting helpers, before the thread ends: elan_geom.cpp)
+		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: helpers ended\n");
 	});
 	return true;
 }

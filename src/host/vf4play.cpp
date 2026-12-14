@@ -1123,8 +1123,9 @@ int main(int argc, char **argv)
 	}
 #endif
 	crash_log_install();   // (a crash's report in the log: Windows)
-	if (const char *tc = getenv("VF4PLAY_TEST_CRASH"))   // (tests: the crash report itself; "stack": one that ran out; "heap": a corrupted heap's)
+	if (const char *tc = getenv("VF4PLAY_TEST_CRASH"))   // (tests: the crash report itself; "stack": one that ran out; "heap": a corrupted heap's; "exit": an exit() not the game's)
 	{
+		if (!strcmp(tc, "exit")) exit(7);
 #ifdef _WIN32
 		if (!strcmp(tc, "heap")) RaiseException(0xC0000374, EXCEPTION_NONCONTINUABLE, 0, nullptr);
 #endif
@@ -6872,7 +6873,10 @@ int main(int argc, char **argv)
 				// (the swatches' background work stopped with it: the stop below needs the preview, gone from here on, so
 				// in rc3 a Customize left within half a second of its last picture kept the swatches' board making every
 				// fighter's, through an online match too: a tester's log, 13 Dec, 4.9 GB and its match's start stalled)
-				if (swatch_book) { swatch_book->background({}, {}); swatch_background = 0; swatch_book->rest(match_on || nvram_away || online.playing()); }   // (a match: at once, its piece in hand left too)
+				// (14 Dec, a GitHub report on rc4, an i7-3770: Customize left in the middle of an offline game, the fighter's
+				// swatches a minute from made: the board worked on, the game at 8 fields a second, Windows called it hung
+				// and it was closed. The menu closed is the game played again, online or not: at once then too)
+				if (swatch_book) { swatch_book->background({}, {}); swatch_background = 0; swatch_book->rest(away || match_on || nvram_away || online.playing()); }   // (the game on again: at once, its piece in hand left too)
 				fprintf(stderr, "customize: the preview's board let go, %s (%.1f ms)\n", away ? (menu.is_open() ? "a match on" : "the menu closed") : "the menu left open, unused", double(SDL_GetTicksNS() - t0) / 1e6);
 			}
 			// (a match starting with the preview gone already, the menu closed before it: the swatches' board, still at

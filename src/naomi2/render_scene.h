@@ -171,6 +171,7 @@ struct Scene
 };
 // A scene built for the GPU's lighting, lit on the CPU (drawn there after all): its colours as light_vertex makes them
 void light_cpu(Scene &sc);
+void thread_pool_end();   // (elan_geom.cpp: this thread's lighting helpers ended, before the thread ends)
 
 // The Elan's state that lasts between frames
 struct ElanPersist

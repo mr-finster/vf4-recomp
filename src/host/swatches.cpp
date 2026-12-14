@@ -394,6 +394,8 @@ void Book::run()
 		}
 		if (resting)
 		{
+			// (said before as well as after: rc4's logs of a game that froze stop where this would be, 14 Dec)
+			fprintf(stderr, "swatches: letting the board go\n");
 			resting.reset();
 			fprintf(stderr, "swatches: the board let go, nothing asked of it%s\n", idle_ ? " for a while" : "");
 			idle_ = false;
@@ -678,6 +680,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 				size_t n = 0;
 				for (size_t i = 0; i < m.bits.size(); i++) if ((*one->texels)[i] >> 24) m.bits[i] = 1, n++;
 				const bool known = std::any_of(masks.begin(), masks.end(), [&m](const naomi2::TexMask &k) { return k.content == m.content; });
+				if (getenv("VF4PLAY_TEST_MASK_DUMP") && hair_now) fprintf(stderr, "mask %016llx %ux%u: GUESSED whole (no value alike), %zu shown, known %d\n", (unsigned long long)c1, one->w, one->h, n, int(known));
 				if (n >= 16 && !known) masks.push_back(std::move(m));
 				continue;
 			}
@@ -810,6 +813,37 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 							if (near >= 5) add.push_back({i, uint8_t(std::clamp((sum / near + 8) / 17, 1, 15) * 17)});
 						}
 					for (const auto &[i, b] : add) m.bits[i] = b;
+				}
+			}
+			// (tests: VF4PLAY_TEST_MASK_DUMP=folder: each hair mask's texture, what its pixels change by at most and its
+			// weights as pictures there, and a line of numbers)
+			if (static const char *dump = getenv("VF4PLAY_TEST_MASK_DUMP"); dump && hair_now && paired && n >= 16)
+			{
+				std::vector<uint16_t> ds;
+				size_t whole = 0, shown = 0;
+				for (size_t i = 0; i < m.bits.size(); i++) { shown += ((*one->texels)[i] >> 24) != 0; if (m.bits[i] == 1) ds.push_back(most[i]), whole++; }
+				std::sort(ds.begin(), ds.end());
+				auto pc = [&](int q) { return ds.empty() ? 0 : int(ds[std::min(ds.size() - 1, ds.size() * size_t(q) / 100)]); };
+				fprintf(stderr, "mask %016llx %ux%u: whole %zu of %zu shown (%.0f%%), paired %d, most's 10/25/50/75/90/99: %d %d %d %d %d %d\n", (unsigned long long)c1, one->w, one->h,
+				        whole, shown, shown ? 100.0 * double(whole) / double(shown) : 0.0, paired, pc(10), pc(25), pc(50), pc(75), pc(90), pc(99));
+				char nm[600];
+				snprintf(nm, sizeof nm, "%s/%016llx.ppm", dump, (unsigned long long)c1);
+				if (FILE *f = fopen(nm, "wb"))
+				{
+					fprintf(f, "P6 %d %d 255\n", W * 3, Hh);
+					for (int y = 0; y < Hh; y++)
+						for (int part = 0; part < 3; part++)
+							for (int x = 0; x < W; x++)
+							{
+								const size_t i = size_t(y * W + x);
+								const uint32_t c = (*one->texels)[i];
+								uint8_t px[3];
+								if (part == 0) px[0] = uint8_t(c), px[1] = uint8_t(c >> 8), px[2] = uint8_t(c >> 16);
+								else if (part == 1) px[0] = px[1] = px[2] = uint8_t(std::min<int>(255, most[i] / 2));
+								else px[0] = px[1] = px[2] = uint8_t(m.bits[i] == 1 ? 255 : m.bits[i]);
+								fwrite(px, 1, 3, f);
+							}
+					fclose(f);
 				}
 			}
 			// (a few: the VQ's own noise; kept from each view tried, a texture drawn in one maybe not in another)

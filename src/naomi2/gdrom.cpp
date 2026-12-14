@@ -367,9 +367,36 @@ std::vector<uint8_t> gdrom_load_game(const std::string &game_zip, std::string &e
 
 	GdDisc disc;
 	std::string chd1 = dir + set + "/" + gs->disc + ".chd", chd2 = dir + gs->disc + ".chd";
-	if (!disc.open(chd1) && !disc.open(chd2))
+	// (14 Dec, a GitHub report: "was not found" said of a file that was there, in both places, the reader's own reason
+	// dropped. A file that's there and can't be read says so, with why and its size: cut short, or not a GD-ROM's CHD)
+	std::string why1, why2;
+	if (!disc.open(chd1))
 	{
-		err = "the disc image " + std::string(gs->disc) + ".chd was not found in " + dir + set + "/ or " + dir;
+		why1 = disc.error;
+		if (!disc.open(chd2)) why2 = disc.error;
+	}
+	if (disc.tracks.empty())
+	{
+		auto there = [](const std::string &path) -> long long {   // (its size; -1 when it can't be opened at all)
+			FILE *f = fopen(path.c_str(), "rb");
+			if (!f) return -1;
+			long long n = -1;
+#ifdef _WIN32
+			if (_fseeki64(f, 0, SEEK_END) == 0) n = _ftelli64(f);
+#else
+			if (fseeko(f, 0, SEEK_END) == 0) n = (long long)ftello(f);
+#endif
+			fclose(f);
+			return n;
+		};
+		const long long n1 = there(chd1), n2 = n1 < 0 ? there(chd2) : -1;
+		// (the reader's reason without the path it starts with: "cannot open PATH: REASON", "PATH: REASON")
+		auto reason = [](const std::string &w) { const size_t c = w.rfind(": "); return c == std::string::npos ? w : w.substr(c + 2); };
+		if (n1 >= 0 || n2 >= 0)
+			err = "the disc image " + (n1 >= 0 ? chd1 : chd2) + " is there but can't be read as this game's disc (" + reason(n1 >= 0 ? why1 : why2) +
+			      "; the file is " + std::to_string((n1 >= 0 ? n1 : n2) / 1000000) + " MB). It may be an incomplete copy, or not a GD-ROM's CHD";
+		else
+			err = "the disc image " + std::string(gs->disc) + ".chd was not found in " + dir + set + "/ or " + dir;
 		return {};
 	}
 	uint8_t buf[2048], dirsec[2048] = {};

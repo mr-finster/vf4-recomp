@@ -97,6 +97,8 @@ public:
 	uint64_t tag = 0;
 	bool last_async = false;
 	void drain();
+	// (the calling thread's drawing helpers ended: called by a thread that has drawn, as the last thing before it ends)
+	static void thread_end();
 	// The GPU renderer let go (drained first), before SDL is shut down: its device is SDL's (the next frame on the
 	// GPU starts it again)
 	void release_gpu();

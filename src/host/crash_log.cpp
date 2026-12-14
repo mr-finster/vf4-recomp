@@ -103,10 +103,18 @@ void on_abort(int)
 	fflush(stderr);
 	_exit(3);
 }
+// (an exit() that isn't the game quitting, a library's or a driver's: said, as on Linux. 14 Dec, a GitHub report on
+// rc4: the log stopped after Customize with no crash line, a kind of ending none of the handlers above sees)
+volatile long quit_done = 0;
+void on_exit_unasked()
+{
+	if (!quit_done) fprintf(stderr, "exit: the program ended without the game's own quit (an exit() of a library's or a driver's, or a start that failed)\n"), fflush(stderr);
+}
 } // namespace
 
 void crash_log_install()
 {
+	atexit(on_exit_unasked);
 	SetUnhandledExceptionFilter(on_crash);
 	AddVectoredExceptionHandler(1, on_first);
 	// (no vectored continue handler: it runs only for exceptions being continued, a handled one logged as a crash then
@@ -121,6 +129,7 @@ void crash_log_install()
 	});
 }
 void crash_log_again() { SetUnhandledExceptionFilter(on_crash); }
+void crash_log_quit_done() { quit_done = 1; }
 #elif defined(__linux__)
 #include <csignal>
 #include <cstdio>
@@ -179,6 +188,6 @@ void crash_log_quit_done() { quit_done = 1; }
 void crash_log_install() {}
 void crash_log_again() {}
 #endif
-#ifndef __linux__
+#if !defined(__linux__) && !defined(_WIN32)
 void crash_log_quit_done() {}
 #endif

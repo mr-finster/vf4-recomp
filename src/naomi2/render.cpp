@@ -1803,6 +1803,8 @@ void Renderer::finish_one()
 	if (st && st->gpu) st->gpu->finish_one();
 }
 
+void Renderer::thread_end() { rend::thread_pool_end(); }
+
 void Renderer::drain()
 {
 	finish_rtt();

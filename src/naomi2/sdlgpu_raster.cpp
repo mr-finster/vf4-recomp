@@ -84,20 +84,42 @@ struct Run { u32 first, count, poly; };
 enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY };
 enum Kind { K_POLY, K_MV, K_SHADOW };
 
+// A device of a rasterizer's own, kept when the rasterizer goes and taken again by the next that wants one. Customize's
+// two boards (the preview's, the swatches') each draw on their own device, and each board let go destroyed its: on
+// Vulkan, from a thread that isn't the window's, with the game's own device drawing meanwhile. rc3's and rc4's logs
+// of a game that ended with no line at all (Windows and Linux, NVIDIA's Vulkan; Windows' own record once a hang) all
+// stop where the swatches' board was about to be let go, its "let go" line never written (14 Dec). A device with
+// its pipelines, textures and buffers released holds little; made twice at the most now, destroyed never (the
+// process's end takes them).
+std::mutex g_spare_m;
+std::vector<SDL_GPUDevice *> g_spare;
+SDL_GPUDevice *spare_device()
+{
+	std::lock_guard<std::mutex> g(g_spare_m);
+	if (g_spare.empty()) return nullptr;
+	SDL_GPUDevice *d = g_spare.back();
+	g_spare.pop_back();
+	return d;
+}
+
 class SdlGpuRaster : public GpuRaster
 {
 public:
 	~SdlGpuRaster() override
 	{
+		static const bool say = getenv("VF4_TEST_GPU_END") != nullptr;
+		if (say) fprintf(stderr, "gpu end: begin (own device %d)\n", int(own_dev));
 		if (worker.joinable())
 		{
 			drain();
+			if (say) fprintf(stderr, "gpu end: drained\n");
 			{
 				std::lock_guard<std::mutex> lk(sm);
 				stop = true;
 			}
 			scv.notify_all();
 			worker.join();
+			if (say) fprintf(stderr, "gpu end: worker joined\n");
 		}
 		if (!dev)
 		{
@@ -105,6 +127,7 @@ public:
 			return;
 		}
 		SDL_WaitForGPUIdle(dev);
+		if (say) fprintf(stderr, "gpu end: idle\n");
 		for (auto &kv : pipes) SDL_ReleaseGPUGraphicsPipeline(dev, kv.second);
 		if (resolve_pipe) SDL_ReleaseGPUGraphicsPipeline(dev, resolve_pipe);
 		if (small) SDL_ReleaseGPUTexture(dev, small);
@@ -123,7 +146,18 @@ public:
 		if (up) SDL_ReleaseGPUTransferBuffer(dev, up);
 		for (Slot &sl : slots)
 			if (sl.down) SDL_ReleaseGPUTransferBuffer(dev, sl.down);
-		if (own_dev) SDL_DestroyGPUDevice(dev);
+		if (own_dev)
+		{
+			// (kept for the next rasterizer, above; a lost one isn't worth keeping, nor safe to destroy with the game's drawing: left)
+			if (say) fprintf(stderr, "gpu end: released\n");
+			SDL_WaitForGPUIdle(dev);
+			if (say) fprintf(stderr, "gpu end: idle again\n");
+			if (!g_gpu_lost.load())
+			{
+				std::lock_guard<std::mutex> g(g_spare_m);
+				g_spare.push_back(dev);
+			}
+		}
 		if (own_video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
 	}
 
@@ -156,6 +190,7 @@ public:
 #ifdef _WIN32
 		fmts |= SDL_GPU_SHADERFORMAT_DXIL;
 #endif
+		if (!dev) dev = spare_device();   // (one a rasterizer before this left)
 		if (!dev) dev = SDL_CreateGPUDevice(fmts, getenv("VF4_GPU_DEBUG") != nullptr, nullptr);
 		if (!dev)
 		{
@@ -259,9 +294,13 @@ public:
 	bool lights() const override { return true; }
 	void drain() override
 	{
+		static const bool say = getenv("VF4_TEST_GPU_END") != nullptr;
+		if (say) fprintf(stderr, "gpu drain: %zu in flight\n", flight.size());
 		while (!flight.empty()) finish_one();
 		std::unique_lock<std::mutex> lk(sm);
+		if (say) fprintf(stderr, "gpu drain: busy %d %d %d, queue %zu, worker %d, fences %d %d %d\n", int(slots[0].busy), int(slots[1].busy), int(slots[2].busy), out_queue.size(), int(worker.joinable()), int(slots[0].fence != nullptr), int(slots[1].fence != nullptr), int(slots[2].fence != nullptr));
 		scv.wait(lk, [&] { return !slots[0].busy && !slots[1].busy && !slots[2].busy; });
+		if (say) fprintf(stderr, "gpu drain: done\n");
 	}
 
 private:
@@ -315,7 +354,10 @@ private:
 	// A picture waited for and copied out: made opaque, its sides filled, as asked
 	void copy_out(Slot &sl)
 	{
+		static const bool say = getenv("VF4_TEST_GPU_END") != nullptr;
+		if (say) fprintf(stderr, "gpu copy: waiting (fence %d)\n", int(sl.fence != nullptr));
 		SDL_WaitForGPUFences(dev, true, &sl.fence, 1);
+		if (say) fprintf(stderr, "gpu copy: its fence signalled\n");
 		SDL_ReleaseGPUFence(dev, sl.fence);
 		sl.fence = nullptr;
 		gpu_ms = (SDL_GetTicksNS() - sl.t0) / 1e6;
