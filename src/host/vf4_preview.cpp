@@ -7,6 +7,10 @@
 #include "../rec/sh4_rec.h"
 
 #include <SDL3/SDL.h>
+#include <stdlib.h>   // (__GLIBC__)
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #ifdef __APPLE__
 #include <pthread.h>
 #include <sys/qos.h>
@@ -276,8 +280,27 @@ Preview::~Preview()
 	}
 	d->cv.notify_all();
 	if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: told\n");
+	// (a board whose thread doesn't end is said, once, where the wait itself would say nothing: the freeze after
+	// Customize on Windows was this join, never returning, 14 Dec)
+	const auto joined = std::make_shared<std::atomic<bool>>(false);
+	if (d->th.joinable())
+		std::thread([joined] {
+			for (int tenths = 0; tenths < 100 && !joined->load(); tenths++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			if (!joined->load()) { fprintf(stderr, "preview end: the board's thread hasn't ended after 10 s (stuck: whatever waits for it freezes too)\n"); fflush(stderr); }
+		}).detach();
 	if (d->th.joinable()) d->th.join();
+	joined->store(true);
 	if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: its thread joined\n");
+#ifdef __GLIBC__
+	// (Linux: what a board held, freed here, stayed the program's: glibc keeps a thread's freed memory for that thread's
+	// heap, and each board is a new thread. Six visits to Customize took rc5 to 7.4 GB and an 8 GB machine ended the
+	// program, 15 Dec; the Mac and Windows give it back themselves. VF4PLAY_NO_HEAP_TRIM=1: kept, as before)
+	if (!getenv("VF4PLAY_NO_HEAP_TRIM"))
+	{
+		d.reset();
+		malloc_trim(0);
+	}
+#endif
 }
 
 // Loads the version and makes the board ready to run (on the preview's own thread: a disc's image takes seconds)
@@ -415,7 +438,9 @@ bool Preview::open(const std::string &zip, std::string &)
 		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: its loop left\n");
 		x.ren.drain();   // (nothing left for the GPU's thread to fill)
 		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: drained\n");
-		naomi2::Renderer::thread_end();   // (its lighting helpers, before the thread ends: elan_geom.cpp)
+		// (tests: VF4PLAY_TEST_NO_THREAD_END=1: left to the thread's own end, as rc4: the Windows Customize check's canary,
+		// which must then find a board that never ends)
+		if (!getenv("VF4PLAY_TEST_NO_THREAD_END")) naomi2::Renderer::thread_end();   // (its lighting helpers, before the thread ends: elan_geom.cpp)
 		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: helpers ended\n");
 	});
 	return true;

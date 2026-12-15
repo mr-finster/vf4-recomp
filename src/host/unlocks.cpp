@@ -265,6 +265,9 @@ Earned played(Fighter &f, int fighter, bool won, bool vs_person, const std::arra
 	Earned e;
 	e.fighter = fighter;
 	e.rank_was = rank_of(f.points);
+	// (from 1st dan on nothing from the computer, won or lost, as at the arcade (GitHub issue 8; the owner, 15 Dec): its
+	// wins bring items still)
+	if (!vs_person && e.rank_was >= FIRST_DAN) ranked = false;
 	if (won)
 	{
 		f.wins++;

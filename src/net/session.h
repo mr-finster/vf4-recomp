@@ -321,6 +321,8 @@ private:
 	int floor_ping = 0;   // (what the ping wanted then)
 	int target = -1;  // (raising to: a frame at a time)
 	uint32_t stepped_at = 0;
+	bool tight = false;       // (the other PC can run one frame again in a step at the most: want())
+	double tight_since = -1;
 };
 
 } // namespace vfnet

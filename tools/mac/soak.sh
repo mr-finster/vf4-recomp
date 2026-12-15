@@ -6,10 +6,26 @@
 #
 #   tools/mac/soak.sh ROMS OUT [MINUTES] [GAME]
 #
-# PASSED when the game is still running at the end, quits cleanly, and the memory at rest (the least in the 40 s before each
-# Customize) in the last third of the sitting is no more than CLIMB_MB (400) over the first third's.
+# PASSED when the game is still running at the end, quits cleanly, and the memory at rest in the last third of the sitting
+# is no more than CLIMB_MB (300) over the first third's (the middle reading of each). At rest: the least between a close of
+# Customize's and its next board, none of its boards alive.
+#   tools/mac/soak.sh --judge LOG        (a log already made, judged again)
 set -u
-ROMS=${1:?the roms folder}; OUT=${2:?the output folder}; MIN=${3:-30}; G=${4:-vf4tuned}; CLIMB_MB=${CLIMB_MB:-400}
+CLIMB_MB=${CLIMB_MB:-300}
+# (none of its boards alive: until 16 Dec the 40 s before each use were read, and from 15 Dec the swatches are made ahead
+# in just those, a board alive: 3 GB for 2, and a climb of 457 MB that was two scenes'. The middle one and not the mean:
+# what a scene holds for a while comes and goes by a GB, and takes one reading with it)
+judge() {
+  awk -v lim="$CLIMB_MB" '/^memory:/{m=$2+0; if(on&&(!low||m<low))low=m; next}
+    /the preview.s board let go/{closed=1; next}
+    /swatches: the board let go/{if(closed){on=1; low=0; closed=0}; next}
+    /made ahead, the game left alone/||/^customize:/||/fighter .* made in/{if(on&&low)a[++n]=low; on=0; low=0}
+    function mid(b,t,  i,j,x,v){for(i=1;i<=t;i++)v[i]=a[b+i]; for(i=1;i<=t;i++)for(j=i+1;j<=t;j++)if(v[j]<v[i]){x=v[i];v[i]=v[j];v[j]=x}; return v[int((t+1)/2)]}
+    END{if(on&&low)a[++n]=low; t=int(n/3); for(i=1;i<=n;i++)s=s" "a[i]; print "memory at rest after each of "n" uses of Customize, MB:"s
+      if(t<1){print "too few uses to judge"; exit 1}
+      f=mid(0,t); l=mid(n-t,t); print "the first third\047s "f" MB, the last third\047s "l" MB: "l-f" MB over (at most "lim")"; exit !(l-f<=lim)}' "$1"; }
+[ "${1:-}" = --judge ] && { judge "$2"; exit; }
+ROMS=${1:?the roms folder}; OUT=${2:?the output folder}; MIN=${3:-30}; G=${4:-vf4tuned}
 B="$(cd "$(dirname "$0")/../.." && pwd)/build/bin/vf4play"
 rm -rf "$OUT"; mkdir -p "$OUT"; printf 'roms = %s/\n' "$ROMS" > "$OUT/settings.ini"
 N=$(( (MIN * 60 - 60) / 150 )); [ $N -lt 3 ] && N=3
@@ -21,13 +37,7 @@ END=$((40 + N * 150 + 20))
 alive=1; for i in $(seq 1 $((END + 90))); do kill -0 $P 2>/dev/null || { alive=0; break; }; sleep 1; done
 [ $alive = 1 ] && kill $P 2>/dev/null; wait $P 2>/dev/null
 grep -a "^memory:" "$OUT/log.txt" | awk '{print $2}' > "$OUT/memory.txt"
-# (the least of the 40 s before each use: what a scene holds for a while comes and goes by hundreds of MB, and one
-# reading took a scene's for a climb, 13 Dec; what's never given back lifts the least too)
-# (from the second use on: the first is 30 s in, the game still starting, a reading far under every other)
-rest=""; for i in $(seq 1 $((N - 1))); do e=$((30 + i * 150)); b=$((e > 40 ? e - 40 : 1)); v=$(sed -n "${b},${e}p" "$OUT/memory.txt" | sort -n | head -1); [ -n "$v" ] && rest="$rest $v"; done
-echo "memory at rest before each use of Customize from the second of $N, MB:$rest"
-r=$(echo $rest | tr ' ' '\n' | awk '{a[NR]=$1} END{n=NR; t=int(n/3); if(t<1)t=1; for(i=1;i<=t;i++) f+=a[i]; for(i=n-t+1;i<=n;i++) l+=a[i]; printf "%d %d %d", f/t, l/t, l/t-f/t}')
-set -- $r; first=${1:-0}; last=${2:-0}; climb=${3:-99999}
+judge "$OUT/log.txt"; level=$?
 quit=$(grep -ac 'quitting: done' "$OUT/log.txt"); crash=$(grep -ac '^crash' "$OUT/log.txt"); let_go=$(grep -ac "board let go" "$OUT/log.txt")
-echo "the first third's $first MB, the last third's $last MB: $climb MB over; $let_go boards let go; clean quits $quit; crash lines $crash; the most in the sitting $(sort -n "$OUT/memory.txt" | tail -1) MB"
-if [ "$quit" = 1 ] && [ "$crash" = 0 ] && [ "$climb" -le "$CLIMB_MB" ] && [ "$first" -gt 0 ]; then echo "SOAK PASSED ($MIN minutes)"; else echo "SOAK FAILED (the log in $OUT)"; exit 1; fi
+echo "$let_go boards let go; clean quits $quit; crash lines $crash; the most in the sitting $(sort -n "$OUT/memory.txt" | tail -1) MB"
+if [ "$quit" = 1 ] && [ "$crash" = 0 ] && [ "$level" = 0 ]; then echo "SOAK PASSED ($MIN minutes)"; else echo "SOAK FAILED (the log in $OUT)"; exit 1; fi

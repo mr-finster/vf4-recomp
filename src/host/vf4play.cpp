@@ -76,7 +76,11 @@ static constexpr const char *UPDATE_REPO = "vf4-recomp";
 #define pclose _pclose
 #else
 #include <pthread.h>
+#include <stdlib.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -882,6 +886,40 @@ void draw_spinner(SDL_Renderer *r, float cx, float cy, float radius, float width
 // the window recorded to a video from one frame to another, VF4PLAY_RECORD="600:1800:out.mp4" (with ffmpeg, at the
 // pictures' own times, 30 a second or VF4PLAY_RECORD_FPS, 1280 wide or VF4PLAY_RECORD_W), VF4PLAY_SIZE="960x540" the window's size first, VF4PLAY_PREVIEW_SCALE=9 Customize's picture
 // drawn at 9 x 480 lines (made smaller to the window: antialiased)
+// A freeze said in the log. A game that stops responding ends with no line of its own: the crash report never runs
+// (nothing crashed), and the player closes it from the task manager. rc3's and rc4's "crashes after Customize" on
+// Windows were that, read for two days as crashes because their logs just stopped (14 Dec). The window's thread counts
+// each time round its loop; a watcher says when it hasn't for FROZEN_S seconds, once, and when it's back.
+std::atomic<uint64_t> g_main_beat{0};
+std::atomic<bool> g_main_quitting{false};
+void freeze_watch()
+{
+	constexpr int FROZEN_S = 8;
+	std::thread([] {
+		uint64_t seen = 0;
+		int still = 0;
+		bool said = false;
+		for (;;)
+		{
+			std::this_thread::sleep_for(std::chrono::seconds(1));
+			if (g_main_quitting) return;
+			const uint64_t now = g_main_beat.load();
+			if (now != seen)
+			{
+				if (said) fprintf(stderr, "freeze: over, the window's thread is round again after %d s\n", still);
+				seen = now, still = 0, said = false;
+				continue;
+			}
+			if (!now) continue;   // (not at its loop yet: the start, its dialogs)
+			if (++still == FROZEN_S && !said)
+			{
+				said = true;
+				fprintf(stderr, "freeze: the window's thread hasn't come round its loop for %d s: the game isn't responding (a system dialog left open, or the window held while it's moved or sized, does this too)\n", FROZEN_S);
+				fflush(stderr);
+			}
+		}
+	}).detach();
+}
 struct TestEvent { uint64_t at; std::string what; uint64_t until = 0; };   // (until: a key held to that frame)
 std::vector<TestEvent> test_list(const char *env)
 {
@@ -997,6 +1035,11 @@ static int draws_3d(SDL_GPUDevice *gd)
 
 int main(int argc, char **argv)
 {
+#ifdef __GLIBC__
+	// (Linux: a machine's big pieces, its RAM and kept states, mapped each on its own and given back when freed. glibc
+	// raises this size by itself as such pieces are freed, up to 32 MB, and then keeps them: vf4_preview.cpp's end)
+	if (!getenv("VF4PLAY_NO_HEAP_TRIM")) mallopt(M_MMAP_THRESHOLD, 1 << 20);
+#endif
 	std::string game_arg;
 	int quit_after = 0;      // fields; for tests with SDL's dummy drivers
 	bool mute = false;
@@ -2243,6 +2286,9 @@ int main(int argc, char **argv)
 	std::atomic<bool> drawer_done{false}, core_done{false};
 	struct Done { std::atomic<bool> &d; ~Done() { d = true; } };
 	std::thread drawer([&] {
+		// (its lighting helpers ended by the thread itself as it leaves, not by a thread_local's destructor: elan_geom.cpp,
+		// the freeze after Customize on Windows, 14 Dec. Declared first: gone last, after the thread's said it's done)
+		struct HelpersEnd { ~HelpersEnd() { naomi2::Renderer::thread_end(); } } helpers_end;
 		Done said{drawer_done};
 		static const bool slow_log = getenv("VF4PLAY_TEST_LOG") != nullptr;
 		interactive();
@@ -2879,6 +2925,7 @@ int main(int argc, char **argv)
 		});
 	}
 #endif
+	freeze_watch();
 	std::thread core([&] {
 #if defined(__APPLE__) && defined(__aarch64__)
 		core_port = mach_thread_self();
@@ -3704,6 +3751,7 @@ int main(int argc, char **argv)
 	std::unique_ptr<swatches::Book> swatch_book;   // (the color chips' swatches: a small board of their own, when first asked)
 	std::string swatch_zip;                        // (the version it's for)
 	uint64_t swatch_done = 0;
+	uint64_t input_at = SDL_GetTicks();           // (the last thing pressed)
 	uint64_t swatch_background = 0;               // (when its background work was given, Customize shown: 0 none)
 	// (read as the game starts, not only with Customize: its cache holds the parts' colours as made and the hair and
 	// eye masks own colours need in a match; reading it starts no board, swatches are only made when asked for)
@@ -3723,14 +3771,9 @@ int main(int argc, char **argv)
 	cu.items = [&](int f, int place) { return preview ? preview->items(f, place) : vf4_custom_items(*board, f, place); };
 	cu.items_not_on = [&](int f, int c) { return preview ? preview->items_not_on(f, c) : vf4_items_not_on(*board, f, c); };
 	cu.changed = [&] { cfg_dirty = true; looks_dirty = true; share_looks(); };
-	cu.show = [&](int f, int c, const Vf4Look &l) {
-		if (preview) preview->want(f, c, l);
-		swatches::Set warm;
-		if (swatch_book) swatch_book->get(f, c, warm);   // (asked for as the fighter's shown: ready by the colors, often)
-		if (swatch_book && (l.hair_rgb || l.eye_rgb)) swatch_book->want_under(f, c, l);   // (own hair or eyes under its items: their masks)
-		// and meanwhile, while nothing's asked for: the masks of every saved look worn with own hair or eyes (for its
-		// matches), then the fighters nearest this one on the screen, this costume then the other
-		if (!swatch_book) return;
+	// What the swatches' board makes while nothing's asked for: the masks of every saved look worn with own hair or eyes
+	// (for its matches), then the fighters nearest one (f) on the screen, its costume c then the other
+	auto swatch_rest_of = [&](int f, int c) {
 		std::vector<std::pair<int, int>> unders;
 		for (const looks::Profile &pr : book.profiles)
 			for (int g = 0; g < VF4_FIGHTERS; g++)
@@ -3749,6 +3792,15 @@ int main(int argc, char **argv)
 				for (int s : {i + d, i - d})
 					if (int g = order[size_t(((s % n) + n) % n)] * 2 + k; std::find(keys.begin(), keys.end(), g) == keys.end()) keys.push_back(g);
 		swatch_book->background(std::move(keys), std::move(unders));
+	};
+	cu.show = [&](int f, int c, const Vf4Look &l) {
+		if (preview) preview->want(f, c, l);
+		swatches::Set warm;
+		if (swatch_book) swatch_book->get(f, c, warm);   // (asked for as the fighter's shown: ready by the colors, often)
+		if (swatch_book && (l.hair_rgb || l.eye_rgb)) swatch_book->want_under(f, c, l);   // (own hair or eyes under its items: their masks)
+		// and meanwhile the others (swatch_rest_of)
+		if (!swatch_book) return;
+		swatch_rest_of(f, c);
 		swatch_background = std::max<uint64_t>(SDL_GetTicks(), 1);
 	};
 	cu.swatch = [&](int f, int c, swatches::Set &set) { return swatch_book && swatch_book->get(f, c, set); };
@@ -4915,7 +4967,8 @@ int main(int argc, char **argv)
 		}
 		start_preview();   // (Customize's fighter, booted unseen while the menu's open: ready, or nearly, when it's chosen)
 		ensure_swatches();
-		if (swatch_book) swatch_book->warm();   // (and the color swatches' board, so its first fighter waits no boot)
+		// (not the color swatches' board: it booted with every opening of the menu, 1.3 GB, Customize wanted or not, till
+		// 15 Dec. Customize asks for it when it has swatches to make)
 		p.items.push_back({tr::M_RESUME, tr::M_RESUME_HELP, {}, {}, [&] { menu.close(); sync_sound(); }});
 		p.items.push_back({tr::P_DISPLAY, tr::M_DISPLAY_HELP, {}, {}, [&] { menu.push(display_page()); }});
 		p.items.push_back({tr::P_SOUND, tr::M_SOUND_HELP, {}, {}, [&] { menu.push(sound_page()); }});
@@ -5169,7 +5222,10 @@ int main(int argc, char **argv)
 		menu.set_net("", 0);
 	};
 	// back to playing alone, from the boot, with this player's own EEPROM and battery RAM
-	auto end_match = [&] {
+	// (room_solo: a room's holder alone at its table, nobody to play: back to their own game without leaving the room,
+	// the Online page not opened and the kept boots kept for the next challenger's match)
+	bool room_solo = false;
+	auto end_match = [&](bool in_room = false) {
 		park_core();
 		const bool reopen = match_on || nvram_away;
 		if (match_on) fprintf(stderr, "online: the match ended; back to playing alone\n");
@@ -5189,7 +5245,7 @@ int main(int argc, char **argv)
 				nvram_away = false;
 				online.adapter.own_eeprom = online.adapter.own_sram = nullptr;
 			}
-			online.adapter.forget_boots();   // (online left: the kept boots' memory back)
+			if (!in_room) online.adapter.forget_boots();   // (online left: the kept boots' memory back)
 			u8 ee[128], sr[sizeof board->sram];
 			memcpy(ee, board->maple.eeprom, sizeof ee);
 			memcpy(sr, board->sram, sizeof sr);
@@ -5215,7 +5271,7 @@ int main(int argc, char **argv)
 		}
 		menu.set_title(tr::TITLE_PAUSED);
 		unpark_core();
-		if (reopen && menu.ready())   // back on the Online page: what ended the match, and the same again a press away
+		if (reopen && menu.ready() && !in_room)   // back on the Online page: what ended the match, and the same again a press away
 		{
 			if (menu.is_open()) menu.close();
 			menu.open(main_page());
@@ -5333,7 +5389,10 @@ int main(int argc, char **argv)
 			// (in a room, none of its matches played or watched here now (between seats, connecting, waiting for the next to
 			// watch): the board stays still on its last picture, nothing of the player's reaching it. Run alone it played on
 			// from the match before, and a Start began a match of its own there: a match the lobby never seated)
-			else if (!match_on && !online.playing()) {
+			// (15 Dec, shang: but alone at the table, nobody to play or watch, the player's own game meanwhile, as a Quick
+			// match's wait has it: room_solo, set below once they've been alone a moment. Its Start begins nothing the
+			// lobby knows of: an offline game of their own, dropped when a challenger's seat begins)
+			else if (!match_on && !online.playing() && !room_solo) {
 				bool stopped;
 				{
 					std::lock_guard<std::mutex> lk(mtx);
@@ -5364,6 +5423,28 @@ int main(int argc, char **argv)
 			const RoomMember *im = online.room2();
 			const bool idle = online.in_room2() && online.phase() == Online::Phase::off && im && im->have_state;
 			const bool alone = idle && im->pos == 0 && (im->has_a != im->has_b);   // (at the table, nobody to play)
+			// (their own game while they wait: after 3 s alone with nobody in the line (a challenger on the way would find
+			// the board a moment into a boot), not with the menu open, a seat starting or a match being watched.
+			// VF4PLAY_NO_ROOM_SOLO=1: as before, the room's page and the board still)
+			static const bool no_room_solo = getenv("VF4PLAY_NO_ROOM_SOLO") != nullptr;
+			const bool solo_ok = alone && !no_room_solo && im->line.empty() && !online.starting() && !online.watching() && !online.playing() && !match_on;
+			if (room_solo && !solo_ok) {
+				room_solo = false;
+				fprintf(stderr, "online: Rooms 2: no longer alone at the table: the player's own game set aside\n");
+			} else if (!room_solo && solo_ok && idle_since && SDL_GetTicks() - idle_since > 3000 && !menu.is_open()) {
+				room_solo = true;
+				fprintf(stderr, "online: Rooms 2: alone at the table: the player's own game meanwhile%s\n", nvram_away ? " (from its start)" : "");
+				menu.hide_versus();
+				if (nvram_away) end_match(true);
+				else {
+					bool stopped;
+					{
+						std::lock_guard<std::mutex> lk(mtx);
+						stopped = park;
+					}
+					if (stopped) unpark_core();
+				}
+			}
 			if (!idle) {
 				if (idle_opened && menu.is_open() && menu.depth() <= 2 && menu.top_name() == tr::P_ONLINE.c_str() && !menu.capturing() &&
 				    (online.watching() || online.starting() || online.playing())) menu.close();
@@ -5371,7 +5452,7 @@ int main(int argc, char **argv)
 				idle_paged = idle_opened = idle_pushed = false;
 			} else {
 				if (!idle_since) idle_since = SDL_GetTicks();
-				if (!idle_paged && alone && nvram_away && SDL_GetTicks() - idle_since > 3000 && menu.ready()) {
+				if (!idle_paged && alone && nvram_away && no_room_solo && SDL_GetTicks() - idle_since > 3000 && menu.ready()) {
 					idle_paged = true;
 					if (!menu.is_open()) {
 						idle_opened = idle_pushed = true;
@@ -5389,7 +5470,7 @@ int main(int argc, char **argv)
 					menu.push(online_page());
 					online_menu::room2_start_on_leave = false;
 				}
-				if (!menu.is_open()) {
+				if (!menu.is_open() && !room_solo) {
 					// ("Your turn, connecting" only while the lobby seats this table's pair (CONNECTING): just after a match is
 					// decided its state still has the two at the table (DECIDED, READY), the loser too, till the next pair's is in)
 					const bool two = im->has_a && im->has_b, seated = two && im->pos == 0 && im->phase == "CONNECTING";
@@ -5491,6 +5572,8 @@ int main(int argc, char **argv)
 				: online.phase() == Online::Phase::hosting && !online.by_code()
 				? tr::fill(tr::LINE_HOSTING_AT, {{"address", online.local_address().empty() ? std::string(tr::LINE_NO_NETWORK) : online.local_address()}}) + "   " + online.status()
 				: online.status();
+		if (room_solo && !menu.is_open())   // (a room's lone holder playing meanwhile: still waiting, and the room's code)
+			line = std::string(tr::ROOM2_WAITING) + "   " + tr::fill(tr::ROOM2_CODE, {{"code", online.room_code()}}) + "  \xC2\xB7  " + std::string(tr::ROOM2_IDLE_HINT);
 		static game_menu::net_cells cells;
 		static uint64_t cells_at = 0;
 		static bool had_cells = false;
@@ -5710,6 +5793,7 @@ int main(int argc, char **argv)
 		// (VF4PLAY_LOCKSTEP, for recordings: a 60th of a second each pass, whatever the pass took, so a slow 4K run records
 		// every frame at its own time; the game's fields one a pass, each waited for)
 		static const bool lockstep = getenv("VF4PLAY_LOCKSTEP") != nullptr;
+		g_main_beat++;   // (freeze_watch)
 		const uint64_t test_now = lockstep ? frame * 1000 / 60 : test_ms ? uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(clk::now() - test_t0).count()) : frame;
 		auto crossed = [&](uint64_t x) { return test_was < x && x <= test_now; };
 		for (const auto &t : test_keys)
@@ -5804,6 +5888,8 @@ int main(int argc, char **argv)
 		SDL_Event e;
 		while (SDL_PollEvent(&e))
 		{
+			if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ||
+			    (e.type == SDL_EVENT_JOYSTICK_HAT_MOTION) || (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && std::abs(int(e.gaxis.value)) > 12000)) input_at = SDL_GetTicks();   // (the swatches made ahead stop: below)
 			if (e.type == SDL_EVENT_QUIT) { fprintf(stderr, "the window was closed (quit event)\n"); running = false; continue; }
 			// (a Mac's open-URL event, as SDL gives it: a link from the web, the game running or just started by it)
 			if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && links::is_link(e.drop.data)) arg_link = std::string(e.drop.data).substr(0, 64);
@@ -6702,6 +6788,19 @@ int main(int argc, char **argv)
 						}
 						bits |= held;
 					}
+					// (VF4PLAY_ROOM2_WINNER_HOLD=PKG: this player's input once a round's fight is over (the KO, the replay, the
+					// win pose), these held: which win pose comes; each phase of the fight said)
+					if (static const char *const winner_hold = getenv("VF4PLAY_ROOM2_WINNER_HOLD"); winner_hold && board)
+					{
+						const uint32_t phase = vf4_fight_phase(*board);
+						static uint32_t phase_was = ~0u;
+						if (phase != phase_was) phase_was = phase, fprintf(stderr, "test: fight phase %u at %llu ms\n", phase, (unsigned long long)SDL_GetTicks());
+						if (phase >= 12 && phase <= 15)
+						{
+							bits = 0;
+							for (const char *b = winner_hold; *b; b++) bits |= *b == 'P' ? vf4net::PUNCH : *b == 'K' ? vf4net::KICK : *b == 'G' ? vf4net::GUARD : 0;
+						}
+					}
 				}
 				static const bool room2_spam = getenv("VF4PLAY_ROOM2_SPAM_START") != nullptr;
 				if (room2_spam && online.in_room2() && fields % 10 < 3) bits |= vf4net::START_BUTTON;
@@ -6885,6 +6984,50 @@ int main(int argc, char **argv)
 			const bool in_match = match_on || nvram_away || online.playing();
 			if (in_match && !in_match_was && swatch_book && !no_rest) swatch_book->rest(true);
 			in_match_was = in_match;
+		}
+		// The swatches made ahead of time (15 Dec, the owner: Customize was 5.5 GB the first time a fighter was opened, its
+		// swatches' board beside the preview's): every fighter's, while nothing has been pressed for a minute (the
+		// attract, the game left alone), so that Customize finds them in the file and boots no board for them. Not with
+		// the menu open (the preview's board is there then: the two together are the peak this is to spare), nor with
+		// anything online, nor under 8 GB of RAM. Any input stops it at once, the piece in hand left; and a PC that can't
+		// hold the game's rate beside it stops for the sitting. VF4PLAY_NO_SWATCH_AHEAD=1: never;
+		// VF4PLAY_TEST_AHEAD_S=N: the minute's length.
+		{
+			static const bool never = getenv("VF4PLAY_NO_SWATCH_AHEAD") != nullptr || SDL_GetSystemRAM() < 7500;
+			static const uint64_t alone_ms = getenv("VF4PLAY_TEST_AHEAD_S") ? uint64_t(atoi(getenv("VF4PLAY_TEST_AHEAD_S"))) * 1000 : 60000;
+			static bool ahead = false, gave_up = false, all = false;
+			static uint64_t ahead_since = 0, rate_at = 0;
+			static long long rate_field = 0;
+			const uint64_t tn = SDL_GetTicks();
+			const bool want = !never && !gave_up && !booting && !match_on && !nvram_away && !menu.is_open() && online.phase() == Online::Phase::off &&
+			                  !online.in_room2() && !online.playing() && tn - input_at > alone_ms;
+			if (want && !ahead)
+			{
+				ensure_swatches();
+				if (swatch_book && !all && !(all = swatch_book->all_made()))
+				{
+					fprintf(stderr, "swatches: made ahead, the game left alone\n");
+					swatch_rest_of(customise::fighter_order().front(), 0);
+					ahead = true, ahead_since = rate_at = tn, rate_field = a_field.load();
+				}
+			}
+			else if (ahead && !want)
+			{
+				ahead = false;
+				if (swatch_book) { swatch_book->background({}, {}); swatch_book->rest(true); }   // (at once, the piece in hand left)
+				fprintf(stderr, "swatches: made ahead no more after %llu s\n", (unsigned long long)((tn - ahead_since) / 1000));
+			}
+			else if (ahead && tn - rate_at > 5000)
+			{
+				const double rate = double(a_field.load() - rate_field) * 1000.0 / double(tn - rate_at);
+				if (!p_paused && rate < 54 && tn - ahead_since > 20000)
+				{
+					gave_up = true;   // (and stopped at the next turn)
+					fprintf(stderr, "swatches: made ahead no more this sitting: the game at %.1f fields a second beside it\n", rate);
+				}
+				rate_at = tn, rate_field = a_field.load();
+			}
+			if (ahead && swatch_book && (all = swatch_book->all_made())) { ahead = false; fprintf(stderr, "swatches: every fighter's made\n"); }
 		}
 		if (preview && SDL_GetTicks() - preview_drawn > 500)   // (Customise's screen not shown)
 		{
@@ -7297,6 +7440,7 @@ int main(int argc, char **argv)
 
 	if (getenv("VF4PLAY_TEST_CARDS_SAY"))   // (tests: the card readers as the game left them)
 		fprintf(stderr, "(test) cards: in %d %d, held %d %d\n", board->maple.card[0].inserted, board->maple.card[1].inserted, board->maple.card[0].locked, board->maple.card[1].locked);
+	g_main_quitting = true;   // (freeze_watch: quitting isn't a freeze)
 	fprintf(stderr, "quitting\n");   // (the log's last lines say how far quitting got: for reports of a game that won't close)
 	crash_log_again();   // (a crash while quitting reported: two testers' logs end at "the threads told" with none)
 	// (each step said as it's done: a report of a quit that hangs or crashes says where; 1 Dec, Windows, in a match)

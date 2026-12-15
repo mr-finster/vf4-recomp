@@ -28,7 +28,7 @@ constexpr int MOVES_RANK = FIRST_KYU;  // and its change moves' option 2
 struct Fighter
 {
 	// rank points: a match won against the computer 1, against a person 2; one lost at a dan rank -1 (never below the
-	// rank's start: no one's taken down a rank)
+	// rank's start: no one's taken down a rank). From 1st dan on only matches against people count
 	int points = 0;
 	int wins = 0, losses = 0;
 	std::bitset<256> owned;   // (the items earned, by their number in the fighter's list)

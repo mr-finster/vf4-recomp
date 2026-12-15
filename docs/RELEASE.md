@@ -35,7 +35,27 @@ because the online checks only asked whether the two sides agreed, not whether w
 3d. **`tools/mac/budgets.sh ROMS OUT`**: numbers with limits, not opinions: Customize's memory, each version's
    loudness in a fight, the rollback stress's step, the start's worst step and memory.
 3e. **`tools/mac/soak.sh ROMS OUT 30`**: half an hour's play with Customize opened every few minutes: no crash, and
-   the memory at the end no more than 400 MB over the start's.
+   the memory with none of Customize's boards alive no more than 300 MB over the start's. (`--judge LOG` reads a log
+   again.)
+3f. **`tools/win/customize-cycle.sh PACKAGE.zip ROMS OUT`**, on the Windows package to be released, under Wine, and
+   again with `canary` (the fix taken out: it must fail). Customize opened and closed six times, the game played on
+   between: every board let go, no freeze, a clean quit. "CUSTOMIZE CYCLE PASSED" and the canary failing, or no
+   release. (rc3 and rc4 froze on Windows after Customize; every Customize check until then had run the Mac's build.)
+   And **`tools/linux/customize-cycle.sh PACKAGE.tar.gz ROMS OUT [IMAGE] [PLATFORM]`** on each Linux package, in
+   Docker (software GL: the program's own part, not a driver's). It holds the memory to a limit too (rc5 and before kept
+   what each visit freed: 7.4 GB): once as it is, once with `AHEAD=1` (the swatches made ahead), and `NO_TRIM=1` must
+   fail. OUT in a folder Docker sees.
+   And **`tools/mac/customize-late-done.sh ROMS OUT`**: a board ended while its last picture is being told of, both ways
+   of drawing, and its canaries crashing.
+   And **`tools/release/check-lobby.sh`** on all four packages: the lobby's address is in each. Every Linux package to
+   rc5 had none (Docker can't follow the link .lobby-url is), so no rooms and no Quick match, and every check passed,
+   each naming a staging lobby of its own. And **`VF4_TEST_LOBBY=... tools/linux/room.sh PACKAGE.tar.gz ROMS OUT
+   [IMAGE] [PLATFORM]`** on each Linux package: it makes a room, the Mac's build enters, two matches in step.
+3g. **`VF4_TEST_LOBBY=... tools/mac/room-solo.sh ROMS OUT`**, and again with `canary`: a room's holder alone at the
+   table gets their own game back at the game's rate, twice (before a first match and after one), and each
+   challenger's match still begins. "ROOM SOLO PASSED" and the canary failing. And
+   **`tools/test/one-costume-items.sh GAME.zip OUT`** on Final Tuned, Evolution and the first VF4. And
+   **`tools/mac/room-repick.sh ROMS OUT`** plain, with `PING_MS=120`, on `vf4evo` and `vf4` too, and `off` (the control).
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder
@@ -45,6 +65,24 @@ because the online checks only asked whether the two sides agreed, not whether w
 6. **What a check asserts.** A check that only compares two things with each other (two players, two runs) also
    needs one thing that says the result is right: a value read back, or a picture looked at. When a bug gets past
    the checks, the fix isn't done until a check fails without it (the battery's canary is that for rc2's).
+
+7. **Every platform's package, through what players do in it.** Starting a package and letting it play proves it
+   starts. Each package (Windows under Wine, both Linux ones in Docker, the Mac's) is also taken through the menus'
+   heavy places before a release: Customize opened, a fighter changed, closed, the game played on, a clean quit. The
+   Mac's build is not the others': its boards draw through another rasterizer, its threads end by other rules, its
+   memory is counted another way. A feature checked only on the Mac is not checked for Windows or Linux.
+8. **A tester's fault is fixed when it's been seen here and then seen gone.** Before a fix is called a fix in the
+   notes: the fault reproduced on the reporter's platform (Wine for Windows, Docker for Linux), then gone with the
+   change, and a check that fails without it (6). Where that can't be done, the notes say "should fix, not
+   confirmed" and the reporter is asked. One real cause found (rc4: Customize's memory) is not all of them: a log
+   that fits the cause loosely is not evidence it was that.
+9. **A log that just stops is not a crash until something says so.** No crash line means unknown: a freeze, a kill,
+   an exit. Ask first whether the game froze or vanished, and on Windows for the Event Viewer's entry (Application
+   Hang 1002 is a freeze, Application Error 1000 a crash with its module). The game says a freeze itself since rc5's
+   successor ("freeze:" in log.txt, vf4play.cpp's freeze_watch), and a board's thread that doesn't end.
+10. **Where one thread waits for another to end, the wait is watched.** A join in a destructor that runs as a
+   thread or the program is taken down (a thread_local's, a static's) is not allowed: on Windows it never returns.
+   Helpers are ended by their owner, by name, before it ends (Renderer::thread_end).
 
 ## 1. The code
 

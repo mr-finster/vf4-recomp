@@ -2309,7 +2309,7 @@ void Online::begin_match(const std::string &who)
 	round_ends_seen = 0;
 	round_end_frame = 0;
 	both_in = false;
-	r2_in_seen = 0;   // (a seat that ended before both were in (a drop at the select) left its players seen in: the next seat's
+	r2_in_seen = 0; r2_in_clear = false;   // (a seat that ended before both were in (a drop at the select) left its players seen in: the next seat's
 	r2_auto_tap = 0;  // holder then never pressed in, the challenger's Start held back for good: an attract for 90 s)
 	score_conf = {};
 	conf_fed = 0;
@@ -2324,6 +2324,9 @@ void Online::begin_match(const std::string &who)
 	out_from[0] = out_from[1] = SIZE_MAX;
 	in_before = 0;
 	decided_in = 3;
+	r2_repick_want = r2_repick_seen = false;
+	r2_repick_scan = r2_repick_frame = 0;
+	r2_repick_at = 0;
 	held_before = 0;
 	select_off_from = UINT32_MAX;
 	select_was = -1;
@@ -2614,6 +2617,17 @@ bool Online::step(uint16_t input)
 		if (r2_could) { input = uint16_t(input | vf4net::START_BUTTON); r2_late_give = 2; }
 		r2_late_wait = 0;
 	}
+	// (15 Dec: the room's Winner may change character On, nobody READY: the two play on, and the arcade's rematch would put
+	// the loser at a select with the winner kept in. The beaten player's Start is kept out of the game from the deciding
+	// KO and noted instead: once the lobby has the play-on (PLAYING n+1), the same seat starts again cold, both at the
+	// select (room2_repick). VF3 lets the Start in and catches the loser before they're back in; here they're back
+	// in two frames after it, before the lobby's word)
+	if (r2_play && r2_beaten && r2->has_rules && r2->rule_change && !r2->next_ready() && !vf4net::in_select(board) && (input & vf4net::START_BUTTON)) {
+		if (!r2_repick_want) log_line("Rooms 2: Start for a rematch, Winner may change character On: kept for a fresh start of the same two");
+		r2_repick_want = true;
+		input = uint16_t(input & ~vf4net::START_BUTTON);
+		r2_late_wait = r2_late_give = 0;
+	}
 	if (r2_play && (input & vf4net::START_BUTTON) &&
 	    ((score.players() != 3 && !(score.players() >> me & 1) && room2_moving_on()) || r2_ko_hold ||
 	     (r2->idle_away && r2_beaten && !(score.players_now() >> me & 1)))) {   // (AWAY, out: no rematch, never back in as a challenger while AWAY)
@@ -2652,7 +2666,13 @@ bool Online::step(uint16_t input)
 		// (in by Start: the select's; the score's byte only from a fight. Kept once seen: the byte's player bit turns over
 		// with each Start of theirs after, at the select, the stage screen and the VS screen (vf3net on the ROM), and a
 		// player in never goes out before the fight)
-		const uint8_t in = r2_in_seen |= vf4net::joined(board);
+		// (and nothing believed before the game's been seen with nobody in: the first VF4's memory as the match's boot
+		// leaves it, till its program clears it, reads as both in already. Kept, that meant neither was ever pressed in
+		// and nobody told to press Start: the first VF4's rooms sat in the attract, or one player fought the computer, till
+		// 16 Dec. Evolution and Final Tuned start clear)
+		const uint8_t in_now = vf4net::joined(board);
+		if (in_now == 0) r2_in_clear = true;
+		const uint8_t in = r2_in_clear ? r2_in_seen |= in_now : uint8_t(0);
 		// (only before the holder's Start: from it on (the select through the versus screen), every Start of the
 		// challenger's goes in; the select's Start held for the other costume as ever)
 		const bool at_select = vf4net::in_select(board);
@@ -2668,7 +2688,7 @@ bool Online::step(uint16_t input)
 		if (!(in >> me & 1) && my_turn) {
 			if (r2_auto_tap++ % 40 < 3) input = uint16_t(input | vf4net::START_BUTTON);
 		} else r2_auto_tap = 0;
-	} else r2_in_seen = 0;
+	} else { r2_in_seen = 0; r2_in_clear = false; }
 	// The winner's fighter kept (the room's Winner may change character off, the default; D-18): at a seat's first select,
 	// the one who stays has their cursor steered by their own game to where it was at the select they last won from (read
 	// from the game's RAM, sel_cursor), a press a step and a look at where it is, then confirmed with the word they picked
@@ -2778,7 +2798,16 @@ bool Online::step(uint16_t input)
 		}
 	}
 	if (session) snapper.before_step(*session);   // (a snapshot's copy the step could save over: stopped first, tried again)
+	if (r2_repick_want && room2_in_seat() && ph == Phase::playing && session) {   // (the re-pick told with the input: online.h)
+		if (r2_repick_at <= 0) { r2_repick_at = now; r2_repick_frame = session->inputs(me).size(); }
+		input = uint16_t(input | REPICK_BIT);
+	}
 	if (!(ph == Phase::playing && session && session->step(input))) return false;
+	if (room2_in_seat() && !r2_repick_seen) {
+		const std::vector<uint16_t> &theirs = session->inputs(me ^ 1);
+		for (; r2_repick_scan < theirs.size(); r2_repick_scan++)
+			if (theirs[r2_repick_scan] & REPICK_BIT) { r2_repick_seen = true; log_line("Rooms 2: the other player's Start for a rematch, Winner may change character On: the same two to start again"); break; }
+	}
 	score.frame(board);   // (the score between the two: vf4net::Score)
 	if (feed.on()) {   // (the frames confirmed since, to go to the lobby with the score: nothing waits for it)
 		feed.take(*session);

@@ -15,6 +15,7 @@
 #include "recolour.h"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <string>
@@ -67,6 +68,13 @@ public:
 
 	Board(std::vector<u8> bios_rom, const std::vector<u8> &serial_contents, const std::vector<u8> &eeprom_file);
 	u8 *ram_ptr(u32 addr, u32 size);   // main RAM behind an address, or null
+	// (a patch's write to sound RAM, the page marked for save states as a write of the game's is)
+	void aram_set32(u32 off, u32 v)
+	{
+		if (off + 4 > aram.size()) return;
+		memcpy(aram.data() + off, &v, 4);
+		aram_gen[off >> 12] = snap_gen;
+	}
 	void reset();
 
 	// Save states (state_io.h), for netplay's rollback: everything the run depends on, the devices and all four

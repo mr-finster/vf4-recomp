@@ -233,12 +233,21 @@ void Book::warm()
 		// (every fighter's swatches in the file already: nothing for a board to make, none booted for it. Asked for
 		// something after all, an item's masks, the worker boots one then)
 		bool all = true;
-		for (int k = 0; k < naomi2::VF4_FIGHTERS * 2 && all; k++) all = made(k);
+		// (Dural left out, 15 Dec: Customize has none of hers, so this was never true and a board booted for nothing)
+		for (int k = 0; k < naomi2::VF4_FIGHTERS * 2 && all; k++) all = k / 2 == 13 || made(k);
 		if (all) return;
 		warm_ = true;
 		if (!th_.joinable()) th_ = std::thread([this] { run(); });
 	}
 	cv_.notify_all();
+}
+
+bool Book::all_made()
+{
+	std::lock_guard<std::mutex> g(m_);
+	for (int k = 0; k < naomi2::VF4_FIGHTERS * 2; k++)
+		if (!made(k) && k / 2 != 13) return false;   // (Dural: Customize has none of hers)
+	return true;
 }
 
 bool Book::made(int key) const
@@ -548,6 +557,17 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 				for (const auto &[c, t] : bare_tex)
 				{
 					if (now.count(c) || !t.texels || t.texels->size() != size_t(t.w) * t.h || !copied(t)) continue;
+					// (still drawn, a few of its pixels read otherwise: 99% of them exactly the same, one in 65,536 for Jacky's
+					// face, so its contents' number another: not a recoloured copy, which changes far more. Taken for one, the
+					// player's own colour went over all of it, his face dark blue under a near-black belt's (a tester, rc3);
+					// hands, teeth and buckles too)
+					auto still = [&](const naomi2::TappedTex &u) {
+						if (u.w != t.w || u.h != t.h || !u.texels || u.texels->size() != t.texels->size()) return false;
+						size_t differ = 0;
+						for (size_t i = 0; i < t.texels->size(); i++) differ += (*u.texels)[i] != (*t.texels)[i];
+						return differ * 100 <= t.texels->size();
+					};
+					if (std::any_of(now.begin(), now.end(), [&](const auto &kv) { return still(kv.second); })) continue;
 					naomi2::TexMask m{c, t.w, t.h, std::vector<uint8_t>(t.texels->size(), 0)};
 					for (size_t i = 0; i < m.bits.size(); i++) m.bits[i] = (*t.texels)[i] >> 24 ? 1 : 0;
 					mine.push_back(std::move(m));

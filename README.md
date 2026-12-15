@@ -57,7 +57,7 @@ It is the fourth of a family: [Virtua Fighter Recomp](https://github.com/mr-fins
 | Sound (ARM7, AICA, its DSP) | Working, with music and effects at their own volumes |
 | All five versions, cart and GD-ROM | Working (see [Versions](#versions)) |
 | Render scale up to 6x, antialiasing, widescreen and ultrawide, smooth motion | Working. Widescreen: the fights see more to the sides, and the game's 2D screens are filled out to the edges |
-| Customize, cards, ranks and unlocks | Working on every version (see below) |
+| Customize, cards, ranks and unlocks | Working on every version; the card panels not on the first VF4 yet (see below) |
 | Menu, keyboard, gamepads and arcade sticks, two players, the arcade's settings, screen filters | Working |
 | Online play | Working: rollback netplay, room codes, Quick match and Rooms with a line that watches (see [Online play](#online-play)) |
 | macOS, Windows, Linux / Steam Deck | macOS (Apple silicon and Intel, universal) tested most; Windows and Linux built and checked, real hardware testing ongoing |
@@ -187,14 +187,14 @@ servers are long gone, so this port keeps the cards on your computer, by profile
 <p align="center"><img src="docs/card-example.png" alt="A player's card as the Card page shows it: name, team, rank, emblem, comment and most played fighters" width="480"></p>
 
 - **Ranks:** each fighter on each profile has their own, from 10th kyu up through 10th dan, then Evolution's and
-  Final Tuned's titled ranks to Champion (覇王). A win against a person is 2 points and against the computer 1; a
-  loss at a dan rank takes a point back, but never a rank.
+  Final Tuned's titled ranks to Champion (覇王). A win against a person is 2 points and against the computer 1. From
+  1st dan on only matches against people count, as at the arcade: a loss takes a point back, but never a rank.
 - **Items:** earned by playing. Each win earns one of the fighter's items, and so does each new rank. On Final
   Tuned with a card the game also gives its own: arcade missions, challenge mode's coins and a versus's treasure,
   and fight money, which buys items not earned yet in Customize. On Final Tuned, 1st kyu opens the change moves'
   second option and 1st dan the VF1 model.
 - **Unlock cards** come up in the corner after each match: the new rank, the items and moves it brought.
-- **Player cards:** each player's profile name, the fighter's rank and record show in the game's own panels, on the
+- **Player cards** (Evolution and Final Tuned; the first VF4 later): each player's profile name, the fighter's rank and record show in the game's own panels, on the
   select and under the energy bars, as a VF.NET card's did. Card style chooses how they look.
 - **Titles** (Evolution and Final Tuned): earned in versus matches where both players have a card, offline or online,
   scored by play style as the arcade did, and shown on the fighter's plate. Progress > Card > Title picks which one shows.

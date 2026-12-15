@@ -9,7 +9,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
+#include <queue>
 #include <thread>
 
 namespace naomi2::rend {
@@ -70,6 +72,8 @@ struct Ctx
 	int cull_flip;
 	double cull_small;   // FPU_CULL_VAL in the frame's pixels: a triangle whose |det| is under it is culled
 	bool modvols;
+	bool fog_shadows = false;   // (fog_over_shadows: the fog's part kept, below)
+	u32 *fogged = nullptr;      // each pixel's fog colour x fog, 8 bits a colour
 	// triangles per band, per pass: 0 opaque (with background), 1 punch-through, 2 translucent (sorted)
 	std::vector<std::vector<u32>> bins[3];
 	std::vector<u32> mvbins_dummy;
@@ -174,6 +178,12 @@ inline u32 pack(const float *c)
 	auto q = [](float f) { return (u32)(std::min(1.f, std::max(0.f, f)) * 255.f + 0.5f); };
 	return q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16 | q(c[3]) << 24;
 }
+
+// Translucent pixels kept to be put in order of depth pixel by pixel, as the board's own sort does (VF4_PIXEL_SORT=1,
+// a trial: the triangle sort draws a long hair's strands over one another in the wrong order where they cross)
+struct Frag { u32 pix; float z; u32 seq; float col[4]; u8 src, dst; bool plain; };
+static thread_local std::vector<Frag> *frag_out = nullptr;
+static thread_local u32 frag_seq = 0;
 
 // Draws one triangle into rows [by0, by1) of the frame. pass: 0 opaque, 1 punch-through, 2 translucent
 void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
@@ -368,12 +378,15 @@ void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
 					col[0] += offs[0]; col[1] += offs[1]; col[2] += offs[2];
 				}
 			}
+			u32 fogged = 0;
 			if (st.color_clamp && fog.clamp_on)
 				for (int k = 0; k < 4; k++) col[k] = std::min(fog.clamp_max[k], std::max(fog.clamp_min[k], col[k]));
 			if (st.fog_ctrl == 0)
 			{
 				float f = fog.lookup(z);
 				for (int k = 0; k < 3; k++) col[k] = col[k] + (fog.ram[k] - col[k]) * f;
+				if (cx.fog_shadows && pass != 2)
+					for (int k = 0; k < 3; k++) fogged |= (u32)(fog.ram[k] * f * 255.f + 0.5f) << (8 * k);
 			}
 			else if (st.fog_ctrl == 1 && st.offset)
 			{
@@ -388,6 +401,15 @@ void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
 				col[3] = 1;
 			}
 			for (int k = 0; k < 4; k++) col[k] = std::min(1.f, std::max(0.f, col[k]));
+			if (pass == 2 && frag_out)
+			{
+				Frag f;
+				f.pix = (u32)((size_t)y * cx.width + x); f.z = z; f.seq = frag_seq;
+				for (int k = 0; k < 4; k++) f.col[k] = col[k];
+				f.src = (u8)st.src_instr; f.dst = (u8)st.dst_instr; f.plain = st.blend_plain;
+				frag_out->push_back(f);
+				continue;
+			}
 			if (!st.blend_plain)
 			{
 				u32 dc = crow[x];
@@ -404,6 +426,7 @@ void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
 				if (pass == 1 || st.zwrite)
 					dz = z;
 				srow[x] = (u8)((srow[x] & 0x7F) | (st.shadow ? 0x80 : 0));
+				if (cx.fog_shadows) cx.fogged[(size_t)y * cx.width + x] = fogged;
 			}
 		}
 	}
@@ -536,11 +559,65 @@ void draw_band(Ctx &cx, int band)
 				{
 					u32 c = crow[x];
 					u32 r = (u32)((c & 255) * f), g = (u32)(((c >> 8) & 255) * f), b = (u32)(((c >> 16) & 255) * f);
+					if (cx.fog_shadows)   // (the fog over it, not darkened)
+					{
+						const u32 g8 = cx.fogged[(size_t)y * cx.width + x];
+						r = std::min(255u, r + (u32)((g8 & 255) * (1 - f) + 0.5f));
+						g = std::min(255u, g + (u32)((g8 >> 8 & 255) * (1 - f) + 0.5f));
+						b = std::min(255u, b + (u32)((g8 >> 16 & 255) * (1 - f) + 0.5f));
+					}
 					crow[x] = r | g << 8 | b << 16 | (c & 0xFF000000);
 				}
 				srow[x] &= 0x80;
 			}
 		}
+	}
+	static const bool pixel_sort = getenv("VF4_PIXEL_SORT") != nullptr;
+	if (pixel_sort)
+	{
+		// each pixel's translucent pieces from the farthest to the nearest, the list's own order where depths are equal
+		static thread_local std::vector<Frag> frags;
+		frags.clear();
+		frag_out = &frags;
+		for (u32 i : cx.bins[2][band])
+		{
+			frag_seq = i;
+			draw_tri(cx, (*cx.lists[2])[i], 2, by0, by1);
+		}
+		frag_out = nullptr;
+		std::sort(frags.begin(), frags.end(), [](const Frag &a, const Frag &b) {
+			if (a.pix != b.pix) return a.pix < b.pix;
+			if (a.z != b.z) return a.z < b.z;
+			return a.seq < b.seq;
+		});
+		if (getenv("VF4_PIXEL_SORT")[0] == '2')   // (how deep the layers go: the most on one pixel, and how many pixels hold over 4, 8)
+		{
+			static std::atomic<u32> most{0};
+			u32 run = 0, over4 = 0, over8 = 0, last = ~0u, m = 0;
+			for (const Frag &f : frags)
+			{
+				run = f.pix == last ? run + 1 : 1;
+				last = f.pix;
+				if (run == 5) over4++;
+				if (run == 9) over8++;
+				m = std::max(m, run);
+			}
+			u32 was = most.load();
+			if (m > was && most.compare_exchange_strong(was, m))
+				fprintf(stderr, "pixel sort: %u layers on one pixel (band %d: %zu pieces, %u pixels over 4, %u over 8)\n", m, band, frags.size(), over4, over8);
+		}
+		for (const Frag &f : frags)
+		{
+			u32 &px = cx.color[f.pix];
+			if (f.plain) { px = pack(f.col); continue; }
+			u32 dc = px;
+			float d[4] = {u8f(dc & 255), u8f((dc >> 8) & 255), u8f((dc >> 16) & 255), u8f(dc >> 24)};
+			float o[4];
+			for (int k = 0; k < 4; k++)
+				o[k] = f.col[k] * factor(f.src, true, f.col, d, k) + d[k] * factor(f.dst, false, f.col, d, k);
+			px = pack(o);
+		}
+		return;
 	}
 	for (u32 i : cx.bins[2][band])
 		draw_tri(cx, (*cx.lists[2])[i], 2, by0, by1);
@@ -569,6 +646,224 @@ void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
 
 } // namespace
 
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode);
+void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small)
+{
+	static const int mode = getenv("VF4_TRANS_ORDER") ? atoi(getenv("VF4_TRANS_ORDER")) : 1;
+	if (!mode || tris.size() < 2 || cell < 1) return;
+	if (mode < 2) { order_translucent_do(sc, tris, width, height, cell, cull_small, mode); return; }
+	const auto t0 = std::chrono::steady_clock::now();
+	order_translucent_do(sc, tris, width, height, cell, cull_small, mode);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	static double sum = 0, worst = 0;
+	static int calls = 0;
+	sum += ms; worst = std::max(worst, ms);
+	if (++calls % 200 == 0) fprintf(stderr, "trans order: %d frames, %.2f ms each on average, %.2f the worst\n", calls, sum / calls, worst);
+}
+
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	struct F { u32 cell; float z; u32 k; };
+	static thread_local std::vector<u32> ids, start, indeg, first, out;
+	static thread_local std::vector<F> fr, fs;
+	static thread_local std::vector<u64> edges;
+	static thread_local std::vector<u8> done;
+	ids.clear();
+	// (a triangle over a hundredth of the screen, a stage's water or glass, is looked at on every fourth pixel each
+	// way: thousands of pixels each took a frame's ordering to 6 ms, and left out, Evolution's sea kept its layers in
+	// the key's order, wrong)
+	static const double big_env = getenv("VF4_TRANS_ORDER_BIG") ? atof(getenv("VF4_TRANS_ORDER_BIG")) : 0.01;
+	const double big = big_env * 2.0 * width * height;
+	for (u32 i = 0; i < tris.size(); i++)
+		if (sc.polys[tris[i].poly].elan3d) ids.push_back(i);
+	const u32 n = (u32)ids.size();
+	if (n < 2) return;
+	const int gw = (width + cell - 1) / cell, gh = (height + cell - 1) / cell;
+	// each triangle's depth at the game's pixel centres it covers (as the rasterizers reject and cull)
+	fr.clear();
+	for (u32 k = 0; k < n; k++)
+	{
+		const Tri &t = tris[ids[k]];
+		const Vert &a = sc.verts[t.v[0]], &b = sc.verts[t.v[1]], &c = sc.verts[t.v[2]];
+		if (!(a.z > 0 && b.z > 0 && c.z > 0) || !(std::fabs(a.x) < 1e25f && std::fabs(b.x) < 1e25f && std::fabs(c.x) < 1e25f))
+			continue;
+		const double det = ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)c.x - a.x) * ((double)b.y - a.y);
+		if (!(det == det) || det == 0) continue;
+		const int cull = (sc.polys[t.poly].isp >> 27) & 3;
+		if (cull >= 1 && std::fabs(det) < cull_small) continue;
+		if (cull >= 2 && (cull == 2) == (det < 0)) continue;
+		const float xmn = std::min(a.x, std::min(b.x, c.x)), xmx = std::max(a.x, std::max(b.x, c.x));
+		const float ymn = std::min(a.y, std::min(b.y, c.y)), ymx = std::max(a.y, std::max(b.y, c.y));
+		if (!(ymx >= 0 && ymn < height && xmx >= 0 && xmn < width)) continue;
+		const double half = cell * 0.5;
+		// (held to the grid before they're whole numbers: a corner far off the screen is too big for one, and x86 and ARM
+		// make different ones of it)
+		const int i0 = (int)std::clamp(std::ceil((xmn - half) / cell), 0.0, (double)gw), i1 = (int)std::clamp(std::floor((xmx - half) / cell), -1.0, gw - 1.0);
+		const int j0 = (int)std::clamp(std::ceil((ymn - half) / cell), 0.0, (double)gh), j1 = (int)std::clamp(std::floor((ymx - half) / cell), -1.0, gh - 1.0);
+		if (i0 > i1 || j0 > j1) continue;
+		const int step = std::fabs(det) > big ? 4 : 1;
+		// (each row's span from the three edges, then the depth stepped along it)
+		const double idet = 1.0 / det;
+		const double zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;
+		const double zdy = (((double)c.z - a.z) * ((double)b.x - a.x) - ((double)b.z - a.z) * ((double)c.x - a.x)) * idet;
+		const Vert *vv[3] = {&a, &b, &c};
+		double ea[3], eb[3], ec[3];
+		for (int e = 0; e < 3; e++)
+		{
+			const Vert &p = *vv[e], &q = *vv[(e + 1) % 3];
+			ea[e] = (double)p.y - q.y; eb[e] = (double)q.x - p.x; ec[e] = -(ea[e] * p.x + eb[e] * p.y);
+			if (det < 0) { ea[e] = -ea[e]; eb[e] = -eb[e]; ec[e] = -ec[e]; }
+		}
+		for (int j = (j0 + step - 1) / step * step; j <= j1; j += step)
+		{
+			const double py = j * (double)cell + half;
+			double xl = i0 * (double)cell + half, xr = i1 * (double)cell + half;
+			bool empty = false;
+			for (int e = 0; e < 3 && !empty; e++)
+			{
+				const double r = eb[e] * py + ec[e];   // ea * x + r >= 0
+				if (ea[e] == 0) { if (r < 0) empty = true; continue; }
+				const double cut = -r / ea[e];
+				if (ea[e] > 0) xl = std::max(xl, cut); else xr = std::min(xr, cut);
+			}
+			if (empty || xl > xr) continue;
+			const int ia = (std::max(i0, (int)std::ceil((xl - half) / cell)) + step - 1) / step * step, ib = std::min(i1, (int)std::floor((xr - half) / cell));
+			if (ia > ib) continue;
+			float z = (float)(a.z + zdx * (ia * (double)cell + half - a.x) + zdy * (py - a.y));
+			const float zstep = (float)(zdx * cell * step);
+			const size_t at = fr.size();
+			fr.resize(at + size_t((ib - ia) / step + 1));
+			F *o = &fr[at];
+			u32 cidx = (u32)(j * gw + ia);
+			for (int i = ia; i <= ib; i += step, o++, cidx += (u32)step, z += zstep) *o = {cidx, z, k};
+		}
+	}
+	if (fr.size() < 2) return;
+	// by pixel (a counting sort: within a pixel still in the key's order)
+	start.assign((size_t)gw * gh + 1, 0);
+	for (const F &f : fr) start[f.cell + 1]++;
+	for (size_t i = 1; i < start.size(); i++) start[i] += start[i - 1];
+	fs.resize(fr.size());
+	{
+		static thread_local std::vector<u32> at;
+		at.assign(start.begin(), start.end() - 1);
+		for (const F &f : fr) fs[at[f.cell]++] = f;
+	}
+	// each pixel's pieces from the farthest: every neighbouring pair there is an order two triangles must have
+	edges.clear();
+	size_t wrong = 0, twoway = 0;
+	for (size_t cidx = 0; cidx + 1 < start.size(); cidx++)
+	{
+		const u32 s0 = start[cidx], s1 = start[cidx + 1];
+		if (s1 - s0 < 2) continue;
+		for (u32 i = s0 + 1; i < s1; i++)   // (insertion sort by depth, equal depths left in the key's order)
+		{
+			const F f = fs[i];
+			u32 j = i;
+			for (; j > s0 && fs[j - 1].z > f.z; j--) fs[j] = fs[j - 1];
+			fs[j] = f;
+		}
+		for (u32 i = s0; i + 1 < s1; i++)
+		{
+			const u32 ka = fs[i].k, kb = fs[i + 1].k;
+			if (ka == kb) continue;
+			// (as good as one depth, a layer laid on another: the list's order, which the key's order kept, is
+			// kept here too, as a pair of its own, or moving one of them for another pair's sake could swap them)
+			if (fs[i + 1].z - fs[i].z <= fs[i + 1].z * 1e-6f)
+				edges.push_back((u64)std::min(ka, kb) << 32 | std::max(ka, kb));
+			else
+			{
+				edges.push_back((u64)ka << 32 | kb);
+				wrong += ka > kb;
+			}
+		}
+	}
+	if (!wrong) return;   // (the key's order already draws every pixel seen in order)
+	std::sort(edges.begin(), edges.end());
+	// (two triangles that pass through each other are in front of one another at different pixels: the order most
+	// of their pixels want is kept, the other dropped; as many each way, the key's)
+	{
+		static thread_local std::vector<u64> uniq;
+		static thread_local std::vector<u32> cnt;
+		uniq.clear(); cnt.clear();
+		for (size_t i = 0; i < edges.size();)
+		{
+			size_t j = i;
+			while (j < edges.size() && edges[j] == edges[i]) j++;
+			uniq.push_back(edges[i]); cnt.push_back((u32)(j - i));
+			i = j;
+		}
+		edges.clear();
+		for (size_t i = 0; i < uniq.size(); i++)
+		{
+			const u64 e = uniq[i], rev = e << 32 | e >> 32;
+			const auto it = std::lower_bound(uniq.begin(), uniq.end(), rev);
+			if (it != uniq.end() && *it == rev)
+			{
+				const u32 other = cnt[size_t(it - uniq.begin())];
+				if (cnt[i] < other || (cnt[i] == other && (e >> 32) > (u32)e)) { twoway++; continue; }
+			}
+			edges.push_back(e);
+		}
+	}
+	// the triangles in an order that keeps every pair (the lowest place in the key's order first among those free to
+	// go); stuck (a ring): the lowest left goes anyway
+	indeg.assign(n, 0);
+	first.assign(n + 1, 0);
+	for (u64 e : edges) { indeg[(u32)e]++; first[(e >> 32) + 1]++; }
+	for (u32 i = 1; i <= n; i++) first[i] += first[i - 1];
+	done.assign(n, 0);
+	out.clear();
+	std::priority_queue<u32, std::vector<u32>, std::greater<u32>> ready;
+	for (u32 i = 0; i < n; i++) if (!indeg[i]) ready.push(i);
+	u32 scan = 0, forced = 0;
+	while (out.size() < n)
+	{
+		u32 k;
+		if (!ready.empty()) { k = ready.top(); ready.pop(); if (done[k]) continue; }
+		else
+		{
+			while (done[scan]) scan++;
+			k = scan;
+			forced++;
+		}
+		done[k] = 1;
+		out.push_back(k);
+		for (u32 e = first[k]; e < first[k + 1]; e++)
+		{
+			const u32 to = (u32)edges[e];
+			if (!done[to] && --indeg[to] == 0) ready.push(to);
+		}
+	}
+	static thread_local std::vector<Tri> moved;
+	moved.resize(n);
+	for (u32 i = 0; i < n; i++) moved[i] = tris[ids[out[i]]];
+	for (u32 i = 0; i < n; i++) tris[ids[i]] = moved[i];
+	if (mode >= 2)
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		static double worst = 0;
+		if (ms > worst || mode >= 3)
+		{
+			worst = std::max(worst, ms);
+			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, fr.size(), edges.size(), wrong, twoway, forced, ms);
+		}
+	}
+}
+
+bool fog_over_shadows(const Scene &sc, const u32 *pvr)
+{
+	static const bool off = getenv("VF4_NO_FOG_OVER_SHADOW") != nullptr;
+	if (off || sc.mvols[0].empty() || !(pvr[R_FOG_COL_RAM / 4] & 0xFFFFFF)) return false;
+	u32 any = 0;
+	for (int i = 0; i < 128; i++) any |= pvr[R_FOG_TABLE / 4 + i] & 0xFFFF;
+	if (!any) return false;
+	for (const Poly &p : sc.polys)
+		if (p.shadow && p.list != L_TRANS && ((p.tsp >> 22) & 3) == 0) return true;
+	return false;
+}
+
 void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 *image, int width, int height,
             const RasterOptions &opt)
 {
@@ -585,6 +880,9 @@ void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 
 	cx.width = width;
 	cx.height = height;
 	cx.modvols = opt.modvols;
+	cx.fog_shadows = opt.modvols && fog_over_shadows(sc, pvr);
+	static thread_local std::vector<u32> fogged;
+	if (cx.fog_shadows) { fogged.assign((size_t)width * height, 0); cx.fogged = fogged.data(); }
 	cx.cull_flip = false;
 	auto P = [&](u32 off) { return pvr[off / 4]; };
 	{
@@ -671,9 +969,10 @@ void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 
 	// Translucent triangles back to front (smallest 1/w first), stable
 	cx.sorted_tr = sc.tris[L_TRANS];
 	sort_by_zkey(cx.sorted_tr, cx.sort_tmp);
+	order_translucent(sc, cx.sorted_tr, width, height, opt.scale, cx.cull_small);
 	cx.lists[0] = &sc.tris[L_OPAQUE];
 	cx.lists[1] = &sc.tris[L_PUNCH];
-	cx.lists[2] = &cx.sorted_tr;
+	cx.lists[2] = getenv("VF4_PIXEL_SORT") ? &sc.tris[L_TRANS] : &cx.sorted_tr;   // (sorted per pixel: the list's own order)
 	int nbands = (height + BAND - 1) / BAND;
 	for (int p = 0; p < 3; p++)
 		bin(cx, p, *cx.lists[p], nbands);

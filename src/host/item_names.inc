@@ -276,6 +276,7 @@
 {2, 20, "Santa Hat", nullptr},
 {2, 21, "Halloween Pumpkin Hat", nullptr},
 {2, 22, "Crown", nullptr},
+{2, 30, "Short Hair", nullptr},
 {2, 31, "Eyeglass", nullptr},
 {2, 32, "Health Mask", nullptr},
 {2, 33, "Glasses", nullptr},

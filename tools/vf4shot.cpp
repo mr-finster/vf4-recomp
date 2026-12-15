@@ -355,8 +355,12 @@ int main(int argc, char **argv)
 		fwrite(row.data(), 1, row.size(), vrgb);
 	};
 	static u32 probe_renders = 0;   // (VF4_PROBE: renders started this field)
+	static u32 fl_screen = 0, fl_rtt = 0;      // (VF4SHOT_FIELDLOG's)
+	static size_t fl_elan = 0, fl_ta = 0;
 	board.ta.on_render = [&](const Ta::Frame &f) {
 		probe_renders++;
+		(f.pvr[0x60 / 4] & 0x1000000 ? fl_rtt : fl_screen)++;
+		fl_elan += f.elan.size(), fl_ta += f.ta.size();
 		if (fblog)
 			printf("render field %u: FB_W_SOF1 %06x CTRL %08x STRIDE %x XCLIP %08x YCLIP %08x SCALER %08x FB_R_SOF1 %06x\n",
 			       field, f.pvr[0x60 / 4], f.pvr[0x48 / 4], f.pvr[0x4C / 4], f.pvr[0x68 / 4], f.pvr[0x6C / 4],
@@ -584,7 +588,7 @@ int main(int argc, char **argv)
 				done = true;
 			}
 		}
-		// VF4_KEYON=1: each channel that starts playing, or starts from another sample, that field ("keyon FIELD ch N sa X")
+		// VF4_KEYON=1: each channel that starts playing, or starts from another sample, that field ("keyon FIELD ch N sa X h HASH")
 		if (getenv("VF4_KEYON"))
 		{
 			static uint32_t last_sa[64];
@@ -593,7 +597,13 @@ int main(int argc, char **argv)
 			{
 				uint32_t sa;
 				const bool on = board.aica.sound.channel_on(n, sa);
-				if (on && (!last_on[n] || sa != last_sa[n])) fprintf(stderr, "keyon %u ch %d sa %06X\n", field, n, sa);
+				if (on && (!last_on[n] || sa != last_sa[n])) 
+				{
+					// (and a hash of the sample's first 512 bytes: the same sound at another address, another stage's bank)
+					uint32_t h = 2166136261u;
+					for (u32 b = 0; b < 512; b++) h = (h ^ board.aram[(sa + b) & (board.aram.size() - 1)]) * 16777619u;
+					fprintf(stderr, "keyon %u ch %d sa %06X h %08X\n", field, n, sa, h);
+				}
 				last_on[n] = on, last_sa[n] = sa;
 			}
 		}
@@ -1193,6 +1203,17 @@ int main(int argc, char **argv)
 			       (unsigned long long)state_hash(st.data() + Board::STATE_HEADER, st.size() - Board::STATE_HEADER),
 			       (unsigned long long)state_hash(board.aram.data(), board.aram.size()),
 			       (unsigned long long)state_hash(snd.data(), snd.size()));
+		}
+		// VF4SHOT_FIELDLOG=N: from field N on, a line a field: "fieldlog FIELD RUN_MS SCREEN_DRAWINGS TEXTURE_DRAWINGS
+		// ELAN_BYTES TA_BYTES" (the game's own pace: how often it draws, and what a field costs)
+		static const u32 flog = getenv("VF4SHOT_FIELDLOG") ? (u32)atoi(getenv("VF4SHOT_FIELDLOG")) : 0;
+		if (flog)
+		{
+			static auto was = std::chrono::steady_clock::now();
+			const auto now = std::chrono::steady_clock::now();
+			if (field >= flog)
+				printf("fieldlog %u %.2f %u %u %zu %zu\n", field, std::chrono::duration<double>(now - was).count() * 1000, fl_screen, fl_rtt, fl_elan, fl_ta);
+			was = now, fl_screen = fl_rtt = 0, fl_elan = fl_ta = 0;
 		}
 		// VF4SHOT_SOUNDTIME=N: every N fields the time the run and the sound chip (the AICA's sample step and its
 		// ARM7) took over them: "soundtime FIELD RUN_MS SOUND_MS" (ms a field)

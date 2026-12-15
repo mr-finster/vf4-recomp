@@ -1,6 +1,7 @@
 #include "ta.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace naomi2 {
@@ -270,6 +271,22 @@ int Ta::context_addresses(u32 *addrs)
 
 // STARTRENDER: the contexts named by the region array are taken off the list. Reference: the render-done
 // interrupts come 1,500,000 cycles later when there was a context (NAOMI 2), else 4,096.
+//
+// Ours: a drawing into a texture takes that time by its area, a 640 x 480 screen's being the whole of it. The credits
+// draw the player's clips as two 512 x 256 textures and then the screen: at 1,500,000 each that's more than a field
+// (3.3 million), and the game went at 30 pictures a second while a clip played, where the arcade's stays at 60 (issue
+// 6.5). VF4_FLAT_RENDER_TIME=1: the reference's, as before. (Part of the machine's timing: two players' must agree.)
+static int render_cycles(const u32 *pvr)
+{
+	constexpr int SCREEN = 1500000;
+	static const bool flat = getenv("VF4_FLAT_RENDER_TIME") != nullptr;
+	if (flat || !(pvr[0x60 / 4] & 0x1000000)) return SCREEN;   // (FB_W_SOF1 outside the screens' half: a texture)
+	const u32 xc = pvr[0x68 / 4], yc = pvr[0x6C / 4];
+	const int w = int(xc >> 16 & 0x7FF) - int(xc & 0x7FF) + 1, h = int(yc >> 16 & 0x3FF) - int(yc & 0x3FF) + 1;
+	if (w <= 0 || h <= 0 || w * h >= 640 * 480) return SCREEN;
+	return std::max(4096, int(int64_t(SCREEN) * w * h / (640 * 480)));
+}
+
 void Ta::start_render()
 {
 	u32 addrs[10];
@@ -305,7 +322,7 @@ void Ta::start_render()
 		for (int i = 1; i < count; i++)
 			pop(addrs[i]);
 	}
-	sched.request(S_RENDER_END, found ? 1500000 : 4096);
+	sched.request(S_RENDER_END, found ? render_cycles(holly.pvr) : 4096);
 	if (found && capture && on_render)
 	{
 		memcpy(frame.pvr, holly.pvr, sizeof frame.pvr);

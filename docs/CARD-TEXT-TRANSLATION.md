@@ -106,5 +106,5 @@ that is another's ending points into it) and the pointers moved; checked first b
 pointer count (the tables loaded whole). Tags stay as the game has them: <msn_num> and <para> are numbers, <waza>,
 <nage>, <finish>, <combo>, <3throw> and <kamae><hyper> are button-command icons, so counts are worded "x<msn_num>" (a
 count can be 1). Command lines of only buttons and arrows stay where they are; their notes ((Offensive), (Flamingo)
-...) are English. Not translated: the short pieces at 0x237DF8-0x238030 (an older way of building goals, not seen used),
+...) are English. The pieces at 0x237DF8-0x238030 are the arcade's bonus missions' (mission_text, in English since rc6). Not translated:
 TIME and the timer's full-width digits. vf4shot: VF4_CHLG_TEXT=1 (VF4_CHLG_DBG=1 says why it didn't go on).

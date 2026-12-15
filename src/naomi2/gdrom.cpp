@@ -285,7 +285,10 @@ bool GdDisc::open(const std::string &path)
 		char meta[256] = {};
 		uint32_t len = 0, tag = 0;
 		uint8_t flags = 0;
-		if (chd_get_metadata(f, GDROM_TRACK_METADATA_TAG, i, meta, sizeof meta - 1, &len, &tag, &flags) != CHDERR_NONE)
+		// (an older chdman's discs have the same list under another tag, CHGT for CHGD: only its CD audio's byte order
+		// was another, which isn't read here. Not known till rc6: a good disc said to have no track list, GitHub issue 13)
+		if (chd_get_metadata(f, GDROM_TRACK_METADATA_TAG, i, meta, sizeof meta - 1, &len, &tag, &flags) != CHDERR_NONE &&
+		    chd_get_metadata(f, GDROM_OLD_METADATA_TAG, i, meta, sizeof meta - 1, &len, &tag, &flags) != CHDERR_NONE)
 			break;
 		Track t;
 		char type[32] = {}, sub[32] = {}, pgtype[32] = {}, pgsub[32] = {};

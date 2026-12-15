@@ -403,7 +403,8 @@ void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick = -1, int
 // Card text's language for a menu language's code (en, de, es, fr, it, pl, pt-BR, tr; another: 0, English)
 int vf4_card_text_lang(const char *code);
 
-// Challenge mode's own text (Final Tuned): its goals, notes, results and the quit question in English, in the game's
+// Challenge mode's own text (Final Tuned): its goals, notes, results and the quit question, and the arcade's bonus
+// missions (30, with a card in), in English, in the game's
 // own half-width letters. Call every field, offline: on, English; off, the game's own put back
 struct Vf4ChallengeText
 {
@@ -412,6 +413,8 @@ struct Vf4ChallengeText
 	std::vector<std::pair<uint32_t, uint32_t>> ours;    // (and what it is now: the game's back after a reset, if not)
 	std::vector<std::pair<uint32_t, uint32_t>> places;  // (the strings written over: where and how long)
 	std::vector<uint8_t> saved;                         // (their bytes as they were)
+	struct Missions { bool on = false; std::vector<std::pair<uint32_t, uint32_t>> ptrs, ours; std::vector<uint8_t> saved; } missions;   // (the arcade's bonus missions, the same)
+	struct Route { std::vector<uint8_t> was, en; } route;   // (the route screen's instruction: its texture as it was and in English)
 };
 void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on);
 

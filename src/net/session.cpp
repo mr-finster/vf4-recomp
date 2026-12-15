@@ -856,6 +856,11 @@ int AutoDelay::want(const Session::Stats &s) const
 	// delay's to cover: each side's delay is for the other's sake.)
 	const bool near = s.rtt_ms < frame_ms;
 	const int room = s.peer_room >= 0 ? std::min(s.peer_room, ROOM_MAX) : 2;   // (till it's said: a little; an older build says up to 6)
+	// (a slow PC there (tight: below), its room going between 0 and 1: no frame left to its rollbacks, whichever it says
+	// now. Left one, testers' PCs ran 1.7 to 1.9 frames again on average, over their room in 85 to 100% of the
+	// stretches with rollbacks, a late picture in 90 to 100%: each of our inputs waits up to a frame to be sent, which
+	// a faster PC's room takes)
+	if (tight) return auto_delay(s.rtt_ms, s.jitter_ms, frame_ms, 0, near ? 0 : 1);
 	return auto_delay(s.rtt_ms, s.jitter_ms, frame_ms, room, near ? 0 : 1);
 }
 
@@ -864,6 +869,12 @@ int AutoDelay::update(const Session &session, double now, bool between_rounds)
 	const Session::Stats &s = session.stats();
 	const uint32_t f = session.frame();
 	if (f <= 120 || s.rtt_ms <= 0) return -1;   // (the ping not known well yet)
+	// (the other PC's room 0 or 1 for 2 s on end: tight; 2 or more for 20 s on end: not. Their room moves with what's
+	// on screen, and the delay isn't to go with it)
+	const bool tight_now = s.peer_room >= 0 && s.peer_room <= 1;
+	if (tight_now == tight) tight_since = -1;
+	else if (tight_since < 0) tight_since = now;
+	else if (now - tight_since >= (tight ? 20000 : 2000)) tight = tight_now, tight_since = -1;
 	const int ping_wants = want(s);
 	if (ping_wants <= floor_ping - 2) floor_until = 0;   // (the held-back frames' floor let go once the ping's clearly better than then)
 	const int cur = session.delay(), keep = now < floor_until ? floor : 0, w = std::max(ping_wants, keep);

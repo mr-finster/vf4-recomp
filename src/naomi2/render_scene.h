@@ -116,6 +116,16 @@ inline void sort_by_zkey(std::vector<Tri> &v, std::vector<Tri> &tmp)
 	if (src != v.data()) std::memcpy(v.data(), src, n * sizeof(Tri));
 }
 
+struct Scene;
+// The sorted translucent triangles put right where the key (a triangle's farthest corner) says the wrong thing: long
+// hair's strands cross one another, and a strand whose far end is behind another's was drawn under it along its
+// whole length (GitHub issue 15: patches in a long hair). The board sorts pixel by pixel; this finds, at each of the
+// game's own pixels, which 3D triangle is in front of which, and moves triangles so that every pair it saw is in
+// that order (where three or more go round in a ring, or two pass through each other, the key's order is kept).
+// One order for every rasterizer. cell: the picture's pixels to one of the game's; cull_small as the rasterizers'.
+// VF4_TRANS_ORDER=0 without, =2 says what it did.
+void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small);
+
 // Modifier volume triangle, already projected
 struct MvTri
 {
@@ -439,5 +449,12 @@ struct RasterOptions
 };
 void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 *image, int width, int height,
             const RasterOptions &opt);
+
+// Fog goes over a shadow: the board darkens a polygon's colours where a volume covers it, then fogs it. The rasterizers
+// darken the finished pixel, fog and all, so a picture faded out by its fog kept its shadows (the first VF4's Game Over:
+// white fog over everything, the loser's shadow left on the words; issue 6). What's lost is the fog's own part,
+// fog colour x fog x (1 - shadow scale), and they add it back. Whether a frame has any to add: table fog that isn't
+// nothing, over a polygon that takes shadows. VF4_NO_FOG_OVER_SHADOW=1: as before.
+bool fog_over_shadows(const Scene &sc, const u32 *pvr);
 
 } // namespace naomi2::rend

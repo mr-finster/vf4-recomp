@@ -213,7 +213,7 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   Renders to a texture (the harbour stage's water
   reflection) are drawn and used, as the reference does by default.
 - Wider shapes (16:10, 16:9, 21:9; `src/naomi2/shapes.h`): as below for 16:9, with the shape's own ratio and
-  width (21:9: 1138 x 480 at 1x). Online, a match plays the host's shape.
+  width (21:9: 1138 x 480 at 1x). Online, a match plays the wider of the two players' shapes, and each sees their own.
 - Widescreen: the game's own aspect ratio (a 4:3 constant its projection and its view culling share, at main RAM
   0x029894, with the stage camera's, the light-ray effect's and, on Evolution and Final Tuned, the effects' (the
   forest pond's water, the falling petals)) is set to 16:9, as the reference emulator's widescreen patch
@@ -451,7 +451,7 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   docs/CUSTOMIZE-SPEC.md; the same 11 on every version, so a fighter's rank reads alike everywhere: the first VF4's
   own ladder, 小覇王 and 覇王 and then branches by win rate and streak, 名人/達人/鉄人 or 帝王/拳王/魔王, then 鬼神 to
   大帝 or 風神 to 皇帝, isn't used; checked 19 Nov against VFDC's two ranking FAQs and namu.wiki, which lists
-  Evolution and Final Tuned together); a match lost at a dan rank or a title takes a point back, never a rank. Final Tuned's VF1 model comes at 1st dan (as a card of Shodan and up
+  Evolution and Final Tuned together); from 1st dan on only matches against people count (since rc6), and one lost takes a point back, never a rank. Final Tuned's VF1 model comes at 1st dan (as a card of Shodan and up
   had it), its change moves' option 2 at 1st kyu; colors, hair and eyes stay free. Kept in unlocks.ini in the data
   folder, by profile and fighter (rank points, wins, losses, a bit an item), so it carries between both Evolutions and
   Final Tuned (the cart earns the items too, for the discs). What isn't earned is taken off as a look's worn (a look

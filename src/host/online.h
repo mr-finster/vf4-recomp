@@ -547,6 +547,25 @@ private:
 	std::string pre_token;
 	mutable double r2_local_out_at = 0;   // (the loser out on this game's own frames, the arcade's ending: room2_win_sequence)   // (decided, the arcade's KO, replay and win poses still on: the seat's changes wait)   // (this seat's decided match: the lobby calling the next in line, or about to: the rematch held)
 	bool rematch_coming() const;    // (a decided match's out player back in, or their Start pressed since: a rematch on its way)
+	// The room's Winner may change character On, the same two playing on: at the loser's Start for the rematch both
+	// games quit the session (QUIT_REPICK) and the same seat starts a fresh one, both at the select (online_room.cpp)
+	static constexpr uint8_t QUIT_REPICK = 3;
+	bool r2_repick_want = false;   // (this player, beaten, pressed Start for a rematch under the rule: held, the seat to start again)
+	// (told through the match's own inputs, not by the quit alone: the beaten player's game sets REPICK_BIT, a bit no
+	// board reads, on its input word from the held Start on; the other's game starts the seat again when it has an input
+	// with it. The one who set it waits till the other must have it: no game runs more than MAX_ROLLBACK frames past the
+	// last input it has, nor sends more than its delay ahead, so an input of theirs 20 frames past the bit's says so; or
+	// 3 s. A quit lost on a bad link (it's three packets at once, then silence) used to leave the other side playing on
+	// to "connection lost" and the match void, then every one after it: seen at 120 ms, 15 Dec)
+	static constexpr uint16_t REPICK_BIT = 0x4000;
+	bool r2_repick_seen = false;   // (the other's inputs have the bit)
+	size_t r2_repick_scan = 0;     // (the other's inputs looked through so far)
+	size_t r2_repick_frame = 0;    // (the first frame this side's word had it)
+	double r2_repick_at = 0;       // (and when, ms; 0 not yet)
+	uint32_t r2_repick_gen = 0;
+	std::string r2_repick_seat;    // (the seat's token r2_repick_gen counts for)
+	bool room2_repick_due();
+	void room2_repick();
 	void room2_next_cell(game_menu::net_cells &c) const;   // (the footer's: who plays next in the room)
 	void stop_activity(bool said = false, uint8_t quit_reason = 0);   // (stop as it was: whatever's on, a room's membership kept)
 	void watch_begin(const std::string &w);   // (watching w from here: what's on stopped first, a room's membership kept)
@@ -555,6 +574,7 @@ private:
 	int r2_late_wait = 0, r2_late_give = 0;   // (a Start held while unsure of the lobby's word: frames it's waited, then frames still to give)
 	uint32_t r2_auto_tap = 0;   // (a seat's first match: this player's Start pressed by their game, its frames)
 	uint8_t r2_in_seen = 0;     // (a seat's first match: the players seen in by the joined byte, kept till both are in)
+	bool r2_in_clear = false;   // (the game seen with nobody in since the seat began: r2_in_seen counts from there)
 	bool r2_lost = false;   // (this player beaten in the seat's match on now: from its deciding KO till a new one's on)
 	int r2_to_win = 0;   // (the seat's match's rounds to win: the host's setting, read at its start; 0 not known)
 	// (the score's held reading from frames run for good only (both players' inputs in): each frame's bytes kept by the

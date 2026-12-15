@@ -1,6 +1,6 @@
 // unlocktest: Game > Items earned by playing (src/host/unlocks.h), every rank from 10th kyu to Champion, with no ROM
 // and no window. A fighter climbs the whole ladder by won matches (against the computer, then a person): each rank
-// reached once, in order, never skipped; an item for each win and one for each new rank, never one twice; the VF1
+// reached once, in order, never skipped (against the computer up to 1st dan, nothing past it); an item for each win and one for each new rank, never one twice; the VF1
 // model from 1st dan and the change moves' option 2 from 1st kyu; losses never take a rank away; unlocks.ini saved and
 // read back after every match, as a restart would; and a match's end (unlocks::Watch) counted once, a draw for no one.
 //   unlocktest [scratch folder]   (default /tmp)
@@ -77,10 +77,13 @@ static void climb(const std::string &ini, bool vs_person, int pool)
 		book = back;
 	}
 	const unlocks::Fighter &f = book.profiles[2].fighters[5];
-	check(unlocks::rank_of(f.points) == unlocks::RANKS - 1, std::string("Champion reached ") + how);
-	for (int r = 0; r < unlocks::RANKS; r++)
+	// (against the computer 1st dan is the top: nothing counts from there, won or lost; its wins bring items still)
+	const int top = vs_person ? unlocks::RANKS - 1 : unlocks::FIRST_DAN;
+	check(unlocks::rank_of(f.points) == top, std::string(vs_person ? "Champion" : "1st dan") + " reached " + how);
+	if (!vs_person) check(f.points == unlocks::rank_start(unlocks::FIRST_DAN), "the points at 1st dan stay as they were against the computer");
+	for (int r = 0; r <= top; r++)
 		check(reached[size_t(r)] == 1, "rank " + std::to_string(r) + " reached once " + how + " (" + std::to_string(reached[size_t(r)]) + ")");
-	check(items == std::min(pool, wins + unlocks::RANKS - 1), std::string("every item earned ") + how);
+	check(items == std::min(pool, wins + top), std::string("every item earned ") + how);
 	std::remove(ini.c_str());
 }
 

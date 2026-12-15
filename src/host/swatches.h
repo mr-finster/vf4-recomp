@@ -66,12 +66,13 @@ public:
 	// The board let go once there's nothing asked of it (Customize not looked at for a while: a whole second machine's
 	// memory given back); the next thing asked for, or warm(), boots one again. What's made stays, and the cache
 	void rest(bool now = false);
+	bool all_made();   // (every fighter's swatches, both costumes: nothing left for background() to make)
 	// Whether one's being made now (the screen's "Matching the colors" note), and a count that goes up as each is done
 	bool busy() const { return busy_.load(); }
 	uint64_t done() const { return done_.load(); }
 
 private:
-	static constexpr int FORMAT = 6;   // (the cache's "swatches N": 6 the hair's roots, weighted ("soft" lines); 5 the hair's dark edge in its masks; 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
+	static constexpr int FORMAT = 7;   // (the cache's "swatches N": 7 no face among the colors' parts, a picture read a few pixels otherwise; 6 the hair's roots, weighted ("soft" lines); 5 the hair's dark edge in its masks; 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
 	void run();
 	// (a fighter and costume's swatches; with `under` only the hair and eye masks, drawn wearing that look's items)
 	bool make(int fighter, int costume, Set &out, const naomi2::Vf4Look *under = nullptr);

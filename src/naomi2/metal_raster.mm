@@ -19,7 +19,9 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -295,7 +297,7 @@ struct PS
 // What a run of triangles of one polygon needs
 struct Run { u32 first, count, poly; };
 
-enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY };
+enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY, S_SHADOW_FOG };
 
 class MetalRaster : public GpuRaster
 {
@@ -403,6 +405,7 @@ private:
 	std::deque<int> flight;   // (slots in flight with opt.defer, oldest first)
 	std::mutex sm;            // (the slots' busy, against the GPU's thread copying out)
 	std::condition_variable scv;
+	int telling = 0;          // (done(tag) being called, its slot free already: drain() waits for it too. metal_raster.h)
 
 	// A picture waited for and copied out (made opaque, its sides filled, as asked)
 	void complete(Slot &sl)
@@ -453,7 +456,7 @@ public:
 	{
 		while (!flight.empty()) finish_one();
 		std::unique_lock<std::mutex> lk(sm);
-		scv.wait(lk, [&] { return !slots[0].busy && !slots[1].busy && !slots[2].busy; });
+		scv.wait(lk, [&] { return !slots[0].busy && !slots[1].busy && !slots[2].busy && (!telling || DONE_NOT_WAITED); });
 	}
 	~MetalRaster() override { drain(); }
 
@@ -530,6 +533,12 @@ private:
 				st.readMask = 0x81;
 				st.depthStencilPassOperation = MTLStencilOperationKeep;
 				st.writeMask = 0;
+				break;
+			case S_SHADOW_FOG:   // the same pixels, each once (its summary bit cleared)
+				st.stencilCompareFunction = MTLCompareFunctionEqual;
+				st.readMask = 0x81;
+				st.depthStencilPassOperation = MTLStencilOperationZero;
+				st.writeMask = 0x01;
 				break;
 			default:
 				break;
@@ -653,6 +662,7 @@ private:
 		// Each is sent starting from its third vertex (flat shading takes the third vertex's colours).
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
+		order_translucent(sc, sorted, width, height, opt.scale, cull_small);
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		float maxz = 0;
@@ -876,6 +886,30 @@ private:
 			[enc setBlendColorRed:shad_scale green:shad_scale blue:shad_scale alpha:1];
 			[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 			[enc setVertexBuffer:vbuf offset:0 atIndex:0];
+			if (fog_over_shadows(sc, pvr))
+			{
+				// the fog's part put back over the shadows: the polygons that take them again, as fog alone (fog_ctrl 3:
+				// the fog's colour, its amount as alpha), added where a shadow fell and the polygon's the one seen
+				FUni fs = fu;
+				for (int k = 0; k < 3; k++) fs.ram[k] *= 1 - shad_scale;
+				[enc setRenderPipelineState:p_blend];
+				[enc setDepthStencilState:state(2, false, S_SHADOW_FOG)];
+				[enc setFragmentBytes:&fs length:sizeof fs atIndex:1];
+				[enc setFragmentTexture:dummy atIndex:0];
+				for (int pass = 0; pass < 2; pass++)
+					for (const Run &r : runs[pass])
+					{
+						const PS &s = ps[r.poly];
+						if (!s.shadow || s.g.fog_ctrl != 0) continue;
+						GPoly g = s.g;
+						g.flags &= F_CLIP_OUT;
+						g.fog_ctrl = 3, g.src_instr = 4, g.dst_instr = 1, g.pass = 0;
+						[enc setFragmentBytes:&g length:sizeof g atIndex:0];
+						[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:r.count indexType:MTLIndexTypeUInt32
+						               indexBuffer:ibuf indexBufferOffset:(NSUInteger)r.first * 4];
+					}
+				[enc setFragmentBytes:&fu length:sizeof fu atIndex:1];
+			}
 		}
 		draw_pass(2);
 		[enc endEncoding];
@@ -905,10 +939,15 @@ private:
 				const uint64_t t = slp->tag;
 				{
 					std::lock_guard<std::mutex> lk(self->sm);
-					slp->busy = false;
+					slp->busy = false;   // (its slot free for the next picture from here on)
+					self->telling++;
+					self->scv.notify_all();
 				}
-				self->scv.notify_all();
+				if (LATE_DONE_MS) std::this_thread::sleep_for(std::chrono::milliseconds(LATE_DONE_MS));
 				d(t);
+				std::lock_guard<std::mutex> lk(self->sm);   // (told under the lock: drain() ends, and all this may be gone, only after)
+				self->telling--;
+				self->scv.notify_all();
 			}];
 			[cb commit];
 		}

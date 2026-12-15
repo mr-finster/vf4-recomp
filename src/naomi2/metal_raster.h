@@ -6,6 +6,7 @@
 #include "render_scene.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 
@@ -16,6 +17,11 @@ namespace naomi2::rend {
 // driver, 13 Dec. The player's program says so and closes (vf4play). (sdlgpu_raster.cpp's)
 bool gpu_lost();
 void gpu_lost_note(const char *error);   // (an SDL GPU error: taken as the device's loss if it says so)
+
+// (tests: VF4_TEST_LATE_DONE_MS=N: each done(tag) called N ms after its slot's free, the moment above made wide;
+// VF4_TEST_NO_DONE_WAIT=1: drain() doesn't wait for it, as before: the canary)
+inline const int LATE_DONE_MS = getenv("VF4_TEST_LATE_DONE_MS") ? atoi(getenv("VF4_TEST_LATE_DONE_MS")) : 0;
+inline const bool DONE_NOT_WAITED = getenv("VF4_TEST_NO_DONE_WAIT") != nullptr;
 
 class GpuRaster
 {
@@ -32,7 +38,10 @@ public:
 	// (every picture in flight drawn already: finish_one wouldn't wait. Unknown: true, waited for as before)
 	virtual bool flight_done() { return true; }
 	// Pictures drawn with opt.async: copied out by the GPU's own thread as each is drawn, then done(tag) called
-	// there (tag: as set before the raster). drain(): every picture drawn and copied out.
+	// there (tag: as set before the raster). drain(): every picture drawn and copied out, and every done(tag) back: what
+	// it fills may go after. (Till rc6 the last done could still be on its way: a slot is free before it's called. One of
+	// Customize's boards ended in between had its list written to after it was gone: "std::bad_array_new_length" as
+	// Customize closed, seen on arm64 Linux, 16 Dec; Windows and Linux draw through the same code)
 	std::function<void(uint64_t)> done;
 	uint64_t tag = 0;
 	virtual void drain() = 0;

@@ -16,6 +16,7 @@
 #include <cctype>
 #include <string>
 #include <atomic>
+#include <chrono>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -81,7 +82,7 @@ struct PS
 };
 struct Run { u32 first, count, poly; };
 
-enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY };
+enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY, S_SHADOW_FOG };
 enum Kind { K_POLY, K_MV, K_SHADOW };
 
 // A device of a rasterizer's own, kept when the rasterizer goes and taken again by the next that wants one. Customize's
@@ -299,7 +300,7 @@ public:
 		while (!flight.empty()) finish_one();
 		std::unique_lock<std::mutex> lk(sm);
 		if (say) fprintf(stderr, "gpu drain: busy %d %d %d, queue %zu, worker %d, fences %d %d %d\n", int(slots[0].busy), int(slots[1].busy), int(slots[2].busy), out_queue.size(), int(worker.joinable()), int(slots[0].fence != nullptr), int(slots[1].fence != nullptr), int(slots[2].fence != nullptr));
-		scv.wait(lk, [&] { return !slots[0].busy && !slots[1].busy && !slots[2].busy; });
+		scv.wait(lk, [&] { return !slots[0].busy && !slots[1].busy && !slots[2].busy && (!telling || DONE_NOT_WAITED); });
 		if (say) fprintf(stderr, "gpu drain: done\n");
 	}
 
@@ -350,6 +351,7 @@ private:
 	std::function<void(uint64_t)> out_done;
 	std::thread worker;
 	bool stop = false;
+	int telling = 0;            // (done(tag) being called, its slot free already: drain() waits for it too. metal_raster.h)
 
 	// A picture waited for and copied out: made opaque, its sides filled, as asked
 	void copy_out(Slot &sl)
@@ -416,10 +418,16 @@ private:
 			const uint64_t t = sl.tag;
 			{
 				std::lock_guard<std::mutex> lk(sm);
-				sl.busy = false;
+				sl.busy = false;   // (its slot free for the next picture from here on)
+				if (d) telling++;
 			}
 			scv.notify_all();
-			if (d) d(t);
+			if (!d) continue;
+			if (LATE_DONE_MS) std::this_thread::sleep_for(std::chrono::milliseconds(LATE_DONE_MS));
+			d(t);
+			std::lock_guard<std::mutex> lk(sm);   // (told under the lock: drain() ends, and all this may be gone, only after)
+			telling--;
+			scv.notify_all();
 		}
 	}
 	std::unordered_map<u64, SDL_GPUGraphicsPipeline *> pipes;
@@ -583,6 +591,8 @@ private:
 				st.pass_op = SDL_GPU_STENCILOP_ZERO; wmask = 0x02; break;
 			case S_SHADOW_APPLY:   // reference 0x81: takes shadows and is in a volume
 				st.compare_op = SDL_GPU_COMPAREOP_EQUAL; rmask = 0x81; st.pass_op = SDL_GPU_STENCILOP_KEEP; wmask = 0; break;
+			case S_SHADOW_FOG:   // the same pixels, each once (its summary bit cleared)
+				st.compare_op = SDL_GPU_COMPAREOP_EQUAL; rmask = 0x81; st.pass_op = SDL_GPU_STENCILOP_ZERO; wmask = 0x01; break;
 			default: break;
 			}
 			d.front_stencil_state = d.back_stencil_state = st;
@@ -759,6 +769,7 @@ private:
 		// takes the third vertex's colours, and the first vertex is the provoking one here)
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
+		order_translucent(sc, sorted, out_w, out_h, out_opt.scale, cull_small);   // (the vertices are in the picture's own pixels)
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		for (int pass = 0; pass < 3; pass++)
@@ -1091,6 +1102,32 @@ private:
 				SDL_SetGPUStencilReference(rp, 0x81);
 				SDL_SetGPUBlendConstants(rp, SDL_FColor{shad_scale, shad_scale, shad_scale, 1});
 				SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+			}
+			// the fog's part put back over the shadows (metal_raster.mm's)
+			if (fog_over_shadows(sc, pvr) && bind(pipeline(K_POLY, 4, 1, false, 2, false, S_SHADOW_FOG)))
+			{
+				const SDL_GPUBufferBinding binds[2] = {vbind, {lbuf, 0}};
+				SDL_BindGPUVertexBuffers(rp, 0, binds, 2);
+				SDL_BindGPUVertexStorageBuffers(rp, 0, &sbuf, 1);
+				SDL_BindGPUIndexBuffer(rp, &ibind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+				SDL_SetGPUStencilReference(rp, 0x81);
+				const SDL_GPUTextureSamplerBinding tb{dummy, sampler};
+				SDL_BindGPUFragmentSamplers(rp, 0, &tb, 1);
+				FUni fs = fu;
+				for (int k = 0; k < 3; k++) fs.ram[k] *= 1 - shad_scale;
+				SDL_PushGPUFragmentUniformData(cb, 1, &fs, sizeof fs);
+				for (int pass = 0; pass < 2; pass++)
+					for (const Run &r : runs[pass])
+					{
+						const PS &s = ps[r.poly];
+						if (!s.shadow || s.g.fog_ctrl != 0) continue;
+						GPoly g = s.g;
+						g.flags &= F_CLIP_OUT;
+						g.fog_ctrl = 3, g.src_instr = 4, g.dst_instr = 1, g.pass = 0;
+						SDL_PushGPUFragmentUniformData(cb, 0, &g, sizeof g);
+						SDL_DrawGPUIndexedPrimitives(rp, r.count, 1, r.first, 0, 0);
+					}
+				SDL_PushGPUFragmentUniformData(cb, 1, &fu, sizeof fu);
 			}
 		}
 		draw_pass(2);

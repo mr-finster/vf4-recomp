@@ -501,6 +501,8 @@ struct CustomAt
 	// theirs on (or the other way round). hair_eyes_at 0: no hair or eye colours. fighters: each player's fighter, a
 	// byte every 4 (0: the record's +3).
 	uint32_t item_stride = 16, item_entry = 12, item_first = 1, look_base = 0, fighters = 0;
+	// A byte a fighter whose bit 0 crosses the costumes in the item table's entries (vf4_items_not_on); 0: not known
+	uint32_t costume_swap = 0;
 };
 constexpr uint32_t VF4_LOOK_BASE = 192;
 const CustomAt *custom_at(const Board &board)
@@ -512,9 +514,12 @@ const CustomAt *custom_at(const Board &board)
 		0x19D38, 0x31B0DC, 0xAC, 0x241BE8, 0x134218, 0x28A078, 0x28A1A8, 12, 0x3001CC};
 	// Evolution's disc: no region tests on the way (and it loads the items' models, which the cart has none of):
 	// only the card tests, items and colours
-	static const CustomAt EVO_DISC = {
-		{{0xB1D1E, 0x8B04, 0xA004}, {0xAFB6A, 0x8B07, 0xA007}}, {}, 0,
-		0x31B55C, 0xAC, 0x30EA9C, 0, 0x290BFC, 0, 0, 0};
+	static const CustomAt EVO_DISC = [] {
+		CustomAt c{{{0xB1D1E, 0x8B04, 0xA004}, {0xAFB6A, 0x8B07, 0xA007}}, {}, 0,
+		           0x31B55C, 0xAC, 0x30EA9C, 0, 0x290BFC, 0, 0, 0};
+		c.costume_swap = 0x144D08;   // (the same sixteen bytes as Final Tuned's at 0x1682FC, found by them, 15 Dec)
+		return c;
+	}();
 	// Final Tuned's disc: the Evo disc's shape (two card tests, a human's bit 2 of a byte), its records 0x68 apart (the
 	// colours 5 bits each, at +0x24 and +0x28; the items at +0x30 and +0x34; hair and eyes at +0x4E), its item table's
 	// first word a count. Its lists keep every Evo item at the same number, with about 35 new ones in the gaps.
@@ -529,6 +534,7 @@ const CustomAt *custom_at(const Board &board)
 		c.items_counted = true;
 		c.select_words = 0x2926E0;
 		c.moves_at = 0x1A;
+		c.costume_swap = 0x1682FC;
 		return c;
 	}();
 	// The first VF4 (cart, and the disc: Rev C, its code the cart's 0xEA0 on at the dressing, 0x2DA0 at the colours):
@@ -623,6 +629,16 @@ int vf4_custom_colours(const Board &board)
 	return c && c->colour_bits == 5 ? 20 : 16;
 }
 
+// The first VF4's entry (28 bytes: the place, then six words, the name parts of the fighter's option model): words 1, 3
+// and 5 costume A's, 2, 4 and 6 costume B's, 0 none (15 Dec, its table read: Pai's five arm items A's alone and five
+// B's alone, Vanessa's five and five)
+static bool first_vf4_has(const uint8_t *e, int costume)
+{
+	for (int k = 1 + costume; k <= 6; k += 2)
+		if (rd32(e, 4u * uint32_t(k)) != 0) return true;
+	return false;
+}
+
 std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place)
 {
 	std::vector<uint8_t> out;
@@ -636,7 +652,19 @@ std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place
 	for (uint32_t i = 0; i < n; i++)
 	{
 		const uint8_t *e = r + list + c->item_entry * i;
-		if (e[0] == place && e[1] != 0xFF && rd32(e, 4) != 0) out.push_back(uint8_t(c->look_base + i + 1));
+		if (e[0] != place) continue;
+		if (c->item_entry == 28)
+		{
+			if (first_vf4_has(e, 0) || first_vf4_has(e, 1)) out.push_back(uint8_t(c->look_base + i + 1));
+			continue;
+		}
+		const bool first = e[1] != 0xFF && rd32(e, 4) != 0;
+		// (15 Dec, the owner's yes: an entry only the table's second set has a model for was in no list, never
+		// offered: Pai's crests, Jacky's back prints, Kage's tail, Wolf's wrist wear, Brad's head gear, Lau's and
+		// Lion's cut hair. Each drawn in the preview on its one costume (vf4_items_not_on says which). Not Goh's 30,
+		// nor Lion's in Evolution (a shaved head): neither changes a pixel on either costume from any side)
+		const bool second = !first && c->item_entry >= 12 && c->costume_swap && e[2] != 0xFF && rd32(e, 8) != 0 && !((fighter == 14 || fighter == 8) && i + 1 == 30);
+		if (first || second) out.push_back(uint8_t(c->look_base + i + 1));
 	}
 	return out;
 }
@@ -645,22 +673,32 @@ std::vector<uint8_t> vf4_items_not_on(const Board &board, int fighter, int costu
 {
 	// (13 Dec, a GitHub report: a hat modelled for Type B alone said On for Type A, and nothing was worn. An entry's
 	// byte 1 + n is costume n's kind, 0xFF none, and the word at 4 + 4n its model, 0 none; the costume's n is its
-	// number XOR bit 0 of the fighter's byte at SWAP. The list above reads n 0 alone. Final Tuned's addresses, with
-	// thanks to the VF4 Final Tuned Rev B recomp's notes for the table's reading)
-	constexpr uint32_t FT_ITEMS = 0x2DD3D8, FT_SWAP = 0x1682FC;
+	// number XOR bit 0 of the fighter's byte at CustomAt::costume_swap. The list above reads n 0 alone. Final Tuned's
+	// first, with thanks to the VF4 Final Tuned Rev B recomp's notes for the table's reading; Evolution's disc the
+	// same table and the same sixteen swap bytes (15 Dec: 38 of its 858 items are one costume's alone; Kage's item 81
+	// drawn on his B alone and Sarah's on her A alone in the preview, as the table and the swap say))
 	std::vector<uint8_t> out;
 	const CustomAt *c = custom_at(board);
-	if (!c || c->items != FT_ITEMS || c->item_entry < 12 || fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1) return out;
+	if (!c || (!c->costume_swap && c->item_entry != 28) || c->item_entry < 12 || fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1) return out;
 	const uint8_t *r = board.ram.data();
 	const uint32_t at = c->items_other && fighter == (int)c->other_fighter && r[c->region] != 0 ? c->items_other : c->items + c->item_stride * uint32_t(fighter);
 	const uint32_t n = c->items_counted ? rd32(r, at) : rd32(r, at) / c->item_entry, list = rd32(r, at + 4) & 0x1FFFFFF;
 	if (list == 0 || n > 255 - c->look_base || list + n * c->item_entry > board.ram.size()) return out;
-	const uint32_t set = uint32_t(costume) ^ (r[FT_SWAP + uint32_t(fighter)] & 1u);
+	const uint32_t set = uint32_t(costume) ^ (c->costume_swap ? r[c->costume_swap + uint32_t(fighter)] & 1u : 0u);
 	for (uint32_t i = 0; i < n; i++)
 	{
 		const uint8_t *e = r + list + c->item_entry * i;
-		if (e[0] > 3 || e[1] == 0xFF || rd32(e, 4) == 0) continue;   // (not in the lists at all)
-		if (e[1 + set] == 0xFF || rd32(e, 4 + 4 * set) == 0) out.push_back(uint8_t(c->look_base + i + 1));
+		if (c->item_entry == 28)
+		{
+			// (Pai's costumes the other way round in the table, as Final Tuned's swap byte has hers: each of her ten drawn in
+			// the preview on the other one. Wolf's, swapped there too, has none here that tells)
+			const int mine = fighter == 5 ? 1 - costume : costume;
+			if (e[0] <= 3 && !first_vf4_has(e, mine) && first_vf4_has(e, 1 - mine)) out.push_back(uint8_t(c->look_base + i + 1));
+			continue;
+		}
+		const bool has[2] = {e[1] != 0xFF && rd32(e, 4) != 0, e[2] != 0xFF && rd32(e, 8) != 0};
+		if (e[0] > 3 || (!has[0] && !has[1]) || (!has[0] && (fighter == 14 || fighter == 8) && i + 1 == 30)) continue;   // (not in the lists at all)
+		if (!has[set]) out.push_back(uint8_t(c->look_base + i + 1));
 	}
 	return out;
 }
@@ -1369,6 +1407,27 @@ void ram_set(Board &board, uint32_t off, const void *v, uint32_t n)
 	memcpy(board.ram.data() + off, v, n);
 	if (board.cpu.rec) board.cpu.rec->code_written(off & ~3u, ((off & 3u) + n + 3u) & ~3u);
 }
+// A command for Evolution's sound driver, queued as the game's own sender does it (the disc's 0x0C0E8840: the ring's
+// next place, a pointer into sound RAM at 0x0C557680, 0xA0800400 to 0xA0800500 four bytes a place; taken only while
+// the place is empty and the sender's own flag, 0x0C55767C, is down). GitHub issue 12: with a card in, Evolution
+// holds the cursor to the card's fighter and follow moves the card's instead, so the game never asked for the
+// cursor's sound (0x000400A9, as it sends it for a move with no card: VF4_TRACE at the sender, 15 Dec)
+void evo_sound_cmd(Board &board, uint32_t cmd)
+{
+	const uint32_t LOCK = 0x55767C, PTR = 0x557680;
+	uint32_t lock, ptr;
+	memcpy(&lock, board.ram.data() + LOCK, 4);
+	memcpy(&ptr, board.ram.data() + PTR, 4);
+	if (lock || ptr < 0xA0800400u || ptr >= 0xA0800500u || (ptr & 3)) return;
+	const uint32_t off = ptr & 0x7FFFFFu;
+	if (off + 4 > board.aram.size()) return;
+	uint32_t now;
+	memcpy(&now, board.aram.data() + off, 4);
+	if (now) return;   // (the driver hasn't taken the last one from this place yet: the game's sender gives up too)
+	board.aram_set32(off, cmd);
+	ptr = ptr + 4 == 0xA0800500u ? 0xA0800400u : ptr + 4;
+	ram_set(board, PTR, &ptr, 4);
+}
 // A fighter's experience byte and points as the card holds them (below 1st dan the experience, 0-99, a level each
 // 100; from 1st dan the win and loss streaks, 4 bits each, and the points), set so the game's own rank rule moves it
 // on the same win this program's does: a match won against a person going up a rank (the game's own 「昇格戦」 under
@@ -1453,11 +1512,15 @@ void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const Car
 		if (t.god) marks |= 1u << 14;
 		p[22] = uint8_t(marks), p[23] = uint8_t(marks >> 8);
 	}
-	if (ft && c.items && item_bits_ok(ram))   // (offline: the items the profile owns, the record's 64 bits, and its coins, bits 3-4 of +18)
+	// (offline: the items the profile owns, the record's 64 bits, and its coins, bits 3-4 of +18. Online: the extra win
+	// poses' alone, every card's, the same on both machines: without them the winner had only the plain ones there (a
+	// tester asked, 15 Dec). VF4_NO_ONLINE_POSES=1: none, as till rc5)
+	static const bool no_poses = getenv("VF4_NO_ONLINE_POSES") != nullptr;
+	if (ft && (c.items || !no_poses) && item_bits_ok(ram))
 	{
-		const uint64_t bits = owned_bits(ram, f, c.owned[size_t(f)]);
+		const uint64_t bits = owned_bits(ram, f, c.items ? c.owned[size_t(f)] : std::bitset<256>{});
 		for (int i = 0; i < 8; i++) p[9 + i] = uint8_t(bits >> (8 * i));
-		p[18] |= uint8_t((c.coins[size_t(f)] & 3) << 3);
+		if (c.items) p[18] |= uint8_t((c.coins[size_t(f)] & 3) << 3);
 	}
 	if (c.name_typed)   // (the name as typed, lower case and kana too: the game draws them, as the arcade's cards had them)
 	{
@@ -1682,7 +1745,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 	// 0x0C0481EE (before cmp/gt r1,r2, the count read from the card's image +0x12), made mov #-1,r1: never few
 	// (held for the version after rc5: it changes Evolution's memory with a card in, so the online version with it, and
 	// rc5 is a fix for rc4's freeze that plays with rc4. EVO_NEVER_FEW true and NET_VERSION 32 together)
-	constexpr bool EVO_NEVER_FEW = false;
+	constexpr bool EVO_NEVER_FEW = true;   // (on with NET_VERSION 32, rc6)
 	if (EVO_NEVER_FEW && a.format == 2)
 		for (const auto &[off, was, next_is] : {std::tuple<uint32_t, uint16_t, uint16_t>{0x3A9CAu, 0xE103, 0x3817}, {0x3A9D2u, 0xE109, 0x3817}, {0x481EEu, 0xE109, 0x3217}})
 		{
@@ -1731,6 +1794,18 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		memcpy(w, r + 0x4AA28, 4);
 		if (w[0] == 0xA1E6 && w[1] == 0x0009) { const uint16_t to_sound = 0xA10E; ram_set(board, 0x4AA28, &to_sound, 2); }
 	}
+	if (a.format == 2 && !([]() -> const char * { static const char *const v = getenv("VF4_RENEW_SHOWN"); return v; }()))
+	{
+		// (Evolution's the same, till rc6: the hint's call from the select's loop made a nop, and the hold's branch
+		// (0x0C048242: bt 0x0C048280) always taken: the window asked to throw the card away for a new one)
+		uint16_t h[3], c[3];
+		uint32_t to;
+		memcpy(h, r + 0x4823E, sizeof h);
+		if (h[0] == 0x5192 && h[1] == 0x2118 && h[2] == 0x891D) { const uint16_t never = 0xA01D; ram_set(board, 0x48242, &never, 2); }
+		memcpy(c, r + 0x78200, sizeof c);
+		memcpy(&to, r + 0x78264, 4);
+		if (c[0] == 0xD118 && c[1] == 0x6493 && c[2] == 0x410B && to == 0x0C079CA0) { const uint16_t nop = 0x0009; ram_set(board, 0x78204, &nop, 2); }
+	}
 	if (a.format == 4 && !([]() -> const char * { static const char *const v = getenv("VF4_RENEW_SHOWN"); return v; }()))
 	{
 		static const uint16_t was[] = {0x6483, 0xD118, 0x410B};
@@ -1739,6 +1814,13 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		memcpy(now, r + 0x82EC0, sizeof now);
 		memcpy(&to, r + 0x82F24, 4);
 		if (memcmp(now, was, sizeof was) == 0 && to == 0x0C084AA0) { const uint16_t nop = 0x0009; ram_set(board, 0x82EC4, &nop, 2); }
+		// (and the select's own count of P+K+G held (0x0C049EE0: 60 fields of all three), which put the player in the
+		// renewal mode whatever the hint said: no new card ever comes, the timer stopped and no button left it, the
+		// program had to be closed (found 15 Dec, every version till rc5). Its branch past, taken when not held
+		// (0x0C04A122: bt 0x0C04A160), made one always taken; the next instruction, run with it, is harmless)
+		uint16_t held[3];
+		memcpy(held, r + 0x4A11E, sizeof held);
+		if (held[0] == 0x5192 && held[1] == 0x2118 && held[2] == 0x891D) { const uint16_t never = 0xA01D; ram_set(board, 0x4A122, &never, 2); }
 		// (and the renewal mode a card with 9 plays or fewer left is put in at the select, 「カード更新モード」 under its
 		// records: plays is the games played here, so every card under 10 games had it. The select (0x0C04A0C0) reads
 		// the card's plays (mov.w @r1,r2; mov #9,r1; cmp/gt r1,r2; bt to the normal call, 0x0C04A100); the 9 made -1, so
@@ -1937,6 +2019,10 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
 		}
 		const int f = step ? r[slots + 12u * slot + 1] & 15 : img[3] & 15;   // (still: the card's own, as read)
 		if (f == 13) continue;   // (Dural: none of hers)
+		// (Evolution: the cursor's sound for the move, which the game with its cursor held never sends; Final Tuned
+		// sends its own. VF4_NO_EVO_CURSOR_SOUND=1 without)
+		static const bool no_evo_sound = getenv("VF4_NO_EVO_CURSOR_SOUND") != nullptr;
+		if (step && a.format == 2 && slot != int(r[cursors + p]) && !no_evo_sound) evo_sound_cmd(board, 0x000400A9u);
 		const Vf4CardFighter &d = c.fighters[size_t(f)];
 		uint8_t h[8];   // (the header's fighter, level, wins and losses: +3 to +9)
 		memcpy(h, img + 2, 8);
@@ -2458,6 +2544,28 @@ void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick, int lang
 		for (auto [entry, p] : t.ptrs) ram_set(board, entry, &p, 4);
 		t.msgs = false, t.ptrs.clear(), t.ours.clear(), t.places.clear();
 	}
+	// Evolution's PERSONAL DATA panel: its labels are strings (Final Tuned's are pictures), each written in its own place:
+	// wins and losses, 経験値 as EXP, カード残り使用回数 (its uses left; here the games played) as PLAYS, 回 and 試合 the
+	// counts' own words, and the other panel's 勝利数, 勝率, 総試合数 (the owner: check every translation, 15 Dec)
+	if (!ft)
+	{
+		struct Label { uint32_t at; const char *ja, *en; };
+		static const Label LABELS[] = {
+			{0x13B9C4, "\xB7\xD0\xB8\xB3\xC3\xCD", "EXP"},
+			{0x13B9CC, "\xA5\xAB\xA1\xBC\xA5\xC9\xBB\xC4\xA4\xEA\xBB\xC8\xCD\xD1\xB2\xF3\xBF\xF4", "PLAYS"},
+			{0x13B9E0, "\xBE\xA1", "W"}, {0x13B9E4, "\xC7\xD4", "L"}, {0x13B9F4, "\xBB\xEE\xB9\xE7", "GM"},
+			{0x13B9FC, "\xB2\xF3", ""}, {0x13BA00, "\xBE\xA1\xCD\xF8\xBF\xF4", "WINS"}, {0x13BA08, "\xBE\xA1\xCE\xA8", "AVG"},
+			{0x13BA10, "\xC1\xED\xBB\xEE\xB9\xE7\xBF\xF4", "GAMES"},
+		};
+		for (const Label &l : LABELS)
+		{
+			const size_t n = strlen(l.ja) + 1;
+			char en[24] = {};
+			memcpy(en, l.en, strlen(l.en));
+			const char *from = on ? l.ja : en, *to = on ? en : l.ja;
+			if (memcmp(r + l.at, from, n) == 0) ram_set(board, l.at, to, uint32_t(n));
+		}
+	}
 	// 「チーム」 (EUC) as TEAM
 	if (on && !t.team && memcmp(r + TEAM, TEAM_JA, 7) == 0) ram_set(board, TEAM, TEAM_EN, 7), t.team = true;
 	else if (!on && t.team) ram_set(board, TEAM, TEAM_JA, 7), t.team = false;
@@ -2592,7 +2700,7 @@ const ChlgLine CHLG_EN[] = {
 	{0x2380A4, "s"},
 	{0x238224, "<COL_CUSTOM1>Only strikes do damage"},
 	{0x238250, "<COL_CUSTOM1>Only throws do damage"},
-	{0x23827C, "<COL_CUSTOM1>Moves can be cancelled"},
+	{0x23827C, "<COL_CUSTOM1>Moves can be canceled"},
 	{0x2382A0, "<COL_CUSTOM1>Only air combos do damage"},
 	{0x2382D0, "<COL_CUSTOM1>Knocking them down fails"},
 	{0x2382F8, "<COL_CUSTOM1>Half gravity"},
@@ -2657,7 +2765,7 @@ const ChlgLine CHLG_EN[] = {
 	{0x238A98, "Land a strike x<msn_num>!"},
 	{0x238AB4, "Win when only strikes do damage!"},
 	{0x238AE0, "Win when only throws do damage!"},
-	{0x238B0C, "Win with cancellable moves!"},
+	{0x238B0C, "Win with cancelable moves!"},
 	{0x238B30, "Cancels on: <para>-hit combo x<msn_num>!"},
 	{0x238B74, "Win when only air combos do damage!"},
 	{0x238BA4, "Land <combo> x<msn_num>!"},
@@ -2707,18 +2815,218 @@ const ChlgLine CHLG_EN[] = {
 const uint32_t CHLG_A = 0x238048, CHLG_B = 0x2398C0, CHLG_FNV = 0xF36ABA85, CHLG_PTRS = 224;
 const std::pair<uint32_t, uint32_t> CHLG_TABLES[] = { {0x19BA00, 0x19BD40}, {0x99800, 0x99B00}, {0x2A0E00, 0x2A2000} };
 uint32_t chlg_fnv(const uint8_t *p, size_t n) { uint32_t h = 0x811C9DC5u; while (n--) h = (h ^ *p++) * 0x01000193u; return h; }
+
+// The arcade's bonus missions ("Mission Start", a card in, now and then: a tester met 「4連コンボを決めろ」 still
+// Japanese, 15 Dec): 30 records of 24 bytes, each a line's beginning, a number and its ending, shown one after the
+// other. Both pointers of each are given a line of ours (null: the game's own kept, an empty one), packed into the
+// Japanese lines' bytes, checked by a fingerprint first
+struct MissionLine { const char *before, *after; };
+const MissionLine MISSION_EN[30] = {
+	{"Land a strike x", "!"}, {"Land a throw x", "!"}, {"Combo damage: ", "+"}, {"Break ", "+ walls!"},
+	{"Win within ", " s!"}, {"Land the first hit x", "!"}, {"Recover x", "!"}, {"Land a counter hit x", "!"},
+	{"KO them within ", " s!"}, {"Lose under ", " health!"}, {"Win by KO x", "!"}, {"Win by ring out x", "!"},
+	{"Win by Excellent x", "!"}, {"Don't lose a round!", nullptr}, {"Land a down attack x", "!"}, {"Land an air combo x", "!"},
+	{"Land a 4-hit combo!", nullptr}, {"Empty jump x", "!"}, {"Don't go down x", "!"}, {"Don't get blocked x", "!"},
+	{"Knock them down x", "!"}, {"Win in under ", " strikes!"}, {"Win in under ", " throws!"}, {"Guard attacks x", "!"},
+	{"Evade attacks x", "!"}, {"Land an evade attack x", "!"}, {"Don't get evaded x", "!"}, {"Land more strikes!", nullptr},
+	{"Guard more than them!", nullptr}, {"Win the match!", nullptr},
+};
+const uint32_t MISSION_A = 0x237DF8, MISSION_B = 0x238048, MISSION_FNV = 0x8DEA90BF, MISSION_AT = 0x19BA58;
+void mission_text(Board &board, Vf4ChallengeText::Missions &m, bool on)
+{
+	uint8_t *r = board.ram.data();
+	// (two of Challenge mode's command notes past its lines' end, 「(立ち途中)」: each in its own place)
+	for (const uint32_t at : {0x239A64u, 0x239A84u})
+	{
+		static const char JA[] = "(\xCE\xA9\xA4\xC1\xC5\xD3\xC3\xE6)", EN[] = "(rising)";
+		const size_t nj = sizeof JA - 1, ne = sizeof EN - 1, room = at == 0x239A64u ? 0x20 : 0x1C;
+		char was[0x20], now[0x20] = {};
+		memcpy(was, r + at, room);
+		const size_t from = on ? nj : ne, to = on ? ne : nj;
+		if (memcmp(was, on ? JA : EN, from) != 0 || was[from] != '<') continue;
+		const size_t tail = strnlen(was + from, room - from);
+		if (to + tail >= room) continue;
+		memcpy(now, on ? EN : JA, to), memcpy(now + to, was + from, tail);
+		ram_set(board, at, now, uint32_t(room));
+	}
+	for (auto [at, ours] : m.ours)
+		if (rd32(r, at) != ours) { m = {}; break; }   // (a reset: the game's own back)
+	if (on && !m.on)
+	{
+		if (chlg_fnv(r + MISSION_A, MISSION_B - MISSION_A) != MISSION_FNV) return;
+		for (uint32_t i = 0; i < 30; i++)   // (the records in place, each beginning or ending a line of these or an empty one)
+			for (uint32_t k : {0u, 8u})
+			{
+				const uint32_t w = rd32(r, MISSION_AT + 24 * i + k), o = w & 0xFFFFFF;
+				if (w >> 24 != 0x0C || o >= board.ram.size() || ((o < MISSION_A || o >= MISSION_B) && r[o])) return;
+			}
+		std::vector<std::string> own;
+		for (const MissionLine &l : MISSION_EN) for (const char *s : {l.before, l.after}) if (s) own.push_back(s);
+		std::stable_sort(own.begin(), own.end(), [](const std::string &a, const std::string &b) { return a.size() > b.size(); });
+		std::string text;   // (longest first; a line that's another's ending points into it)
+		std::map<std::string, uint32_t> put;
+		for (const std::string &s : own)
+		{
+			if (put.count(s)) continue;
+			const size_t in = text.find(s + '\0');
+			put[s] = MISSION_A + uint32_t(in != std::string::npos ? in : text.size());
+			if (in == std::string::npos) text += s + '\0';
+		}
+		if (text.size() > MISSION_B - MISSION_A) return;
+		m.saved.assign(r + MISSION_A, r + MISSION_B);
+		text.resize(MISSION_B - MISSION_A, '\0');
+		ram_set(board, MISSION_A, text.data(), uint32_t(text.size()));
+		for (uint32_t i = 0; i < 30; i++)
+			for (uint32_t k : {0u, 8u})
+				if (const char *s = k ? MISSION_EN[i].after : MISSION_EN[i].before)
+				{
+					const uint32_t at = MISSION_AT + 24 * i + k, p = 0x0C000000 | put[s];
+					m.ptrs.push_back({at, rd32(r, at)}), m.ours.push_back({at, p});
+					ram_set(board, at, &p, 4);
+				}
+		m.on = true;
+	}
+	else if (!on && m.on)
+	{
+		ram_set(board, MISSION_A, m.saved.data(), uint32_t(m.saved.size()));
+		for (auto [at, p] : m.ptrs) ram_set(board, at, &p, 4);
+		m = {};
+	}
+}
+// Challenge mode's route screen: 「レバー上下で次のルートを選んで下さい」 beside the stick, a picture (the top left 104 x 54 of a
+// 128 x 128 VQ texture, its codebook shared with the mode's title and TIME), in English: drawn here in three shades (Noto
+// Sans Bold), so its 2 x 2 blocks are at most 81 patterns, put in the codebook's 90 entries nothing else in it uses.
+const char *const ROUTE_ART[54] = {
+	"",
+	"                                                        +##",
+	"    +##    ##+                                          +##",
+	"    +##    ##+                                          +##",
+	"    +##    ##+                                          +##",
+	"    +##    ##+  ##++###         ####    ##++##      +###+##    ####   +##   ##   ##+ ##++###   +#+",
+	"    +##    ##+  ########      +######+  #####+     +#######  +######+  ##  +##+  ##  ########  ###",
+	"    +##    ##+  ###   ##+     ###  ###  ###+       ###  +##  ###  ###  ##+ ###+ +##  ###  +##  +#+",
+	"    +##    ##+  ##+   ##+     ##+  +##  ###        ##+  +##  ##+  +##  +#+ #+## +#+  ##+  +##",
+	"    +##    ##+  ##+   ##+    +##    ##+ ##+       +##   +## +##    ##+ +## #++# ##+  ##+  +##",
+	"    +##    ##+  ##+   ##+     ##+  +##  ##+        ##+  +##  ##+  +##   ##+#++#+##   ##+  +##",
+	"     ##+  +##   ###  +##      ###  ###  ##+        ###  +##  ###  ###   ####  ####   ##+  +##  +#+",
+	"     +######+   #######+      +######+  ##+        +#######  +######+   +###  ###+   ##+  +##  ###",
+	"      +####+    ##++##+         ####    ##+         +### ##    ####     +##+  ###+   ##+  +##  +#+",
+	"                ##+",
+	"                ##+",
+	"                ##+",
+	"",
+	"",
+	"            ##+                                                       ##+",
+	"            ##+                                                 ++    ##+",
+	"            ##+                                                 ##    ##+",
+	"            ##+                                                 ##    ##+",
+	"      +###+ ##++###     ####      ####     +###+    ####      +#####  ##++###     ####",
+	"    +#####+ ########  +######+  +######+  ######  +######     +#####  ########  +######",
+	"    ###     ###+ +##  ###  ###  ###  ###  ##      ##+  +#+     +##    ###+ +##  ##+  +#+",
+	"    ##+     ##+  +##  ##+  +##  ##+  +##  ###+    ##+++##+     +##    ##+  +##  ##+++##+",
+	"   +##      ##+  +## +##    ##++##    ##+  ####+ +#######+     +##    ##+  +## +#######+",
+	"    ##+     ##+  +##  ##+  +##  ##+  +##     +##  ##           +##    ##+  +##  ##",
+	"    ###     ##+  +##  ###  ###  ###  ###  +   ##+ ###          +##    ##+  +##  ###",
+	"    +###### ##+  +##  +######+  +######+ +######  +######       ####  ##+  +##  +######",
+	"     +####+ ##+  +##    ####      ####    +####     ####+       +###+ ##+  +##    ####+",
+	"",
+	"",
+	"",
+	"",
+	"",
+	"",
+	"                                 ++                                    ++",
+	"                                 ##                                    ##",
+	"                                 ##                                    ##",
+	"    ##++###     ####  +##+  ##++#####      ##++##   ####    ##+  +## +#####    ####",
+	"    ########  +######  +## +## +#####      #####+ +######+  ##+  +## +#####  +######",
+	"    ###  +##  ##+  +#+  ##+##   +##        ###+   ###  ###  ##+  +##  +##    ##+  +#+",
+	"    ##+  +##  ##+++##+  +###+   +##        ###    ##+  +##  ##+  +##  +##    ##+++##+",
+	"    ##+  +## +#######+   ###    +##        ##+   +##    ##+ ##+  +##  +##   +#######+",
+	"    ##+  +##  ##        +###+   +##        ##+    ##+  +##  ##+  +##  +##    ##",
+	"    ##+  +##  ###      +##+##   +##        ##+    ###  ###  ###  ###  +##    ###",
+	"    ##+  +##  +######  ##+ ###   ####      ##+    +######+  +#######   ####  +######",
+	"    ##+  +##    ####+ +##   ##+  +###+     ##+      ####     +##+ ##   +###+   ####+",
+	"",
+	"",
+	"",
+	"",
+};
+constexpr uint32_t ROUTE_AT = 0xDDE800, ROUTE_PART = 3464;   // (where the mode loads it; 8 of its bytes tell it from what else is there)
+constexpr size_t ROUTE_N = 2048 + 64 * 64;
+bool route_english(const std::vector<uint8_t> &was, std::vector<uint8_t> &out)
+{
+	auto ours = [](int bx, int by) { return bx < 52 && by >= 37; };   // (the picture's blocks; y up, as the texture's)
+	bool used[256] = {};
+	for (int by = 0; by < 64; by++)
+		for (int bx = 0; bx < 64; bx++)
+			if (!ours(bx, by)) used[was[2048 + twiddle(uint32_t(bx), uint32_t(by), 64)]] = true;
+	out = was;
+	std::map<std::array<uint16_t, 4>, uint8_t> codes;
+	int next = 0;
+	for (int by = 37; by < 64; by++)
+		for (int bx = 0; bx < 52; bx++)
+		{
+			std::array<uint16_t, 4> b;
+			for (int k = 0; k < 4; k++)
+			{
+				const char *row = ROUTE_ART[127 - (by * 2 + (k & 1))];
+				const size_t x = size_t(bx * 2 + (k >> 1));
+				const char c = x < strlen(row) ? row[x] : ' ';
+				b[size_t(k)] = c == '#' ? 0xFFFF : c == '+' ? 0x7FFF : 0x0FFF;
+			}
+			auto it = codes.find(b);
+			if (it == codes.end())
+			{
+				while (next < 256 && used[next]) next++;
+				if (next >= 256) return false;
+				memcpy(&out[size_t(next) * 8], b.data(), 8);
+				it = codes.emplace(b, uint8_t(next++)).first;
+			}
+			out[2048 + twiddle(uint32_t(bx), uint32_t(by), 64)] = it->second;
+		}
+	return true;
+}
+void route_text(Board &board, Vf4ChallengeText::Route &t, bool on)
+{
+	if (board.vram.size() < ROUTE_AT + ROUTE_N) return;
+	const uint8_t *v = board.vram.data() + ROUTE_AT;
+	if (on)
+	{
+		uint64_t w;
+		memcpy(&w, v + ROUTE_PART, 8);
+		if (uint32_t((w * 0x9E3779B97F4A7C15ull) >> 32) != 0x5F71CF5B) return;
+		uint64_t h = 0xCBF29CE484222325ull;
+		for (size_t i = 0; i < ROUTE_N; i++) h = (h ^ v[i]) * 0x100000001B3ull;
+		if (h != 0x7FC936117E83724Aull) return;
+		if (t.en.empty())
+		{
+			t.was.assign(v, v + ROUTE_N);
+			if (!route_english(t.was, t.en)) t.en = t.was;
+		}
+		if (t.en != t.was) board.poke_vram(ROUTE_AT, t.en.data(), ROUTE_N);
+	}
+	else if (!t.en.empty())
+	{
+		if (memcmp(v, t.en.data(), ROUTE_N) == 0) board.poke_vram(ROUTE_AT, t.was.data(), ROUTE_N);
+		t = {};
+	}
+}
 } // namespace
 
 void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 {
 	if (board.ram.size() < CHLG_TABLES[2].second) return;
 	uint8_t *r = board.ram.data();
+	mission_text(board, t.missions, on);
+	route_text(board, t.route, on);
+	auto clear = [&t] { auto m = std::move(t.missions); auto rt = std::move(t.route); t = Vf4ChallengeText(); t.missions = std::move(m), t.route = std::move(rt); };
 	if (t.on)
 		for (auto [at, ours] : t.ours)
 		{
 			uint32_t p;
 			memcpy(&p, r + at, 4);
-			if (p != ours) { if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: reset seen\n"); t = Vf4ChallengeText(); break; }   // (a reset: the game's own back)
+			if (p != ours) { if (([]() -> const char * { static const char *const v = getenv("VF4_CHLG_DBG"); return v; }())) fprintf(stderr, "chlg: reset seen\n"); clear(); break; }   // (a reset: the game's own back)
 		}
 	if (on && !t.on)
 	{
@@ -2799,7 +3107,7 @@ void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on)
 		size_t k = 0;
 		for (auto [o, n] : t.places) ram_set(board, o, t.saved.data() + k, n), k += n;
 		for (auto [i, p] : t.ptrs) ram_set(board, i, &p, 4);
-		t = Vf4ChallengeText();
+		clear();
 	}
 }
 

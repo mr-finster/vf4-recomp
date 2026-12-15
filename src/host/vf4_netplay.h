@@ -26,9 +26,9 @@ namespace vf4net {
 // (31, 13 Dec, after rc3: the pre-fight bar's three messages never translated (ids 28-30, "Lose: rank down", "Win: up.
 // Lose: rank down", "Item match") now in the card text, every language repacked: other bytes in the game's memory
 // with Card text on, so not 30's)
-// (32, to come, with vf4_cards_patch's EVO_NEVER_FEW: Evolution's card count never warned of as few: other bytes in
-// Evolution's memory with a card in. Held out of rc5, which plays with rc4)
-inline constexpr const char *NET_VERSION = "vf4-online-31";
+// (32, rc6, the owner's yes on 15 Dec: Evolution's cards never "few plays left" (EVO_NEVER_FEW), and what else rc6
+// changes in what both sides run: the cursor's sound with a card)
+inline constexpr const char *NET_VERSION = "vf4-online-32";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back

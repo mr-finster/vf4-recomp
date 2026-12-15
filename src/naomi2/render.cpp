@@ -559,6 +559,111 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				      (std::fabs(v.x - b.x0) <= ex || std::fabs(v.x - b.x1) <= ex) && (std::fabs(v.y - b.y0) <= ex || std::fabs(v.y - b.y1) <= ex)))
 					b.ok = false;
 			}
+			// Two big see-through pieces of one picture, from two textures, laid over each other by a pixel of the
+			// game's: that pixel painted twice, a faint line at 1x and a plain one drawn finer (Final Tuned's title
+			// through the d of Tuned, issue 6 again on rc5). One piece's edge is cut back to the other's.
+			// (Not letters: those share their font's texture.) VF4_NO_2D_TRIM=1: as before.
+			struct Cut { size_t box; int side; float by; };   // (side: 0 left, 1 right, 2 top, 3 bottom)
+			static thread_local std::vector<size_t> big;
+			static thread_local std::vector<Cut> cuts;
+			big.clear();
+			cuts.clear();
+			// (a side's place in the texture: a piece may lie turned in it, so which of u and v stays the same along it)
+			struct Side { bool along_u = true; float edge = 0, other = 0; };
+			auto side_of = [&](size_t box, int side) {
+				const Box &b = boxes[box];
+				const bool across = side < 2;
+				const float at = side == 0 ? b.x0 : side == 1 ? b.x1 : side == 2 ? b.y0 : b.y1;
+				auto on = [&](const rend::Vert &v) { return std::fabs((across ? v.x : v.y) - at) <= 0.01f; };
+				float ua = 1e30f, uz = -1e30f;
+				for (u32 vi : mine)
+					if (const rend::Vert &v = sc.verts[vi]; slot[find(vi)] == box && on(v)) ua = std::min(ua, v.u), uz = std::max(uz, v.u);
+				Side r;
+				r.along_u = uz - ua < (b.u1 - b.u0) / 2;
+				for (u32 vi : mine)
+					if (const rend::Vert &v = sc.verts[vi]; slot[find(vi)] == box) (on(v) ? r.edge : r.other) = r.along_u ? v.u : v.v;
+				return r;
+			};
+			// (how a piece ends on a side: 2 solid, the texels by it as opaque as those two further in; 0 in an empty
+			// line; 1 in between, where two faint lines laid over each other are the join: cut, they'd leave a gap)
+			auto ends = [&](size_t box, int side) {
+				const Box &b = boxes[box];
+				const rend::Poly &p = sc.polys[b.poly];
+				const rend::Texture *tx = st->tex.get(p.tcw, p.tsp, vram, frame.pvr);
+				if (!tx || tx->texels.empty() || !tx->lw[0] || !tx->lh[0]) return 1;
+				const Side sd = side_of(box, side);
+				const int W = int(tx->lw[0]), H = int(tx->lh[0]), N = 32;
+				const float step = (sd.other > sd.edge ? 1.f : -1.f) / float(sd.along_u ? W : H);
+				int sum[2] = {};
+				for (int k = 0; k < 2; k++)
+					for (int i = 0; i < N; i++)
+					{
+						const float in = sd.edge + step * (k ? 2.5f : 0.5f), al = (i + 0.5f) / N;
+						const float u = sd.along_u ? in : b.u0 + (b.u1 - b.u0) * al, v = sd.along_u ? b.v0 + (b.v1 - b.v0) * al : in;
+						const int x = std::clamp(int(u * W), 0, W - 1), y = std::clamp(int(v * H), 0, H - 1);
+						sum[k] += int(tx->texels[tx->offs[0] + size_t(y) * W + x] >> 24);
+					}
+				return sum[1] == 0 ? 1 : sum[0] * 10 >= sum[1] * 9 ? 2 : sum[0] * 20 <= sum[1] ? 0 : 1;
+			};
+			if (!ENV_ONCE("VF4_NO_2D_TRIM"))
+				for (size_t i = 0; i < boxes.size(); i++)
+				{
+					const Box &b = boxes[i];
+					if (b.ok && b.x1 - b.x0 >= 24 && b.y1 - b.y0 >= 24 && (sc.polys[b.poly].tsp >> 26) != 0x08) big.push_back(i);   // (0x08: opaque)
+				}
+			if (big.size() <= 64)
+				for (size_t i : big)
+					for (size_t j : big)
+					{
+						const Box &a = boxes[i], &b = boxes[j];
+						if (i >= j || a.poly == b.poly) continue;
+						const rend::Poly &pa = sc.polys[a.poly], &pb = sc.polys[b.poly];
+						if (pa.tcw == pb.tcw || pa.tsp != pb.tsp || pa.list != pb.list || (b.poly > a.poly ? b.poly - a.poly : a.poly - b.poly) > 8) continue;
+						auto cut = [&](float a0, float a1, float b0, float b1, float c0, float c1, float d0, float d1, int lo) {
+							// (a and b along the overlap; c and d across it: the one inside the other gives way)
+							const bool first = a0 < b0;
+							const float over = first ? a1 - b0 : b1 - a0;
+							if (over < 0.2f || over > 1.6f) return;
+							// (lined up at either end: a row of like panels, the select's portraits, whose shadows fall on
+							// the next one on purpose; a picture's pieces are cut to its shape, no two alike)
+							if (std::fabs(c0 - d0) < 0.5f || std::fabs(c1 - d1) < 0.5f) return;
+							const float both = std::min(c1, d1) - std::max(c0, d0);
+							if (both < 0.6f * std::min(c1 - c0, d1 - d0)) return;
+							// (the piece cut: the shorter, when the other's solid to its edge; or the one that ends in an
+							// empty line over a solid one)
+							const int ea = ends(i, lo + (first ? 1 : 0)), eb = ends(j, lo + (first ? 0 : 1));
+							const bool short_a = c1 - c0 <= d1 - d0;
+							if (!((short_a ? eb : ea) == 2 || (ea == 0 && eb == 2) || (eb == 0 && ea == 2))) return;
+							const bool cut_a = (short_a ? eb : ea) == 2 ? short_a : ea == 0;
+							const Cut c{cut_a ? i : j, lo + (cut_a == first ? 1 : 0), over};
+							for (Cut &o : cuts)   // (a picture laid down twice finds its other copy's pieces too: each edge cut once)
+								if (o.box == c.box && o.side == c.side) { o.by = std::max(o.by, c.by); return; }
+							cuts.push_back(c);
+						};
+						cut(a.x0, a.x1, b.x0, b.x1, a.y0, a.y1, b.y0, b.y1, 0);
+						cut(a.y0, a.y1, b.y0, b.y1, a.x0, a.x1, b.x0, b.x1, 2);
+					}
+			for (const Cut &c : cuts)
+			{
+				Box &b = boxes[c.box];
+				const bool across = c.side < 2, far = c.side & 1;
+				float &lo = across ? b.x0 : b.y0, &hi = across ? b.x1 : b.y1;
+				const float at = far ? hi : lo, to = far ? hi - c.by : lo + c.by, part = c.by / (hi - lo);
+				const Side sd = side_of(c.box, c.side);
+				const bool along_u = sd.along_u;
+				const float edge = sd.edge, other = sd.other;
+				const float tex = edge + (other - edge) * part;
+				for (u32 vi : mine)
+					if (&boxes[slot[find(vi)]] == &b)
+					{
+						rend::Vert &v = sc.verts[vi];
+						float &pos = across ? v.x : v.y;
+						if (std::fabs(pos - at) <= 0.01f) pos = to, (along_u ? v.u : v.v) = tex;
+					}
+				(far ? hi : lo) = to;
+				float &t0 = along_u ? b.u0 : b.v0, &t1 = along_u ? b.u1 : b.v1;
+				t0 = std::min(tex, other), t1 = std::max(tex, other);
+			}
 			for (u32 vi : mine)
 			{
 				const Box &b = boxes[slot[find(vi)]];
@@ -656,6 +761,31 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					e[2] = std::min(e[2], v.y); e[3] = std::max(e[3], v.y);
 				}
 			}
+		// A piece the game keeps just off the 4:3 screen's edge stays off the wider one's. The game draws a few
+		// untextured ones a pixel wide at x -1 to 0, the top two lines (every screen: its lists' first polygons), where
+		// an arcade monitor never showed them; the wider picture shows that strip, and there was a dot at the top
+		// left, one game pixel, plain over a white screen (a GitHub report, 12 Dec). Untextured, wholly outside the
+		// 4:3 width and no more than 2 pixels wide: moved out by the strip's width. VF4_WS_KEEP_DOT=1: as before.
+		if (!ENV_ONCE("VF4_WS_KEEP_DOT"))
+		{
+			static thread_local std::vector<u8> moved;
+			moved.assign(sc.verts.size(), 0);
+			for (int l : lists)
+				for (const rend::Tri &t : sc.tris[l])
+				{
+					const rend::Poly &p = sc.polys[t.poly];
+					const float *e = &ext[t.poly * 4];
+					if (p.elan3d || p.texture || e[0] > 1e29f || e[1] - e[0] > 2.f) continue;
+					const bool left = e[1] <= 0.f, right = e[0] >= 640.f;
+					if (!left && !right) continue;
+					for (u32 vi : t.v)
+					{
+						if (moved[vi]) continue;
+						moved[vi] = 1;
+						sc.verts[vi].x += left ? -(float)xo : (float)xo;
+					}
+				}
+		}
 		// a translucent picture added onto what's behind it (destination factor one: a glow, a flash) hides nothing:
 		// not counted as covering the screen; its edges are carried to the sides instead (below), so they glow with it
 		auto additive = [&](const rend::Poly &p) { return p.list == rend::L_TRANS && ((p.tsp >> 26) & 7) == 1; };
