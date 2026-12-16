@@ -171,9 +171,10 @@ bool Book::get(int fighter, int costume, Set &out)
 		// (a partial one, its colors only, shown meanwhile: made whole if it isn't being now, say it was left)
 		if (!(busy_ && job_ == key))
 		{
-			if (auto q = std::find(asked_.begin(), asked_.end(), key); q != asked_.end()) asked_.erase(q);
-			asked_.push_front(key);   // (the newest first: the one on the screen now, even if asked for before)
+			asked_.assign(1, key);   // (the one on the screen now alone: one passed on the way to it is made when it's looked at again)
 			rest_ = now_ = false;     // (Customize is looked at again: the board kept)
+			static const bool none = getenv("VF4PLAY_TEST_NO_SWATCHES") != nullptr;   // (tests: Customize without this board's work beside it)
+			if (none) return false;
 			if (!th_.joinable()) th_ = std::thread([this] { run(); });
 		}
 		if (it != sets_.end()) out = it->second, partial = true;
@@ -356,7 +357,7 @@ void Book::run()
 			// about 1.5 GB with its kept states and code, and once a fighter's swatches are in the file it has nothing
 			// to make: it stood by for as long as Customize was open, 13 Dec. Asked again, it boots again)
 			const auto busy = [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_) || (rest_ && pv_); };
-			static const int IDLE_S = getenv("VF4PLAY_TEST_SWATCH_IDLE_S") ? atoi(getenv("VF4PLAY_TEST_SWATCH_IDLE_S")) : 12;
+			static const int IDLE_S = getenv("VF4PLAY_TEST_SWATCH_IDLE_S") ? atoi(getenv("VF4PLAY_TEST_SWATCH_IDLE_S")) : 4;
 			static const bool kept = getenv("VF4PLAY_NO_REST") != nullptr;   // (the boards kept, as before 12 Dec: the memory check's canary)
 			if (!pv_ || kept) cv_.wait(g, busy);
 			else if (!cv_.wait_for(g, std::chrono::seconds(IDLE_S), busy)) rest_ = true, idle_ = true;
@@ -412,6 +413,7 @@ void Book::run()
 		}
 		if (!pv_)
 		{
+			fprintf(stderr, "swatches: a board started\n");
 			auto pv = std::make_unique<vf4preview::Preview>();
 			pv->scale = 1;   // (640 x 480: enough to average a part's pixels)
 			std::string err;
@@ -478,6 +480,7 @@ void Book::run()
 bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 {
 	using clk = std::chrono::steady_clock;
+	const auto begun = clk::now();
 	int w = 0, h = 0;
 	// a look's first picture (the same moment of the stance for every look, so only what the look changes differs)
 	auto shot = [&](const Vf4Look &l, std::vector<uint32_t> &px) {
@@ -891,6 +894,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		}
 		tell_made(fighter * 2 + costume, out);
 		done_++;
+		fprintf(stderr, "swatches: fighter %d costume %d's colors in %.1f s, its hair and eyes to come\n", fighter, costume, std::chrono::duration<double>(clk::now() - begun).count());
 	}
 	// (each from in front, else from either side, the first that sees them change: a fighter's eyes show best from one
 	// side or another, under a fringe or a headband)

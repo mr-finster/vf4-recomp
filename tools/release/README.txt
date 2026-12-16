@@ -70,11 +70,12 @@ language, play style (PC: free play, straight into the game / Arcade: the boot, 
 Items, each player's looks, version, log file. Arcade: the game's own settings (difficulty, rounds,
 energy, time limit and more), its test menu, a service credit. Cheats: play as Dural. Controls: each
 player's keys and pad buttons.
-Final Tuned's Challenge mode (its goals and notes) and the cards' small text are always in English.
+Final Tuned's Challenge mode (its goals and notes) is in English, and the cards' small text in the
+menu's language; with the menu in Japanese both are the arcade's own Japanese.
 
 Customize (its own row in the menu, after Game): each fighter's items, costume colors, hair and
 eyes, as VF.NET's cards gave them, and colors of your own (costume colors on Evolution and Final
-Tuned, hair and eyes on Final Tuned), in front of a stage you pick. Looks are saved, and can be
+Tuned, hair and eyes on Final Tuned), with a stage behind if you like. Looks are saved, and can be
 named, copied and shared as a short code (colors of your own stay on your computer). Items show on
 the GD-ROM versions (the carts haven't got the item models: only their colors change); the first
 Virtua Fighter 4 has no hair or eye colors and no colors of your own. The VF1 model (Final Tuned)

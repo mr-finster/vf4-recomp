@@ -127,7 +127,9 @@ public:
 			if (own_video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
 			return;
 		}
-		SDL_WaitForGPUIdle(dev);
+		// (the window's device: never made to wait here, its game draws on it from another thread. This one's own pictures
+		// are done, drained above, and SDL lets go of each thing once the card's finished with it)
+		if (own_dev) SDL_WaitForGPUIdle(dev);
 		if (say) fprintf(stderr, "gpu end: idle\n");
 		for (auto &kv : pipes) SDL_ReleaseGPUGraphicsPipeline(dev, kv.second);
 		if (resolve_pipe) SDL_ReleaseGPUGraphicsPipeline(dev, resolve_pipe);

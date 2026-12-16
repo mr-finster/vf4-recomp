@@ -49,7 +49,9 @@ public:
 	bool hide_2d_all = false;      // (with it, vf4shot's: a frame's 2D over its 3D left out even where it covers most of it)
 	// Left out of the 3D: what stands within r across the floor of (x, z) in view space (the customize preview's
 	// opponent, where its own camera puts them)
-	struct { bool on = false; float x = 0, z = 0, r = 0, x1 = 0, z1 = 0; } hide_near;   // (SceneBuilder::Hide: x1, z1 the fighter kept)
+	struct { bool on = false; float x = 0, z = 0, r = 0, x1 = 0, z1 = 0; bool alone = false; } hide_near;   // (SceneBuilder::Hide: x1, z1 the fighter kept; alone: on a plain backdrop, no stage)
+	float backdrop[3] = {14 / 255.f, 20 / 255.f, 44 / 255.f};   // (alone's: RGB)
+	float backdrop_light[3] = {30 / 255.f, 45 / 255.f, 88 / 255.f}, backdrop_at = 0;   // (and a soft light on it behind the fighter, added: at most this; how far across the picture's half-width)
 	// Smooth motion: 1 draws the frame (and keeps its 3D for the next in-between); below 1, an in-between picture:
 	// the 3D `blend` of the way from the last frame drawn whole to this one (each model, the fighters vertex by vertex,
 	// the camera), the 2D as this frame has it. Draw a frame's in-betweens first, then the frame at 1.

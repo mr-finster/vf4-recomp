@@ -2,6 +2,7 @@
 #include "../naomi2/gdrom.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace games {
 
@@ -49,12 +50,37 @@ std::string folder_of(const std::string &path)
 	return slash == std::string::npos ? std::string("./") : path.substr(0, slash + 1);
 }
 
+namespace {
+// A set packed as something else than a zip (16 Dec, a tester: Windows hides the .7z, calls it a "Compressed Archive
+// Folder", and the game said naomi2.zip wasn't there "when it is"): the .7z or .rar beside where the zip should be, or the
+// zip itself if it's one of those renamed (by its first bytes); "" if there's neither
+std::string not_a_zip(const std::string &zip)
+{
+	const auto name = [](const std::string &p) { return p.substr(p.find_last_of("/\\") + 1); };
+	if (FILE *f = fopen(zip.c_str(), "rb"))
+	{
+		unsigned char h[6] = {};
+		const size_t n = fread(h, 1, sizeof h, f);
+		fclose(f);
+		if (n == 6 && memcmp(h, "7z\xBC\xAF\x27\x1C", 6) == 0) return name(zip) + " (7z)";
+		if (n == 6 && memcmp(h, "Rar!\x1A\x07", 6) == 0) return name(zip) + " (RAR)";
+		return "";
+	}
+	const std::string stem = zip.size() > 4 ? zip.substr(0, zip.size() - 4) : zip;
+	for (const char *ext : {".7z", ".rar", ".7Z", ".RAR", ".zip.7z", ".zip.rar"})
+		if (exists(stem + ext)) return name(stem + ext);
+	return "";
+}
+} // namespace
+
 Where check(const std::string &zip, const Version *&v)
 {
 	v = find(set_of(zip));
 	Where w;
 	if (!v) { w.why = Where::NOT_A_SET; w.file = set_of(zip) + ".zip"; return w; }
+	if (w.found = not_a_zip(zip); !w.found.empty()) { w.why = Where::NOT_A_ZIP; w.file = std::string(v->set) + ".zip"; return w; }
 	if (!exists(zip)) { w.why = Where::NOT_FOUND; w.file = std::string(v->set) + ".zip"; return w; }
+	if (w.found = not_a_zip(folder_of(zip) + "naomi2.zip"); !w.found.empty()) { w.why = Where::NOT_A_ZIP; w.file = "naomi2.zip"; return w; }
 	if (!exists(folder_of(zip) + "naomi2.zip")) { w.why = Where::NO_BIOS; w.file = "naomi2.zip"; return w; }
 	if (v->disc && naomi2::gdrom_disc_path(zip).empty()) { w.why = Where::NO_DISC; w.file = naomi2::gdrom_disc_name(zip); return w; }
 	w.zip = zip;
@@ -67,7 +93,7 @@ Where locate(const Version &v, const std::vector<std::string> &folders, const st
 	Where first;   // (the first reason one found isn't playable, said if none is)
 	bool seen = false;
 	auto try_zip = [&](const std::string &zip) {
-		if (!exists(zip)) return false;
+		if (!exists(zip) && not_a_zip(zip).empty()) return false;
 		const Version *got = nullptr;
 		Where w = check(zip, got);
 		if (w.ok()) { first = w; return true; }

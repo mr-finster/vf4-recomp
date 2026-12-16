@@ -327,7 +327,7 @@ div { display: block; }
    the bottom left and CREATE at the right, under the column */
 .crtitle { position: absolute; left: 0; right: 0; top: 22dp; font-size: 50dp; line-height: 54dp; }
 .crcol { position: absolute; top: 84dp; left: 50%; width: 880dp; margin-left: -440dp; display: flex; flex-direction: column; }
-.crow { flex: none; display: flex; align-items: center; box-sizing: border-box; height: 44dp; padding: 0 16dp; border-bottom: 1dp #2a3466; font-size: 24dp; }   /* (44dp, borders in: CREATE_ROW_DP) */
+.crow { flex: none; display: flex; align-items: center; box-sizing: border-box; height: 42dp; padding: 0 16dp; border-bottom: 1dp #2a3466; font-size: 22dp; }   /* (42dp, borders in: CREATE_ROW_DP) */
 .crow.selected { border-radius: 10dp; border: 1dp #ffffff; }
 .cl { flex: 1; color: #9aa6d8; white-space: nowrap; overflow: hidden; }
 .cv { flex: none; padding-left: 16dp; color: #ffffff; font-weight: 600; white-space: nowrap; }

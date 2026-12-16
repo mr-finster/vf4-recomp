@@ -80,6 +80,11 @@ $(BIN)/vf4net: $(call objs,$(CORE) $(REC) $(NETPLAY) tools/vf4net.cpp) $(SLJIT_O
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) -lpthread -o $@
 
+# A watcher's own wider picture tried beside the match's (tools/widewatch.cpp)
+$(BIN)/widewatch: $(call objs,$(CORE) $(REC) $(NETPLAY) $(RENDER) src/host/i18n.cpp src/host/text.cpp tools/widewatch.cpp) $(SLJIT_OBJ) $(METAL_OBJ) $(CHDR_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) $(SDL_LIBS) $(METAL_LIBS) -lpthread -o $@
+
 # A room match's way when the relay answers first: forwarders standing in for both ways, no servers
 $(BIN)/relaytest: $(call objs,$(NET) tools/relaytest.cpp)
 	@mkdir -p $(dir $@)
@@ -119,7 +124,7 @@ RML_CFLAGS = -DRMLUI_STATIC_LIB -DRMLUI_FONT_ENGINE_FREETYPE -DRMLUI_SDL_VERSION
 $(OBJ)/third_party/rmlui/%.o: CXXFLAGS += $(RML_CFLAGS) $(FT_CFLAGS) $(SDL_CFLAGS) -w
 $(OBJ)/src/host/%.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
 # The menus (shared with VF1-VF3 Recomp: menu, i18n; this game's strings: text, lang/)
-HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
+HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/wide_view.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
 	src/host/online.cpp src/host/online_room.cpp src/host/lan_list.cpp src/host/links.cpp $(NETPLAY)
 # The version (git describe: the online handshake's), and the lobby the room codes use (VF1-VF3 Recomp's tools/lobby):
 # its https address, .lobby-url's (one line, kept out of git) if unset, "none" for none (Online then offers only the

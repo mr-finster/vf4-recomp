@@ -149,7 +149,7 @@ Cam framing(int c, int f, bool eye_row = false)
 	case C_HAIR: return view(155, 3.5f * gh, eyes, 0.42f);   // (hair and eyes)
 	case C_UPPER: return view(135, 1.81f * g, eyes, 0.17f);
 	case C_LOWER: return view(115, 1.6f * g, 0, 0.90f);
-	default: return view(135, 1.0f * g, 0, 0.84f);
+	default: return view(135, 1.0f * g, 0, 0.89f);   // (the whole fighter midway between the top and the hints)
 	}
 }
 Cam cam_goal;
@@ -165,11 +165,7 @@ bool dragging = false;
 bool held_j = false, held_l = false, held_i = false, held_k = false, held_u = false, held_m = false;   // (from the screen's own key events)
 bool held_a = false, held_d = false, held_w = false, held_s = false;   // (the same as J, L, I and K)
 
-// Trying on: the tile under the cursor is shown on the fighter once the cursor has rested on it a moment (a sweep across
-// the grid starts nothing); A keeps it, leaving it goes back to the look kept
-constexpr uint64_t SETTLE_NS = 150'000'000;
 int hover = -1;                 // (the tile, in the category shown; -1: none)
-uint64_t hover_since = 0;       // (SDL_GetTicksNS)
 Vf4Look sent{};                 // (the look last sent to the picture, for the fighter and costume sent)
 uint64_t sent_made = 0;         // (and vf4_custom_made_changes then: own colours shown again as their swatches come)
 int sent_fighter = -1, sent_costume = -1;
@@ -418,12 +414,12 @@ menu_page page(Host &h)
 			                                  return true;
 		                                  }));
 	};
-	// the stage behind the fighter: the next or the one before
+	// the stage behind the fighter: the next or the one before, none (-1) before the first
 	auto step_stage = [&h](int d) {
 		if (h.stages.empty()) return;
 		const auto it = std::find(h.stages.begin(), h.stages.end(), h.stage);
-		const int i = it == h.stages.end() ? 0 : int(it - h.stages.begin());
-		h.stage = h.stages[size_t(wrap(i + d, int(h.stages.size())))];
+		const int i = wrap((it == h.stages.end() ? 0 : int(it - h.stages.begin()) + 1) + d, int(h.stages.size()) + 1);
+		h.stage = i ? h.stages[size_t(i - 1)] : -1;
 		if (h.stage_changed) h.stage_changed(h.stage);
 		h.menu.refresh();
 	};
@@ -507,7 +503,6 @@ menu_page page(Host &h)
 		const int was = last;
 		last = i;
 		hover = i >= TILE ? i - TILE : -1;
-		hover_since = SDL_GetTicksNS();
 		if (i >= CAT && i < CAT + CATS && i - CAT != cat) {
 			if (was >= TILE) { h.menu.select_row(CAT + cat); return; }
 			cat = i - CAT;
@@ -624,12 +619,9 @@ menu_page page(Host &h)
 		}
 		return false;
 	};
-	p.picture = [&h, look, with, send, exists](SDL_Renderer *r, const SDL_FRect &box) {
+	p.picture = [&h, look, send](SDL_Renderer *r, const SDL_FRect &box) {
 		const uint64_t now = SDL_GetTicksNS();
-		// what's tried on, once the cursor has rested (else the kept look, after the same rest: a sweep out of the grid
-		// starts nothing either)
-		if (now - hover_since >= SETTLE_NS)
-			send(hover >= 0 && exists(cat, hover) && (!is_place(cat) || h.items_work) ? with(look(), cat, hover) : look());
+		send(look());   // (the kept look: nothing tried on as the cursor moves, only put on with A, since rc7)
 		if (h.shown) shown = h.shown();
 		const float dt = cam_last && now > cam_last ? std::min(0.1f, float(now - cam_last) / 1e9f) : 0;
 		const bool eye_row = cat == C_HAIR && hover >= 16;   // (Hair & eyes' tiles: hair 0-2, eyes 16-19)
@@ -665,12 +657,13 @@ menu_page page(Host &h)
 		r += "<div class=\"cu-pic\" id=\"picture\">";
 		if (pic == 0 || pic == 3) r += "<div class=\"cu-wait\">" + E(pic == 3 ? std::string(tr::CU_NO_PREVIEW) : std::string(tr::CU_GETTING_READY)) + "</div>";
 		r += "</div>";
+		r += "<div class=\"cu-strip\"></div>";   // (the dark behind the hints along the bottom, over the fighter's legs)
 		r += "<div class=\"cu-fade\"></div>";   // (the panel's dark, its right edge soft: customise.rcss)
 		// the stage behind them, over the picture's top right: its key, then "Stage  < Dojo >"
 		if (!h.stages.empty()) {
 			const auto it = std::find(h.stages.begin(), h.stages.end(), h.stage);
 			r += "<div class=\"cu-stage\"><div class=\"key\">" + std::string(pad ? "View" : "Tab") + "</div><div class=\"cu-label\">" + E(tr::CU_STAGE) + "</div>";
-			r += "<div " + menu_row(STAGE, sel, "cu-tab stage") + "><span class=\"tri back\"></span>" + E(stage_name(it == h.stages.end() ? -1 : h.stage)) + "<span class=\"tri\"></span></div></div>";
+			r += "<div " + menu_row(STAGE, sel, "cu-tab stage") + "><span class=\"tri back\"></span>" + E(it == h.stages.end() ? tr::OFF : stage_name(h.stage)) + "<span class=\"tri\"></span></div></div>";
 		}
 		r += "<div class=\"cu-camhints\">" + (pad ? hint("RS", tr::HINT_ROTATE) + hint("LT/RT", tr::HINT_ZOOM) + hint("R3", tr::HINT_RESET)
 		                                       : hint("A/D", tr::HINT_ROTATE) + hint("W/S", tr::HINT_ZOOM) + hint("U/M", tr::HINT_PAN) + hint("Home", tr::HINT_RESET)) + "</div>";
@@ -847,7 +840,6 @@ menu_page page(Host &h)
 				where = std::to_string(v) + " / " + (t < 16 ? "2" : "3");
 			}
 			if (is_on(cat, t) && !locked(cat, t)) what += " <span class=\"cu-onword\">" + E(tr::CU_ON) + "</span>";
-			else if ((!is_place(cat) || h.items_work) && !locked(cat, t)) what += " <span class=\"cu-trying\">" + E(tr::CU_TRYING) + "</span>";
 		}
 		else if (sel == TYPE_A || sel == TYPE_B)
 			what = E(tr::CU_COSTUME) + " · " + E(sel == TYPE_A ? tr::CU_TYPE_A : tr::CU_TYPE_B);
@@ -855,8 +847,8 @@ menu_page page(Host &h)
 			what = E(tr::CU_VF1) + " · " + (l.vf1 ? "<span class=\"cu-onword\">" + E(tr::ON) + "</span>" : E(tr::OFF));
 		else if (sel == STAGE && !h.stages.empty()) {
 			const auto it = std::find(h.stages.begin(), h.stages.end(), h.stage);
-			what = E(tr::CU_STAGE) + " · " + E(stage_name(h.stage));
-			where = std::to_string(it == h.stages.end() ? 1 : int(it - h.stages.begin()) + 1) + " / " + std::to_string(h.stages.size());
+			what = E(tr::CU_STAGE) + " · " + E(h.stage < 0 ? tr::OFF : stage_name(h.stage));
+			where = it == h.stages.end() ? std::string() : std::to_string(int(it - h.stages.begin()) + 1) + " / " + std::to_string(h.stages.size());
 		}
 		else if (sel == PROFILE)
 			what = E(tr::CU_PROFILE) + " · " + E(profile().name), where = std::to_string(prof + 1) + " / " + std::to_string(looks::PROFILES);

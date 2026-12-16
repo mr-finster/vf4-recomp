@@ -116,7 +116,13 @@ struct Preview::Impl
 	std::atomic<int> pictures{1};
 	const bool test_log = getenv("VF4PLAY_TEST_LOG") != nullptr;
 	double render_s = 0, gpu_ms = 0, build_ms = 0;   // (test: the drawing's share)
-	struct Due { std::vector<uint32_t> px; int w = 0, h = 0; clk::time_point at; uint64_t tag = 0, gen = 0; float crop = 1; bool ready = false, first = false; };
+	struct Due { std::vector<uint32_t> px; int w = 0, h = 0; clk::time_point at; uint64_t tag = 0, gen = 0; float crop = 1; bool ready = false, first = false; std::shared_ptr<void> surf; };
+	// (on the window's device: the textures not in use, with their sizes; the one being drawn; the one shown)
+	struct Spare { std::shared_ptr<void> s; int w, h; };
+	std::vector<Spare> surf_spare;
+	std::shared_ptr<void> surf_now, surf_shown;
+	std::atomic<bool> front{false};   // (Customize is on the screen: hold(false))
+	bool was_front = false;
 	uint64_t next_tag = 1;
 	// (when the field being run was due: its pictures are shown from 3/4 of a field after, by then drawn, evenly
 	// whenever in the field the game happens to draw)
@@ -127,11 +133,18 @@ struct Preview::Impl
 		d.ready = true;
 		if (d.first && first.empty() && d.gen == done_gen)   // (the request's first picture: only now is it shown, the last one kept till then)
 		{
-			first = d.px;
+			if (d.surf) first.assign(1, 0);   // (no pixels to keep: that one's made is all that's asked)
+			else first = d.px;
 			fw = d.w;
 			fh = d.h;
 			p.state_ = State::showing;
 		}
+	}
+	// (a picture done with: what it was drawn in kept for the next; under m)
+	void let_go(Due &d)
+	{
+		if (d.surf) surf_spare.push_back({std::move(d.surf), d.w, d.h});
+		else spare.push_back(std::move(d.px));
 	}
 	std::deque<Due> due;
 	std::vector<uint64_t> early;   // (pictures the GPU finished before they were queued: Due's tag)
@@ -192,7 +205,11 @@ struct Preview::Impl
 	std::atomic<float> yaw{0}, dist{2.8f}, height{0};   // (camera())
 	std::atomic<float> crop{1};   // (the part of the picture to show: aim's)
 	float pic_crop = 1;           // (and the newest picture's, handed over with it: under m)
+	std::atomic<bool> alone{false};   // (alone())
 	std::atomic<int> want_scale{0};   // (detail(): 0 as opened)
+	// (a PC that can't keep the pace: the in-betweens go first, then the detail, down to 2x; tried again the next time
+	// it's looked at)
+	int most_pictures = 4, most_scale = 12;
 	std::atomic<bool> want_tap{false};   // (tap())
 	std::atomic<float> side{0};                           // (across())
 	int shape = SHAPE_4_3;
@@ -202,6 +219,15 @@ struct Preview::Impl
 
 	void run_field(uint32_t buttons)
 	{
+#ifndef __APPLE__
+		// (looked at: as any other work, not below it all. Lowest for good, it gave way to whatever else the PC did while
+		// it was all there was to see; unseen, booting or held, it still does)
+		if (const bool f = front.load(std::memory_order_relaxed); f != was_front)
+		{
+			was_front = f;
+			SDL_SetCurrentThreadPriority(f ? SDL_THREAD_PRIORITY_NORMAL : SDL_THREAD_PRIORITY_LOW);
+		}
+#endif
 		board->maple.buttons[0] = buttons;
 		board->maple.buttons[1] = 0;
 		field_done = false;
@@ -260,9 +286,10 @@ struct Preview::Impl
 		// field's own, turning fast (30 degrees a field and more) showed the opponent, a field out of place)
 		static const int lag = getenv("VF4PREVIEW_HIDE_LAG") ? std::clamp(atoi(getenv("VF4PREVIEW_HIDE_LAG")), 0, 3) : HIDE_LAG;
 		for (int i = 3; i > 0; i--) hide_was[i] = hide_was[i - 1];
-		hide_was[0] = {!no_hide, dd * std::cos(a) - s, -r + dd * std::sin(a), 1.0f, -s, -r};
+		hide_was[0] = {!no_hide, dd * std::cos(a) - s, -r + dd * std::sin(a), 1.0f, -s, -r, alone.load()};
 		if (hide_n < 4) hide_n++;
 		ren.hide_near = hide_was[std::min(lag, hide_n - 1)];
+		ren.backdrop_at = side.load();
 	}
 	void loop();
 	bool load(const std::string &zip, std::string &error);
@@ -341,6 +368,23 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 	x.ren.gpu = p.gpu;
 	// (tests: VF4PLAY_TEST_PREVIEW_SDLGPU=1: a board's pictures drawn through SDL's GPU API on a Mac too, a device of its own, as Windows' and Linux's are)
 	if (getenv("VF4PLAY_TEST_PREVIEW_SDLGPU")) x.ren.sdl_gpu = true;
+	if (p.gpu_device && p.make_surface && p.texture_of && p.gpu)
+	{
+		x.ren.gpu_device = p.gpu_device;
+		x.ren.target_for = [&x](int w, int h) -> void * {
+			std::shared_ptr<void> s;
+			{
+				std::lock_guard<std::mutex> g(x.m);
+				for (auto it = x.surf_spare.begin(); it != x.surf_spare.end();)   // (one nobody holds any more; another size's let go)
+					if (it->w != w || it->h != h) it = x.surf_spare.erase(it);
+					else if (!s && it->s.use_count() == 1) s = std::move(it->s), it = x.surf_spare.erase(it);
+					else ++it;
+			}
+			if (!s) s = x.p.make_surface(w, h);
+			x.surf_now = s;
+			return s ? x.p.texture_of(s.get()) : nullptr;
+		};
+	}
 	x.ren.hide_2d = true;   // (the round's name, Ready, the bars: only the 3D)
 	x.ren.async = true;     // (on the GPU: not waited for, as the player's drawing)
 	x.ren.defer = true;
@@ -358,7 +402,7 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 		// jump), then the frame; a render to a texture once, with nothing to show
 		const bool rtt = (f.pvr[0x60 / 4] & 0x1000000) != 0;
 		const bool follows = x.last_whole_show == x.show_from && x.field == x.last_whole + 1;
-		const int k = rtt || !follows ? 1 : std::clamp(x.pictures.load(), 1, 4);
+		const int k = rtt || !follows ? 1 : std::clamp(x.pictures.load(), 1, x.most_pictures);
 		const auto shown_from = x.field_start + std::chrono::nanoseconds((long long)(0.75e9 / FIELD_HZ));
 		const auto step = std::chrono::nanoseconds((long long)(1e9 / FIELD_HZ / k));
 		for (int i = 1; i <= k; i++)
@@ -371,6 +415,9 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 			static const char *dump = getenv("VF4PREVIEW_DUMP");
 			if (dump) x.ren.async = x.ren.defer = false;
 			x.ren.render(f, x.board->vram.data(), x.board->eram.data());
+			// (test, VF4PLAY_TEST_PREVIEW_SLOW=MS: each picture that much longer for each step of its detail)
+			static const double slow = getenv("VF4PLAY_TEST_PREVIEW_SLOW") ? atof(getenv("VF4PLAY_TEST_PREVIEW_SLOW")) : 0;
+			if (slow > 0 && x.p.looked_at) std::this_thread::sleep_for(std::chrono::microseconds((long long)(slow * 1e3 * x.ren.scale)));
 			if (dump && !x.ren.last_rtt)
 			{
 				static uint32_t dn = 0;
@@ -399,16 +446,20 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 			d.gen = x.done_gen;
 			d.crop = x.crop.load();   // (the camera it was drawn from)
 			d.first = i == k && x.first.empty();
-			if (!x.spare.empty()) { d.px = std::move(x.spare.back()); x.spare.pop_back(); }
-			d.px.swap(x.ren.image);   // (handed over, not copied, the GPU's thread filling it if async: the renderer draws next into the spare)
-			x.ren.image.resize(d.px.size());
+			if (x.ren.last_target) d.surf = std::move(x.surf_now);
+			else
+			{
+				if (!x.spare.empty()) { d.px = std::move(x.spare.back()); x.spare.pop_back(); }
+				d.px.swap(x.ren.image);   // (handed over, not copied, the GPU's thread filling it if async: the renderer draws next into the spare)
+				x.ren.image.resize(d.px.size());
+			}
 			x.due.push_back(std::move(d));
 			if (!x.ren.last_async) x.filled(x.due.back());   // (the CPU's: ready now)
 			else if (const auto e = std::find(x.early.begin(), x.early.end(), tag); e != x.early.end()) x.early.erase(e), x.filled(x.due.back());
 			if (x.early.size() > 64) x.early.erase(x.early.begin(), x.early.end() - 32);
 			// (not asked for: four kept, two fields' at the most pictures a field Customize asks for. Eight were, each a
 			// picture at full detail, 69 MB: the swatches' board, whose pictures nobody takes, held half a GB of them)
-			while (x.due.size() > 4 && x.due.front().ready) { x.spare.push_back(std::move(x.due.front().px)); x.due.pop_front(); }
+			while (x.due.size() > 4 && x.due.front().ready) { x.let_go(x.due.front()); x.due.pop_front(); }
 			while (x.spare.size() > 2) x.spare.pop_back();
 		}
 		x.last_whole = x.field;
@@ -518,6 +569,7 @@ void Preview::hold(bool on)
 		std::lock_guard<std::mutex> g(d->m);
 		if (d->held == on) return;
 		d->held = on;
+		d->front = !on && looked_at;
 	}
 	d->cv.notify_all();
 }
@@ -528,6 +580,7 @@ float Preview::crop() const
 	return d->pic_crop;
 }
 
+void Preview::alone(bool on) { d->alone = on; }
 void Preview::detail(int scale) { d->want_scale = std::clamp(scale, 1, 12); }
 
 void Preview::tap(bool on)
@@ -571,15 +624,17 @@ bool Preview::first_picture_of(uint64_t gen, std::vector<uint32_t> &px, int &w, 
 
 void Preview::pictures(int k) { d->pictures = std::clamp(k, 1, 4); }
 
-bool Preview::picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq)
+bool Preview::picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq, std::shared_ptr<void> *surf)
 {
 	std::lock_guard<std::mutex> g(d->m);
 	// (the next picture, one a call and in order, once it's due or nearly, the screen's refreshes and the fields not
 	// lined up: a quarter of a field early is fine; more than two due, behind, the older let go)
 	const auto now = clk::now(), early = now + std::chrono::nanoseconds((long long)(0.25e9 / FIELD_HZ));
 	auto take = [&] {
-		if (!d->pic.empty()) d->spare.push_back(std::move(d->pic));
+		if (!d->pic.empty()) d->spare.push_back(std::move(d->pic)), d->pic.clear();
+		if (d->surf_shown) d->surf_spare.push_back({std::move(d->surf_shown), d->pw, d->ph});
 		d->pic = std::move(d->due.front().px);
+		d->surf_shown = std::move(d->due.front().surf);
 		d->pw = d->due.front().w;
 		d->ph = d->due.front().h;
 		d->pic_crop = d->due.front().crop;
@@ -588,8 +643,9 @@ bool Preview::picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq)
 	};
 	while (d->due.size() > 2 && d->due[2].ready && d->due[2].at <= now) take();
 	if (!d->due.empty() && d->due.front().ready && d->due.front().at <= early) take();
-	if (d->pic_seq == seq || d->pic.empty()) return false;
-	px = d->pic;
+	if (d->pic_seq == seq || (d->pic.empty() && !d->surf_shown)) return false;
+	if (surf) *surf = d->surf_shown;
+	if (!d->surf_shown) px = d->pic;
 	w = d->pw;
 	h = d->ph;
 	seq = d->pic_seq;
@@ -907,12 +963,16 @@ void Preview::Impl::loop()
 		draw = true;
 		show_from = field + 6;
 		auto next = clk::now();
+		clk::time_point paced_from = next;
+		int paced = -1, behind = 0;   // (the fields since paced_from, -1: not counted yet; the counts in a row that were behind)
+		static const bool scale_fixed = getenv("VF4PLAY_PREVIEW_SCALE") != nullptr;   // (a test's own, left as set)
 		for (;;)
 		{
 			{
 				std::unique_lock<std::mutex> g(m);
 				if (held)
 				{
+					most_pictures = 4, most_scale = 12, paced = -1, behind = 0;
 					cv.wait(g, [&] { return quit || !held || want_gen != gen; });
 					next = clk::now();
 				}
@@ -938,25 +998,42 @@ void Preview::Impl::loop()
 			static const float spin = getenv("VF4PREVIEW_SPIN") ? (float)atof(getenv("VF4PREVIEW_SPIN")) : 0.f;
 			if (spin != 0) yaw = yaw.load() + spin;
 			aim();
-			if (const int sc = want_scale.load(); sc && sc != ren.scale) ren.scale = sc;   // (detail(): the next picture drawn so)
+			if (const int sc = std::min(want_scale.load() ? want_scale.load() : p.scale, most_scale); sc != ren.scale) ren.scale = sc;   // (detail(): the next picture drawn so)
 			ren.tap = want_tap.load();
 			const auto run_from = clk::now();
 			field_start = next;
 			run_field(0);
 			if (test_log)   // (test: the fields a second and the time a field takes, its pictures drawn, every 2 s)
 			{
-				static clk::time_point since = clk::now();
-				static int n = 0;
-				static double busy = 0;
+				static thread_local clk::time_point since = clk::now();   // (a board's own: the preview's and the swatches' both run this)
+				static thread_local int n = 0;
+				static thread_local double busy = 0;
 				n++, busy += std::chrono::duration<double>(clk::now() - run_from).count();
 				if (const double s = std::chrono::duration<double>(clk::now() - since).count(); s >= 2)
 				{
-					fprintf(stderr, "(test) preview: %.1f fields a second, %.1f ms a field, drawing %.1f (build %.1f, gpu %.1f)\n", n / s, busy / n * 1e3,
-					        render_s / n * 1e3, build_ms / n, gpu_ms / n);
+					fprintf(stderr, "(test) %s: %.1f fields a second, %.1f ms a field, drawing %.1f (build %.1f, gpu %.1f) at %dx\n", p.looked_at ? "preview" : "swatches", n / s, busy / n * 1e3,
+					        render_s / n * 1e3, build_ms / n, gpu_ms / n, ren.scale);
 					since = clk::now(), n = 0, busy = 0, render_s = 0, build_ms = 0, gpu_ms = 0;
 				}
 			}
 			if (field <= show_from) { next = clk::now(); continue; }   // (the fields before the first picture: as fast as they go)
+			// (a second and a half of fields over 1/20 longer than it should be, three times in a row: one step lighter, then
+			// one more each time it still is. Once alone is the first pictures' shaders being made, or the swatches' board booting)
+			if (p.looked_at && !scale_fixed)
+			{
+				if (paced < 0) paced = 0, paced_from = clk::now();
+				else if (++paced == 90)
+				{
+					if (std::chrono::duration<double>(clk::now() - paced_from).count() <= 90 / FIELD_HZ * 1.05) behind = 0;
+					else if (++behind >= 3 && (ren.scale > 2 || std::min(pictures.load(), most_pictures) > 1))
+					{
+						if (std::min(pictures.load(), most_pictures) > 1) most_pictures = 1;
+						else most_scale = std::max(2, ren.scale * 2 / 3);
+						if (test_log) fprintf(stderr, "(test) preview: behind, now at most %d a field and %dx\n", most_pictures, most_scale);
+					}
+					paced = 0, paced_from = clk::now();
+				}
+			}
 			next += std::chrono::nanoseconds((long long)(1e9 / FIELD_HZ));
 			std::this_thread::sleep_until(next);
 			if (clk::now() - next > std::chrono::milliseconds(100)) next = clk::now();   // (far behind: no catching up)

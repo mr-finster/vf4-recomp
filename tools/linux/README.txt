@@ -64,7 +64,7 @@ winning blow to pick the intro or win pose.
 
 CUSTOMIZE Customize (its own row in the menu, after Game): each fighter's items, costume colors,
 hair and eyes, as VF.NET's cards gave them, and colors of your own (costume colors on Evolution and
-Final Tuned, hair and eyes on Final Tuned), in front of a stage you pick. Looks are saved, and can
+Final Tuned, hair and eyes on Final Tuned), with a stage behind if you like. Looks are saved, and can
 be named, copied and shared as a short code (colors of your own stay on your computer). Items show
 on the GD-ROM versions (the carts haven't got the item models: only their colors change); the first
 Virtua Fighter 4 has no hair or eye colors and no colors of your own. The VF1 model (Final Tuned)
@@ -74,7 +74,8 @@ and one more for each new rank, and on Final Tuned the VF1 model at 1st dan and 
 second option at 1st kyu. Each unlock shows as a card in the corner after the match, and Progress
 shows each fighter's rank, record and items. Cheats > All items open opens everything in Customize;
 ranks and items still count.
-Final Tuned's Challenge mode (its goals and notes) and the cards' small text are always in English.
+Final Tuned's Challenge mode (its goals and notes) is in English, and the cards' small text in the
+menu's language; with the menu in Japanese both are the arcade's own Japanese.
 
 
 ONLINE

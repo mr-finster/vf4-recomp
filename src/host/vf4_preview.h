@@ -10,6 +10,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,6 +48,7 @@ public:
 	float crop() const;
 	// The drawing resolution from now on (Renderer's scale, 1-12): the host raises it for an enlarged close view, so it
 	// stays sharp, and lowers it again after
+	void alone(bool on);   // the fighter on a plain backdrop, the stage neither drawn nor built
 	void detail(int scale);
 	// The textures drawn, for finding which a look changes (swatches.cpp's masks): tap(true) keeps each texture word's
 	// last, tapped() a copy, untap() forgets them (a look asked for after it: only its own come back)
@@ -54,7 +56,8 @@ public:
 	std::unordered_map<uint64_t, naomi2::TappedTex> tapped();
 	void untap();
 	// The newest picture, if newer than `seq` (which it updates): RGBA, as Renderer's
-	bool picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq);
+	// surf: with make_surface, the picture's texture instead (px left as it was), held by whoever shows it
+	bool picture(std::vector<uint32_t> &px, int &w, int &h, uint64_t &seq, std::shared_ptr<void> *surf = nullptr);
 	// Smooth motion: pictures a field (1 the game's frames only; 2 at 120-170 Hz, up to 4 at 240), as the player's:
 	// each frame's in-betweens first, shown 1/k of a field apart by picture()
 	void pictures(int k);
@@ -76,6 +79,13 @@ public:
 	int scale = 2;       // (drawing resolution, set before open)
 	int shape = 0;       // (shapes.h: the picture's shape, wider than 4:3 with the game's widescreen patch; before open)
 	bool gpu = true;     // (Metal where there is one)
+	bool looked_at = false;   // (before open: it's on the screen while not held, Customize's; the swatches' never is: its thread stays background work)
+	// Before open, where the window's own SDL_GPUDevice draws the game: the pictures drawn on it too, each into a
+	// texture make_surface gives (texture_of: its SDL_GPUTexture), and shown from there. Without, each is copied out
+	// of the graphics card and up to it again, 15 MB a picture at 3x, the copy up 3.5 ms of the window's every frame
+	void *gpu_device = nullptr;
+	std::function<std::shared_ptr<void>(int, int)> make_surface;
+	void *(*texture_of)(void *) = nullptr;
 
 private:
 	struct Impl;

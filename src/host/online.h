@@ -53,6 +53,7 @@ struct OnlineSettings
 	int rule_max = 0;
 	int rule_ranking = 2;   // (a room's ranking matches, Final Tuned's cards: 0 off, 1 when a win ranks someone up, 2 always (the arcade's))
 	int rule_time = 45;     // (a room's round time, seconds: 30, 45 or 60; every other online match 45)
+	bool rule_four3 = false;    // (a room's picture shape: 4:3 for both players; off, the wider of the two's)
 	bool rule_change = false;   // (the winner may change character: off, the winner's game keeps the fighter they won with)
 };
 
@@ -246,6 +247,10 @@ public:
 	bool watching() const { return ph == Phase::watching; }
 	const void *session_key() const { return session.get(); }   // (which session this is: a new one, a new key)
 	bool watching_quick() const { return watching() && watch_quick; }   // (a Quick match's: no room to play next in)
+	// (a watched match's frames come and not yet run, past those its buffer keeps: more than a few for long, and it's this
+	// machine that's behind, not the line; and the frame it's at)
+	int watch_spare() const;
+	uint32_t watch_at() const;
 	bool watch_showing() const { return watching() && watch_shown; }   // (its picture up: caught up)
 	bool watch_has_match() const { return watching() && spec != nullptr; }
 	bool watch_still(double ms) const { return watching() && watch_shown && spec && now - watch_frame_at > ms; }   // (6b: its picture shown, no new frame this long)   // (a match being caught up with, or shown: not still looking for one)

@@ -4,8 +4,7 @@
 # tools/win/customize-cycle.sh, where the reason is told: until 14 Dec no check took any package but the Mac's
 # into Customize.
 #
-#   tools/linux/customize-cycle.sh PACKAGE.tar.gz ROMS OUT [IMAGE] [PLATFORM]      (NO_TRIM=1: the memory's canary;
-#     AHEAD=1: and the game left alone after, the swatches made ahead on)
+#   tools/linux/customize-cycle.sh PACKAGE.tar.gz ROMS OUT [IMAGE] [PLATFORM]      (NO_TRIM=1: the memory's canary)
 #     PACKAGE.tar.gz the Linux package; ROMS the folder with the games' zips; OUT a folder for the run (made again);
 #     IMAGE the container to run it in (the Steam runtime's by default; VF4_LINUX_IMAGE too), PLATFORM its
 #     architecture for Docker (linux/amd64 by default; linux/arm64 for the arm64 package).
@@ -28,23 +27,20 @@ PKG=${1:?the Linux package}; ROMS=${2:?the roms folder}; OUT=${3:?the output fol
 IMAGE=${4:-${VF4_LINUX_IMAGE:-registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest}}; PLAT=${5:-linux/amd64}
 command -v docker > /dev/null || { echo "CUSTOMIZE CYCLE FAILED: no docker"; exit 1; }
 rm -rf "${OUT:?}"; mkdir -p "$OUT/pkg" "$OUT/data"; tar -xzf "$PKG" -C "$OUT/pkg" || { echo "CUSTOMIZE CYCLE FAILED: the package didn't unpack"; exit 1; }
-N=6; TURN=40000; K=""
+N=6; TURN=60000; K=""
 for i in $(seq 0 $((N - 1))); do t=$((40000 + i * TURN))
-  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800))"
+  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900))"
   case $((i % 3)) in
     0) K="$K,$open,Escape@$((t+9000)),Escape@$((t+10000))";;
-    1) K="$K,$open,Escape@$((t+30000)),Escape@$((t+31000))";;
+    1) K="$K,$open,Escape@$((t+50000)),Escape@$((t+51000))";;
     2) K="$K,$open,E@$((t+6000)),E@$((t+9000)),Escape@$((t+14000)),Escape@$((t+15000))";;
   esac
 done
-FIELDS=$(( (40 + N * TURN / 1000 + 15) * 60 )); LIMIT=$((FIELDS / 60 + 240))
-# (AHEAD=1: two minutes more, the swatches' board made while nothing's pressed beside the game: what was on when the arm64
-# package was ended)
-[ -n "${AHEAD:-}" ] && FIELDS=$((FIELDS + 7200)) && LIMIT=$((LIMIT + 240))
+FIELDS=$(( (40 + N * TURN / 1000 + 15) * 60 )); LIMIT=$((FIELDS / 60 + 500))
 printf 'roms = /roms/\nvolume = 0\nmusic_volume = 0\n' > "$OUT/data/settings.ini"
 docker run --rm --platform "$PLAT" -v "$OUT/pkg:/w" -v "$OUT/data:/d" -v "$ROMS:/roms:ro" "$IMAGE" bash -c "
   cd /w/* && exec timeout $LIMIT env SDL_VIDEO_DRIVER=offscreen EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIO_DRIVER=dummy \
-  VF4PLAY_NO_DIALOGS=1 VF4PLAY_TEST_MEMORY_LINE=1 $([ -n "${AHEAD:-}" ] || echo VF4PLAY_NO_SWATCH_AHEAD=1) ${NO_TRIM:+VF4PLAY_NO_HEAP_TRIM=1} VF4PLAY_TEST_SWATCH_IDLE_S=3 VF4_DATA=/d VF4PLAY_TEST_MS=1 VF4PLAY_KEYS='${K#,}' \
+  VF4PLAY_NO_DIALOGS=1 VF4PLAY_TEST_MEMORY_LINE=1 ${NO_TRIM:+VF4PLAY_NO_HEAP_TRIM=1} VF4PLAY_TEST_SWATCH_IDLE_S=3 VF4_DATA=/d VF4PLAY_TEST_MS=1 VF4PLAY_KEYS='${K#,}' \
   ./\$(ls | grep -iE '^(vf4play|VirtuaFighter4)\$' | head -1) --game /roms/vf4tuned.zip --fields $FIELDS > /d/out.txt 2>&1"; rc=$?
 L="$OUT/data/log.txt"; [ -f "$L" ] || L="$OUT/data/out.txt"; [ -f "$L" ] || { echo "CUSTOMIZE CYCLE FAILED: no log (rc $rc)"; exit 1; }
 c() { grep -ac "$1" "$L"; }
@@ -52,11 +48,11 @@ closes=$(c "the preview's board let go"); going=$(c 'swatches: letting the board
 bad=$(grep -aciE '^freeze:|hasn.t ended after|^crash|^exit:' "$L"); quit=$(c 'quitting: done')
 last=$(grep -a 'fields, ' "$L" | tail -1 | sed -E 's/.*\] ([0-9]+) fields.*/\1/'); last=${last:-0}
 head -1 "$L" | cut -c1-90
-case $PLAT${AHEAD:+-ahead} in *arm64) lim=3400;; *arm64-ahead) lim=4300;; *-ahead) lim=3400;; *) lim=2500;; esac
+case $PLAT in *arm64) lim=3400;; *) lim=2500;; esac
 END_MB=${END_MB:-$lim}; mb=$(grep -a '^memory:' "$L" | awk '{print $2}'); end=$(echo "$mb" | tail -1); most=$(echo "$mb" | sort -n | tail -1)
 echo "memory: ${end:-?} MB at the end (at most $END_MB), ${most:-?} MB at its most"
 echo "closed $closes of $N; the swatches' board let go $gone of $going; freeze, stuck, crash or exit lines $bad; fields $last of $FIELDS; quit by itself $quit; the program's rc $rc"
-ok=1; [ "$closes" -ge $N ] || ok=0; [ "$going" -ge 1 ] && [ "$gone" = "$going" ] || ok=0; [ "$bad" = 0 ] || ok=0
+ok=1; [ "$closes" -ge $N ] || ok=0; [ "$going" -ge 3 ] && [ "$gone" = "$going" ] || ok=0; [ "$bad" = 0 ] || ok=0
 [ "${end:-99999}" -le "$END_MB" ] || ok=0
 [ "$quit" = 1 ] && [ $rc = 0 ] || ok=0; [ "$last" -ge $((FIELDS - 700)) ] || ok=0
 [ $ok = 1 ] && { echo "CUSTOMIZE CYCLE PASSED"; exit 0; }

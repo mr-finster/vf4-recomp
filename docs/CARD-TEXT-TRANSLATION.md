@@ -108,3 +108,9 @@ pointer count (the tables loaded whole). Tags stay as the game has them: <msn_nu
 count can be 1). Command lines of only buttons and arrows stay where they are; their notes ((Offensive), (Flamingo)
 ...) are English. The pieces at 0x237DF8-0x238030 are the arcade's bonus missions' (mission_text, in English since rc6). Not translated:
 TIME and the timer's full-width digits. vf4shot: VF4_CHLG_TEXT=1 (VF4_CHLG_DBG=1 says why it didn't go on).
+
+The route screen's instruction (a picture: route_text) is looked for over all of video RAM: the mode loads it wherever
+there's room, by the fighters and the stage (0xDDE800, 0xE59000, 0xE47800, 0xD3C800 seen, always on a 2 KB step). rc6
+looked only at 0xDDE800, so for most fighters it stayed Japanese (SuddenDeath, 16 Dec). Seen in vf4shot on route 2-1 as
+Goh and another fighter, the same run Japanese with rc6's code: wins forced with VF4_POKE8=37C2AC=1,37BA40=C8 (the two
+healths, Final Tuned's) from field 2300.

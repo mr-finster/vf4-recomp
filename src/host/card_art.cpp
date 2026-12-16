@@ -492,7 +492,7 @@ void Art::draw(SDL_Renderer *ren, int screen, bool round_start, const Panel (&p)
 		const Panel &c = p[i];
 		if (!c.on) continue;
 		const bool r = i == 1;
-		if (!c.card)   // (Display > Card panels off: a room's run of wins alone, where the name goes)
+		if (!c.card)   // (Card > Card panels off: a room's run of wins alone, where the name goes)
 		{
 			if (screen == 2 && c.streak > 0 && !round_start)
 				text(ren, std::to_string(c.streak) + (c.streak == 1 ? " WIN" : " WINS"), r ? 632.0f : 8.0f, 81, 13, k, g, r);

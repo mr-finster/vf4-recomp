@@ -49,3 +49,26 @@ it is, so an older guest agrees with no new marker or online version. The 16:9 h
 21:9, the host sees 16:9, the guest 21:9. Cost: the narrower side draws a little off-screen 3D. Not changed yet:
 about ten lines in host_blob_for, then vf4net --guest-shape 3 (host 16:9) should print "shape played: host 3,
 guest 3" and run without desync.
+
+## A watcher's own shape (16 Dec)
+The way the two above can't be had for a watcher: a second board (src/host/wide_view.h). The watched game runs at the
+players' shape as ever, heard, read and held to their hashes; beside it, on a thread of its own, a board joined from its
+state runs the same inputs at the watcher's wider shape, and only its pictures are shown. Nothing of the players', the
+lobby's or the online version's changes. tools/widewatch.cpp tried it: 12,000 frames of Final Tuned, 10,000 of Evolution,
+8,000 of the first VF4, joined every 1,500: from the third frame after a join every picture compared was, pixel for pixel,
+that of a match played at 21:9 from its boot, and no fight went another way.
+
+In a real room (tools/mac/wide-watch.sh) the two do part, at a select after a match: one's load ends a field before the
+other's ("What differs", above), and the next fight starts a few fields apart. So the two are compared every frame (the
+phase; in a fight the fighters, rounds, time and lives too) and joined again after 10 frames of difference on end in a
+fight (120 out of one), or at the next round's start after any: the last picture stays up for the 4 frames that takes. A
+stall is made up with a few pictures left out. Too slow a PC (30 frames owed, three times within 20 s of a join) or two
+that keep parting (five times on end): the match's own pictures again, with their bars. It costs a
+frame of the game (about 3.5 ms here) on another core, and some 300 MB.
+
+Nor may it slow the match it stands beside. On a machine with hardly the cores for one (ARM64 Linux with no GPU: 45
+frames a second alone) the second board kept up while the watched game went down to 22. So it's given up too when the
+watched match has had frames waiting for 4 s on end and runs fewer than 57 a second (Online::watch_spare; a slow line has
+none waiting). Seen (wide-watch.sh, PKG= for a package): the Mac, a 4:3 match, Windows under Wine, both Linux packages,
+Evolution, the first VF4; a ping of 120 ms; a second board made 8 ms a frame slower (kept) and 20 ms (given up). Not yet
+on a real Windows PC nor a real 21:9 screen.

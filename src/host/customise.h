@@ -44,7 +44,7 @@ struct Host
 	// the stage behind the fighter (vf4_stages' numbers; empty: none to choose, the version has no stage word), the one
 	// shown, and a change to it (saved in the settings, and the picture's)
 	std::vector<int> stages;
-	int stage = 0;
+	int stage = -1;   // (-1: none, the fighter on a plain backdrop)
 	std::function<void(int stage)> stage_changed;
 	// a fighter and costume's color swatches (swatches.h): false while they're being made
 	std::function<bool(int fighter, int costume, swatches::Set &)> swatch;

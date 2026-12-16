@@ -57,7 +57,7 @@ It is the fourth of a family: [Virtua Fighter Recomp](https://github.com/mr-fins
 | Sound (ARM7, AICA, its DSP) | Working, with music and effects at their own volumes |
 | All five versions, cart and GD-ROM | Working (see [Versions](#versions)) |
 | Render scale up to 6x, antialiasing, widescreen and ultrawide, smooth motion | Working. Widescreen: the fights see more to the sides, and the game's 2D screens are filled out to the edges |
-| Customize, cards, ranks and unlocks | Working on every version; the card panels not on the first VF4 yet (see below) |
+| Customize, cards, ranks and unlocks | Working on every version, the card panels too |
 | Menu, keyboard, gamepads and arcade sticks, two players, the arcade's settings, screen filters | Working |
 | Online play | Working: rollback netplay, room codes, Quick match and Rooms with a line that watches (see [Online play](#online-play)) |
 | macOS, Windows, Linux / Steam Deck | macOS (Apple silicon and Intel, universal) tested most; Windows and Linux built and checked, real hardware testing ongoing |
@@ -149,14 +149,13 @@ the game's camera. Only the picture changes, so the game plays exactly the same.
 
 - **Display:** picture shape (fit the window, 4:3, 16:10, 16:9 or 21:9), full screen, render scale (1x-6x, 2x by default),
   antialiasing (2x, 3x), renderer, window size, frame limit, smooth motion, V-Sync, HUD, screen filter (scanlines or
-  CRT), CRT colors, brightness, gamma, FPS, free camera, and the cards' style (their text is always in the menu's
-  language).
+  CRT), CRT colors, brightness, gamma, FPS and free camera.
 - **Sound:** volume, with the music and the effects (voices, hits and the announcer) each set on their own.
 - **Game:** language (13), play style (PC: free play and straight into the game; Arcade: coins and the boot), Shun's
   red face, start again, log file, version, add a version, check for updates.
 - **Customize:** every fighter's look (see [Customize](#customize)).
 - **Progress:** each fighter's rank, title, items, wins and losses, by profile; the profile's Card page (card name,
-  team, comment, title and emblem, with a preview of the card) and, on Final Tuned, its fight money.
+  team, comment, title and emblem, with a preview of the card, its style and the card panels) and, on Final Tuned, its fight money.
 - **Arcade:** the game's own settings (difficulty, rounds, energy, time limit, stage select, continue), its test
   menu and a service credit.
 - **Controls:** each player's keys and pad buttons, and Set up buttons for sticks.
@@ -171,7 +170,8 @@ Its own row on the main menu, on every version, the first Virtua Fighter 4 inclu
 - Every fighter's items (head, face, upper body, lower body), costume colors, hair and eyes, as VF.NET's cards gave
   them on the arcade.
 - Colors of your own: costume colors on Evolution and Final Tuned, hair and eyes on Final Tuned.
-- A live preview, the game itself drawing your fighter, in front of a stage you pick, turned and zoomed as you like.
+- A live preview, the game itself drawing your fighter, turned and zoomed as you like, with a stage behind if you
+  choose one.
 - Type A and Type B costumes each have their own look.
 - Looks are saved by profile, can be named and copied, and shared as a short code. Random picks a look from what's
   earned.
@@ -194,12 +194,13 @@ servers are long gone, so this port keeps the cards on your computer, by profile
   and fight money, which buys items not earned yet in Customize. On Final Tuned, 1st kyu opens the change moves'
   second option and 1st dan the VF1 model.
 - **Unlock cards** come up in the corner after each match: the new rank, the items and moves it brought.
-- **Player cards** (Evolution and Final Tuned; the first VF4 later): each player's profile name, the fighter's rank and record show in the game's own panels, on the
-  select and under the energy bars, as a VF.NET card's did. Card style chooses how they look.
+- **Player cards**: each player's profile name, the fighter's rank and record show in the game's own panels, on the
+  select and under the energy bars, as a VF.NET card's did. Progress > Card >
+  Card style chooses how they look; Arcade keeps you on your most played fighter.
 - **Titles** (Evolution and Final Tuned): earned in versus matches where both players have a card, offline or online,
   scored by play style as the arcade did, and shown on the fighter's plate. Progress > Card > Title picks which one shows.
-- **Card text in English:** the cards' Japanese ranks and titles, and Final Tuned's Challenge mode (its goals, notes
-  and results), drawn in English in the game's own frames, always, offline and online.
+- **The Japanese text:** Final Tuned's Challenge mode (its goals, notes and results) is in English and the cards' text
+  in the menu's language, drawn in the game's own frames. With the menu in Japanese both stay the arcade's own.
 - **Cheats > All items open** opens everything in Customize at once. Progress still counts, so turning it off goes
   back to what's earned, with nothing lost.
 
@@ -212,7 +213,7 @@ files; it tells you if not.
 - **Quick match** finds an opponent on the same version, the nearest first.
 - **Create room** gives a code to share, and **Enter code** joins one. The winner stays on, the others wait in line
   and watch the match, and the room's creator sets its rules (Dural, stage select, whether the winner may change
-  fighter, round time).
+  fighter, round time, the picture in 4:3 for both players).
 - **Play by address** (Online > More) works without the lobby: on the same network, or over a VPN such as Tailscale.
 - Matches play the host's arcade settings, with 45-second rounds (or the room's round time). Each player's look,
   rank and card go with them.

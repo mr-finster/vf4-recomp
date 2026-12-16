@@ -124,6 +124,7 @@ struct Scene;
 // that order (where three or more go round in a ring, or two pass through each other, the key's order is kept).
 // One order for every rasterizer. cell: the picture's pixels to one of the game's; cull_small as the rasterizers'.
 // VF4_TRANS_ORDER=0 without, =2 says what it did.
+extern std::atomic<bool> trans_order_on;   // (false: left out for now, the computer can't keep up: vf4play's)
 void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small);
 
 // Modifier volume triangle, already projected
@@ -273,7 +274,8 @@ public:
 	// Lists left out (and their shadows): those smaller than r whose middle, in view space, lies within r across the
 	// floor of (x, z) (the customize preview's opponent); and the shadows they cast further off, a low sun's, told from
 	// those of the fighter at (x1, z1) by the line each lies on (finish)
-	struct Hide { bool on = false; float x = 0, z = 0, r = 0, x1 = 0, z1 = 0; } hide;
+	// (alone: everything else left out too but what stands at (x1, z1), the fighter: the stage, the sky, the 2D)
+	struct Hide { bool on = false; float x = 0, z = 0, r = 0, x1 = 0, z1 = 0; bool alone = false; } hide;
 	// The free camera (a paused picture seen from elsewhere): a rigid move of view space, column-major 4x4, put
 	// before every instance matrix (and on the lights, and on lists sent without one); nullptr: the game's camera
 	const float *view_fix = nullptr;

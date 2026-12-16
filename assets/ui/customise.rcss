@@ -8,6 +8,7 @@
 /* the panel's dark: even under the words (to 400dp), then fading out over 700dp on a smoothstep curve (its slope nil
    at both ends, so there's no line where it starts or stops): all one image (fade.png, a texel a dp, made by
    tools/ui/make_fade.py), so no seam at any window size */
+.cu-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 190dp; decorator: vertical-gradient(#070b1c00 #070b1cf2); }
 .cu-fade { position: absolute; left: 0; top: 0; bottom: 0; width: 1100dp; decorator: image(fade.png); }
 
 /* the fighter's place, and the camera's keys over the picture */
@@ -148,7 +149,6 @@
 .cu-info { box-sizing: border-box; position: absolute; left: 36dp; top: 616dp; width: 564dp; height: 40dp; border-top: 1dp #ffffff1c; }
 .cu-what { position: absolute; left: 0; top: 0; right: 80dp; line-height: 40dp; font-size: 18dp; font-weight: 600; color: #e6eaff; white-space: nowrap; overflow: hidden; }
 .cu-onword { color: #f2d14b; }
-.cu-trying { color: #8fd0ff; }
 .cu-where { position: absolute; right: 0; top: 0; line-height: 40dp; font-size: 16dp; font-weight: 600; color: #7f89b8; }
 
 /* along the bottom: what it is, and the keys */

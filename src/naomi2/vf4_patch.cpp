@@ -32,7 +32,9 @@ namespace {
 // light rays'). Evolution and Final Tuned have a fourth, in a function laid out as the light rays' (its 0x0000FFFF
 // just before the aspect), that places effects: Final Tuned's forest pond's water, Evolution's falling petals. Left
 // at 4:3 they came stretched sideways by the widening: the pond's surface past its banks, leaving holes of the dark
-// background at its ends (the attract's overhead shots, worse the wider the shape). VF4 has no such function.
+// background at its ends (the attract's overhead shots, worse the wider the shape). VF4 has no such function; its own
+// fourth lays the reflection over the water (the harbour's, the ponds': left at 4:3 the reflection sits out of place and
+// smears past where the 4:3 picture ends; issue 6, 16 Dec).
 constexpr uint32_t ASPECT_OFFS[] = {0x029894, 0x092160, 0x090810, 0x0AC4C0};
 constexpr uint32_t ASPECT_4_3 = 0x3FAAAAAB;    // 1.3333334f
 
@@ -41,7 +43,7 @@ struct GameAspect { char id[4]; uint32_t offs[4]; };
 const GameAspect DISC_ASPECTS[] = {
 	{{'B', 'F', 'B', 0}, {0x029A34, 0x0946E0, 0x092D90, 0x0AEA20}},   // Evo (disc)
 	{{'B', 'H', 'X', 0}, {0x02B834, 0x0B1530, 0x0AFB90, 0x0CB620}},   // Final Tuned
-	{{'B', 'D', 'M', 0}, {0x020D84, 0x069E88, 0x0624DC}},   // VF4 (disc)
+	{{'B', 'D', 'M', 0}, {0x020D84, 0x069E88, 0x0624DC, 0x0AC654}},   // VF4 (disc)
 };
 
 std::vector<uint32_t> aspect_offsets(const Board &board)
@@ -62,7 +64,7 @@ std::vector<uint32_t> aspect_offsets(const Board &board)
 	const std::vector<uint8_t> &rom = board.cart.rom;
 	if (!board.cart.gdrom)   // the carts: Evolution's (BFB), VF4's (BDM, the same ID as its disc, other offsets)
 	{
-		if (rom.size() >= 0x138 && memcmp(&rom[0x134], "BDM", 4) == 0) return {0x020D84, 0x0693A8, 0x0619FC};
+		if (rom.size() >= 0x138 && memcmp(&rom[0x134], "BDM", 4) == 0) return {0x020D84, 0x0693A8, 0x0619FC, 0x0A8D54};
 		return {std::begin(ASPECT_OFFS), std::end(ASPECT_OFFS)};
 	}
 	if (rom.size() >= 0x138)
@@ -461,6 +463,33 @@ bool vf4_region_patch(Board &board)
 		return true;
 	}
 	return v == RET0;
+}
+
+bool vf4_challenger_prompt_patch(Board &board, bool japanese)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (rom.size() < 0x138) return false;
+	const bool disc = board.cart.gdrom;
+	// (the prompt's own constant: the region getter's address, pointed at "rts; mov #0,r0"; the first VF4 reads the region
+	// itself, a byte, pointed at a byte that's 0, that routine's own second)
+	constexpr uint32_t RET0 = 0x0C019A44;
+	uint32_t at, was, now = RET0;
+	if (memcmp(&rom[0x134], "BHX", 4) == 0 && disc) at = 0x03ABAC, was = 0x0C021380;                                  // Final Tuned
+	else if (memcmp(&rom[0x134], "BFB", 4) == 0) at = disc ? 0x039E6C : 0x039B90, was = 0x0C021180;                    // Evolution
+	else if (memcmp(&rom[0x134], "BDM", 4) == 0) at = disc ? 0x07B788 : 0x07AAE8, was = disc ? 0x0C1682DC : 0x0C1636F4, now = RET0 + 1;   // the first VF4
+	else return false;
+	const uint8_t *r = board.ram.data();
+	uint32_t v, ret0;
+	memcpy(&v, r + at, 4);
+	memcpy(&ret0, r + (RET0 & 0xFFFFFF), 4);
+	if (ret0 != 0xE000000B || (v != was && v != now)) return false;   // (the game's code in place)
+	const uint32_t want = japanese ? now : was;
+	if (v != want)
+	{
+		ram_set(board, at, &want, uint32_t(4));
+		if (board.cpu.rec) board.cpu.rec->code_written(at, 4);
+	}
+	return true;
 }
 
 // Customise: Evolution's cart and disc, Final Tuned's disc, and the first VF4's cart and disc. The cart's dressing code's region tests (items at 0xAF782 and 0xAF790, colours at 0xAD620)
@@ -1077,6 +1106,12 @@ uint32_t vf4_fight_phase_at(const Board &board)
 // byte is every mode's (the select's own reaches 8 as it ends): a fight's only while the mode is the fight's, 3.
 static uint32_t first_vf4_fight(const Board &board) { return board.cart.gdrom ? 0x168246 : 0x16365E; }
 constexpr uint8_t FIRST_VF4_GAME_MODE = 3;
+bool vf4_first_mode(const Board &board, uint32_t &mode, uint32_t &phase)
+{
+	if (!first_vf4(board)) return false;
+	mode = board.ram[first_vf4_fight(board)], phase = board.ram[first_vf4_fight(board) + 1];
+	return true;
+}
 constexpr uint32_t NOT_A_FIGHT = 0xFF;
 
 bool vf4_stage_select_up(const Board &board)
@@ -1271,8 +1306,6 @@ const CardsAt *cards_at(const Board &board)
 	return nullptr;
 }
 } // namespace
-
-bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr; }
 
 namespace {
 // (the next UTF-8 letter at i: its code, i past it; a broken one 0xFFFD, one byte)
@@ -1709,8 +1742,146 @@ void vf4_cards_none_patch(Board &board)
 	for (int p = 0; p < 2; p++) ram_set(board, at->card_use + uint32_t(p), &use, 1);
 }
 
-bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2])
+namespace {
+// The first VF4's own card panels (GitHub issue 19): its program has the arcade's, PERSONAL DATA in each top corner of
+// the select (the name, rank, wins and losses, rate and the card's uses left) and, in a fight, the rank and ring name
+// under each health bar and PERSONAL DATA at the bottom as a round starts. All read VF.NET's record of the player
+// (custom_at's), shown only with a card in the reader; there's no reader here, so:
+// - they read a copy of the record of our own, the game's own left as it was (the looks are in it, and its card code
+//   writes it): the places their code takes its address from, each pointed at the copy;
+// - in a fight, their test of the reader's state (a word, 1 a card in) and of the record's (+0x1E) are pointed at the
+//   copy too; on the select, the call of the card messages' drawing (or, the reader out of use, of what's run instead)
+//   goes to a few instructions of ours that draw the panel for a player who has one, else go on to what was called.
+// The copy, the flags and the instructions go where the card messages' text is (the card removed, the save failed ...),
+// shown only with a reader. The disc's and the cart's code here is the same but for where it is
+struct FirstCards
 {
+	uint32_t code;                       // (the panels' code: 0x0C07B7C0, PERSONAL DATA's drawing, first)
+	uint32_t call, messages;             // (the select's call with the reader in use, and what it calls)
+	uint32_t idle_call, idle;            // (and with it out of use: the cart's, or a save's switch)
+	uint32_t area;                       // (the card messages' text)
+	uint32_t record, state;              // (the game's record and reader's state)
+	uint32_t labels;                     // (the panel's own words: its "%s", the rest after it, alike in both)
+};
+const FirstCards *first_cards_at(const Board &board)
+{
+	static const FirstCards DISC = {0x7B7C0, 0xA032C, 0x0C0A1200, 0xA0310, 0x0C09FF80, 0x124658, 0x0C4BBF6C, 0x0C4BBCC8, 0x0C119818};
+	static const FirstCards CART = {0x7AB20, 0x9D508, 0x0C09E360, 0x9D4EC, 0x0C09D1C0, 0x120584, 0x0C4CCA2C, 0x0C4CC788, 0x0C11598C};
+	return first_vf4(board) ? board.cart.gdrom ? &DISC : &CART : nullptr;
+}
+constexpr uint32_t FIRST_RECORD = 0x138, FIRST_STATE = 0x15C;   // (bytes a player: the record, the reader's state)
+constexpr uint32_t FIRST_CODE_N = 0x1070;                      // (the panels' code, its literals in it)
+// (in the area: player 1's copy of the record at 0 and player 2's at 0x138, 0x54 bytes of each read; the state words
+// at 0x54 and 0x1B0; between them the select's flags, the instructions and the words)
+constexpr uint32_t FIRST_STATES = 0x54, FIRST_FLAGS = 0x58, FIRST_STUB = 0x60, FIRST_STUB_N = 0x24, FIRST_WORDS = 0xA8, FIRST_AREA_N = 0x1B4;
+bool first_cards_patch(Board &board, const Vf4Card (&cards)[2], bool english)
+{
+	const FirstCards &a = *first_cards_at(board);
+	const uint8_t *r = board.ram.data();
+	auto word = [r](uint32_t at) { uint32_t v; memcpy(&v, r + at, 4); return v; };
+	auto set = [&board](uint32_t at, uint32_t v) { ram_set(board, at, &v, 4); };
+	const uint32_t area = 0x0C000000u | a.area, stub = area + FIRST_STUB;
+	const bool in = word(a.call) == stub;
+	const bool any = cards[0].on || cards[1].on;
+	if (!in)
+	{
+		if (!any) return false;
+		// (the game's code in place, whole: the panel's first address, the state's and the select's call)
+		if (word(a.code + 0x10C) != a.record + 4 || word(a.code + 0x1020) != a.state || word(a.call) != a.messages || word(a.idle_call) != a.idle) return false;
+		const std::vector<uint8_t> clear(FIRST_AREA_N, 0);
+		ram_set(board, a.area, clear.data(), FIRST_AREA_N);
+		for (uint32_t i = a.code; i < a.code + FIRST_CODE_N; i += 4)
+		{
+			const uint32_t w = word(i);
+			if (w >= a.record && w < a.record + FIRST_RECORD) set(i, area + (w - a.record));
+			else if (w == a.state) set(i, area + FIRST_STATES);
+		}
+		// (the uses left's warning colours, red to 3 and yellow to 9: never, as Final Tuned's; here they're games played)
+		for (uint32_t off : {a.code + 0x67C, a.code + 0x682})
+		{
+			uint16_t w;
+			memcpy(&w, r + off, 2);
+			if (w == 0xE103 || w == 0xE109) { const uint16_t all = 0xE1FF; ram_set(board, off, &all, 2); }
+		}
+		// mov.l flags,r1; mov r4,r0; mov.b @(r0,r1),r0; tst r0,r0; bf draw; mov.l messages,r1; jmp @r1; nop;
+		// draw: mov.l panel,r1; jmp @r1; nop; nop; and the three addresses
+		static const uint16_t OPS[12] = {0xD105, 0x6043, 0x001C, 0x2008, 0x8B02, 0xD104, 0x412B, 0x0009, 0xD103, 0x412B, 0x0009, 0x0009};
+		for (uint32_t k = 0; k < 2; k++)
+		{
+			const uint32_t to = a.area + FIRST_STUB + FIRST_STUB_N * k;
+			ram_set(board, to, OPS, sizeof OPS);
+			set(to + 0x18, area + FIRST_FLAGS);
+			set(to + 0x1C, k ? a.idle : a.messages);
+			set(to + 0x20, 0x0C000000u | a.code);
+		}
+		set(a.call, stub);
+		set(a.idle_call, stub + FIRST_STUB_N);
+	}
+	// the panel's words in English, or the game's own (Display > Card text's, as the others' panels): where each is from
+	// the "%s" before them, and the number's place before 回, over it with none
+	static const struct { uint32_t from; const char *en, *ja; } WORDS[] = {   // (ja: ours in Japanese too, EUC: the uses left are games played, プレイ回数)
+		{0x04, "RECORD", nullptr}, {0x0C, "%dW", nullptr}, {0x14, "%dL", nullptr}, {0x1C, "WIN %3d%%", nullptr}, {0x28, "EXP", nullptr},
+		{0x30, "WIN RATE", nullptr}, {0x38, "%d%%", nullptr}, {0x40, "GAMES PLAYED", "\xA5\xD7\xA5\xEC\xA5\xA4\xB2\xF3\xBF\xF4"}, {0x54, " ", nullptr},
+	};
+	uint32_t put = FIRST_WORDS;
+	for (const auto &w : WORDS)
+	{
+		char t[16] = {};
+		snprintf(t, sizeof t, "%s", english || !w.ja ? w.en : w.ja);
+		const uint32_t n = uint32_t(strlen(w.en)) + 1, was = a.labels + w.from, ours = area + put;
+		ram_set(board, a.area + put, t, n);
+		for (uint32_t i = a.code; i < a.code + 0x800; i += 4)
+			if (const uint32_t p = word(i); p == was || p == ours) set(i, english || w.ja ? ours : was);
+		put += (n + 3) & ~3u;
+	}
+	if (const uint32_t gap = word(a.code + 0x7B8); gap == 0x41800000 || gap == 0) set(a.code + 0x7B8, english ? 0 : 0x41800000);
+	// each player's
+	Vf4Fight f;
+	const bool known = vf4_fight_read(board, f);
+	const uint8_t mode = r[first_vf4_fight(board)], phase = r[first_vf4_fight(board) + 1];
+	uint32_t slots = 0, cursors = 0;
+	const bool sel = mode == 2 && phase >= 3 && vf4_select_at(board, slots, cursors);
+	for (uint32_t p = 0; p < 2; p++)
+	{
+		const Vf4Card &c = cards[p];
+		const bool on = known && f.human[p] && c.on;
+		uint8_t rec[0x54] = {};
+		if (on)
+		{
+			const int at = sel && r[cursors + p] < SLOTS_MOST ? r[slots + 12u * r[cursors + p] + 1] & 15 : f.fighter[p];
+			const Vf4CardFighter d = at >= 0 && at < VF4_FIGHTERS && at != 13 ? c.fighters[size_t(at)] : Vf4CardFighter{};   // (Dural: no progress of hers)
+			auto half = [&rec](uint32_t to, int v) { const uint16_t h = uint16_t(std::clamp(v, 0, 0xFFFF)); memcpy(rec + to, &h, 2); };
+			// (its ranks: 10th kyu to 10th dan, then 小覇王 and 覇王, ours' last two: the titles between are Final Tuned's,
+			// 10th dan here)
+			const int level = d.level >= 29 ? d.level - 9 : std::clamp(d.level, 0, 19);
+			rec[4] = uint8_t(std::min(level, 21));
+			half(6, d.promote && level < 10 ? 94 : 0);
+			half(8, d.wins), half(10, d.losses);
+			int games = 0;
+			for (const Vf4CardFighter &e : c.fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
+			half(0x1A, std::min(games, 32767));
+			half(0x1E, 1);
+			rec[0x33] = 0xFF;   // (no emblem)
+			const std::string e = c.name_typed ? card_name_euc(c.name) : std::string();
+			if (c.name_typed) memcpy(rec + 0x34, e.data(), std::min(e.size(), size_t(VF4_CARD_NAME_BYTES)));
+			else card_text(rec + 0x34, c.name, 20);
+		}
+		ram_set(board, a.area + FIRST_RECORD * p, rec, sizeof rec);
+		set(a.area + FIRST_STATES + FIRST_STATE * p, on && mode == 3 ? 1 : 0);
+		const uint8_t flag = on && sel;
+		ram_set(board, a.area + FIRST_FLAGS + p, &flag, 1);
+	}
+	return true;
+}
+} // namespace
+
+// (the first VF4's online too since NET_VERSION 33, rc7: the copy is in main RAM, which the two sides compare, so a
+// match with rc6, which has none, would go out of step)
+bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr || first_vf4(board); }
+
+bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
+{
+	if (first_vf4(board)) return first_cards_patch(board, cards, english);
 	const CardsAt *at = cards_at(board);
 	if (!at || !vf4_network_patch(board)) return false;   // (the game not in place yet; the hosts make the same patch each field)
 	const CardsAt &a = *at;
@@ -2640,6 +2811,17 @@ bool vf4_ranking_now(const Board &board)
 	return training_ft(board) && board.ram.size() >= 0x2A0200 && (board.ram[0x2A01FC] | board.ram[0x2A01FD]) != 0;
 }
 
+Vf4Numbers vf4_numbers_read(const Board &board)
+{
+	Vf4Numbers n;
+	const uint8_t *r = board.ram.data();
+	int16_t v;
+	if (const uint32_t at = training_timer_at(board)) memcpy(&v, r + at, 2), n.left = v;
+	if (training_ft(board))
+		for (int p = 0; p < 2; p++) memcpy(&v, r + 0x37BA30 + 0x86Cu * uint32_t(p) + 0x10, 2), n.life[p] = v;
+	return n;
+}
+
 bool vf4_training_time_supported(const Board &board) { return training_timer_at(board) != 0; }
 bool vf4_training_energy_supported(const Board &board) { return training_ft(board); }
 
@@ -2952,7 +3134,7 @@ const char *const ROUTE_ART[54] = {
 	"",
 	"",
 };
-constexpr uint32_t ROUTE_AT = 0xDDE800, ROUTE_PART = 3464;   // (where the mode loads it; 8 of its bytes tell it from what else is there)
+constexpr uint32_t ROUTE_PART = 3464;   // (8 of its bytes tell it from what else is in video RAM)
 constexpr size_t ROUTE_N = 2048 + 64 * 64;
 bool route_english(const std::vector<uint8_t> &was, std::vector<uint8_t> &out)
 {
@@ -2987,28 +3169,43 @@ bool route_english(const std::vector<uint8_t> &was, std::vector<uint8_t> &out)
 		}
 	return true;
 }
+// (it goes wherever the mode's loading has room, by the fighters and stage: 0xDDE800 for one pair, 0xE59000 for
+// another. rc6 looked only at the first, so most saw it in Japanese (SuddenDeath, 16 Dec). Looked for on every 2 KB, an
+// eighth of video RAM a field; it's loaded with the mode, well before the route screen)
 void route_text(Board &board, Vf4ChallengeText::Route &t, bool on)
 {
-	if (board.vram.size() < ROUTE_AT + ROUTE_N) return;
-	const uint8_t *v = board.vram.data() + ROUTE_AT;
+	constexpr uint32_t STEP = 0x800, EACH = 1024;
+	const uint32_t spots = board.vram.size() < ROUTE_N ? 0 : uint32_t((board.vram.size() - ROUTE_N) / STEP) + 1;
+	if (!spots) return;
 	if (on)
 	{
-		uint64_t w;
-		memcpy(&w, v + ROUTE_PART, 8);
-		if (uint32_t((w * 0x9E3779B97F4A7C15ull) >> 32) != 0x5F71CF5B) return;
-		uint64_t h = 0xCBF29CE484222325ull;
-		for (size_t i = 0; i < ROUTE_N; i++) h = (h ^ v[i]) * 0x100000001B3ull;
-		if (h != 0x7FC936117E83724Aull) return;
-		if (t.en.empty())
+		for (uint32_t k = 0; k < EACH; k++)
 		{
-			t.was.assign(v, v + ROUTE_N);
-			if (!route_english(t.was, t.en)) t.en = t.was;
+			if (t.next >= spots) t.next = 0;
+			const uint32_t at = STEP * t.next++;
+			const uint8_t *v = board.vram.data() + at;
+			uint64_t w;
+			memcpy(&w, v + ROUTE_PART, 8);
+			if (uint32_t((w * 0x9E3779B97F4A7C15ull) >> 32) != 0x5F71CF5B) continue;
+			uint64_t h = 0xCBF29CE484222325ull;
+			for (size_t i = 0; i < ROUTE_N; i++) h = (h ^ v[i]) * 0x100000001B3ull;
+			if (h != 0x7FC936117E83724Aull) continue;
+			if (t.en.empty())
+			{
+				t.was.assign(v, v + ROUTE_N);
+				if (!route_english(t.was, t.en)) t.en = t.was;
+			}
+			if (t.en == t.was) return;
+			board.poke_vram(at, t.en.data(), ROUTE_N);
+			if (std::find(t.at.begin(), t.at.end(), at) == t.at.end()) t.at.push_back(at);
+			static const bool dbg = getenv("VF4_CHLG_DBG") != nullptr;
+			if (dbg) fprintf(stderr, "route: in English at %x\n", at);
 		}
-		if (t.en != t.was) board.poke_vram(ROUTE_AT, t.en.data(), ROUTE_N);
 	}
 	else if (!t.en.empty())
 	{
-		if (memcmp(v, t.en.data(), ROUTE_N) == 0) board.poke_vram(ROUTE_AT, t.was.data(), ROUTE_N);
+		for (uint32_t at : t.at)
+			if (memcmp(board.vram.data() + at, t.en.data(), ROUTE_N) == 0) board.poke_vram(at, t.was.data(), ROUTE_N);
 		t = {};
 	}
 }

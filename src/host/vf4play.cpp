@@ -58,6 +58,7 @@
 // The update check's repository (update_check.h: GitHub's mr-finster/<this>): its releases' pages, the only ones Get it opens
 static constexpr const char *UPDATE_REPO = "vf4-recomp";
 #include "vf4_preview.h"
+#include "wide_view.h"
 
 #include <SDL3/SDL.h>
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -199,7 +200,9 @@ data_folder::Choice where_data()
 			const fs::path now = fs::u8path(p);
 			SDL_free(p);
 			const fs::path was = now.parent_path().parent_path() / "VF4 Recomp";
-			if (fs::is_directory(was, ec) && fs::is_empty(now, ec) && fs::remove(now, ec))
+			// (SDL_GetPrefPath has just made it if it wasn't there: an empty one taken away again, portable.txt or not
+			// (GitHub issue 21); made again below if it's the one used)
+			if (fs::is_empty(now, ec) && !ec && fs::remove(now, ec) && fs::is_directory(was, ec))
 				fs::rename(was, now, ec);
 		}
 	data_folder::Game g{ "Virtua Fighter 4 Recomp", "VF4_DATA", "VF4_SYSTEM_DATA", nullptr,
@@ -271,7 +274,7 @@ struct Config
 	std::string language = "auto";
 	bool arcade = false;                // Play style: Arcade (coins and credits) or PC (Start puts a credit in)
 	int cabinet = 2;                    // Game > Cabinet: its players, 1 or 2 (set in the EEPROM each start)
-	int shape = 3;                      // Display > Picture shape: 0 Fit (the window's), 1 4:3, 2 16:10, 3 16:9, 4 21:9 (shapes.h's, one on)
+	int shape = 0;                      // Display > Picture shape: 0 Fit (the window's; a new player's since 16 Dec, as VF1-VF3's, 16:9 before), 1 4:3, 2 16:10, 3 16:9, 4 21:9 (shapes.h's, one on)
 	// render scale (1-6, as VF1-VF3's); 0: none chosen yet, 2x at each start
 	// (scale_auto: so, and saved as 0 till the player chooses one)
 	int scale = 0;
@@ -289,10 +292,13 @@ struct Config
 	// Fullscreen mode); fullscreen_window = 1 the borderless way elsewhere too
 	bool fs_window = false, fs_exclusive = false;               // F9: the timings in the title bar (and the log) every 2 s, as VF1-VF3's
 	bool vsync = true;                  // Display > V-Sync
-	bool smooth = true;                 // Display > Smooth motion: in-between pictures on a fast screen (Renderer::blend)
+	// Display > Smooth motion: in-between pictures on a fast screen (Renderer::blend). Off unless asked for, since 16 Dec:
+	// a picture between two frames waits for the second, so what's seen runs up to a frame behind whatever the rate, and
+	// testers at 120 felt it. Kept as smooth_motion_on: the old smooth_motion = 1 was in every settings file, chosen or not
+	bool smooth = false;
 	bool hud = true;                    // Display > HUD: the game's 2D over a fight drawn
-	bool card_panels = true;            // Display > Card panels: the names, ranks and records where the arcade showed a VF.NET card's
-	// Display > Card style (Final Tuned, offline): 0 the game's own panels, from a card of the player's in its reader that
+	bool card_panels = true;            // Card > Card panels: the names, ranks and records where the arcade showed a VF.NET card's
+	// Card > Card style (Final Tuned, offline): 0 the game's own panels, from a card of the player's in its reader that
 	// follows the select's cursor (vf4_cards_patch); 1 the same, the card one fighter's, as the arcade's (the cursor held
 	// to the fighter played most); 2 this program's panels drawn over the game (as online and the other versions)
 	int card_style = 0;
@@ -308,8 +314,7 @@ struct Config
 	static void add_set(std::string &sets, const char *set) { if (!has_set(sets, set)) sets += (sets.empty() ? "" : " ") + std::string(set); }
 	// The game's card panels' small text (vf4_card_text) and Challenge mode's goals (vf4_challenge_text) always in the menu's
 	// language, never the arcade's Japanese (10 Dec, the owner's: in every case, offline and online; Display > Card text
-	// gone, a saved card_text or challenge_text no longer read)
-	static constexpr int challenge_text = 1;   // (the card panels' text: a_card_text, the menu's language; a Japanese menu the game's own)
+	// gone, a saved card_text or challenge_text no longer read); with a Japanese menu both are the game's own (a_card_text)
 	int window_scale = 0;               // Display > Window size: k times the arcade's 480 lines high (0: Free)
 	// The window's place and size as last left in a window (as VF1-VF3 Recomp's, their issue #21), in the window's own
 	// units (points on a Mac, as SDL_CreateWindow takes them); window_w 0: none yet. Maximized: the size under it kept,
@@ -333,7 +338,7 @@ struct Config
 	bool detail_low = false;            // Display > Quality > Background detail: Low leaves out crowds and leaves (vf4_detail_patch)
 	bool gpu_lighting = true;           // Display > Quality > Lighting: GPU, the Elan's lighting in the vertex shader (render.h)
 	bool upscale_sharp = false;         // Display > Quality > Upscaling: Sharp (shaders/upscale.frag), else Smooth (bilinear)
-	int customize_stage = 0;            // Customize's stage behind the fighter (vf4_stages' numbers: 0 the Roman ruins, as the game's own pick)
+	int customize_stage = -1;           // Customize's stage behind the fighter (vf4_stages' numbers; -1 none, rc7: the fighter alone costs a PC far less)
 	bool all_items = false;             // Cheats > All items open: nothing locked in Customize (progress counts either way: unlocks.h)
 	// The governor's cuts (smooth motion, then the drawing resolution, when drawing falls behind): off, the player's
 	// settings kept as set, as VF1-VF3 Recomp's (whose governor runs only in tests). No row, not saved; VF4PLAY_GOVERNOR=1
@@ -420,7 +425,7 @@ struct Config
 		flag("fullscreen_window", fs_window);
 		flag("fullscreen_exclusive", fs_exclusive);
 		flag("vsync", vsync);
-		flag("smooth_motion", smooth);
+		flag("smooth_motion_on", smooth);
 		flag("lower_busy", lower_busy);
 		if (getenv("VF4PLAY_GOVERNOR")) lower_busy = true;
 		flag("soft_highlights", soft_highlights);
@@ -484,6 +489,7 @@ struct Config
 			}
 		}
 		if (auto it = kv.find("online_room_ranking"); it != kv.end()) online.rule_ranking = std::clamp(atoi(it->second.c_str()), 0, 2);
+		if (auto it = kv.find("online_room_four3"); it != kv.end()) online.rule_four3 = atoi(it->second.c_str()) != 0;
 		if (auto it = kv.find("online_room_time"); it != kv.end()) { const int t = atoi(it->second.c_str()); online.rule_time = t == 30 || t == 60 ? t : 45; }
 		flag("log", log);
 		flag("update_check", update_check);
@@ -501,7 +507,7 @@ struct Config
 		flag("gpu_lighting", gpu_lighting);
 		flag("upscale_sharp", upscale_sharp);
 		if (const char *l = getenv("VF4_LIGHTING")) gpu_lighting = strcmp(l, "cpu") != 0;   // (tests)
-		num("customize_stage", customize_stage, 0, 63);
+		num("customize_behind", customize_stage, -1, 63);   // (customize_stage till rc6, always written: off once for everyone)
 		if (kv.count("all_items")) flag("all_items", all_items);
 		else if (auto it = kv.find("items_earned"); it != kv.end()) all_items = it->second == "0";   // (before: Items: All)
 		for (int f = 0; f < VF4_FIGHTERS; f++)   // look_N = 4 items, 4 colours, hair, eyes
@@ -549,6 +555,7 @@ struct Config
 		fprintf(f, "online_room_rules = %d %d %d %d %d %d\n", int(online.rule_side), int(online.rule_dural), int(online.rule_custom), online.rule_max, int(online.rule_stage), int(online.rule_change));
 		fprintf(f, "online_room_ranking = %d\n", online.rule_ranking);
 		fprintf(f, "online_room_time = %d\n", online.rule_time);
+		fprintf(f, "online_room_four3 = %d\n", int(online.rule_four3));
 		fprintf(f, "update_check = %d\nupdate_checked = %lld\n", int(update_check), (long long)update_checked);
 		if (!update_tag.empty()) fprintf(f, "update_tag = %s\nupdate_url = %s\n", update_tag.c_str(), update_url.c_str());
 		if (!update_seen.empty()) fprintf(f, "update_seen = %s\n", update_seen.c_str());
@@ -557,12 +564,12 @@ struct Config
 		fprintf(f, "detail_low = %d\n", int(detail_low));
 		fprintf(f, "gpu_lighting = %d\n", int(gpu_lighting));
 		fprintf(f, "upscale_sharp = %d\n", int(upscale_sharp));
-		fprintf(f, "customize_stage = %d\n", customize_stage);
+		fprintf(f, "customize_behind = %d\n", customize_stage);
 		fprintf(f, "all_items = %d\n", int(all_items));
 		fprintf(f, "log = %d\nwindow_scale = %d\nframe_limit = %d\nantialiasing = %d\n", int(log), window_scale, frame_limit, aa);
 		if (window_w > 0) fprintf(f, "window_w = %d\nwindow_h = %d\nwindow_x = %d\nwindow_y = %d\nwindow_maximised = %d\n", window_w, window_h, window_x, window_y, int(window_max));
 		fprintf(f, "music_volume = %d\neffects_volume = %d\n", music, effects);
-		fprintf(f, "smooth_motion = %d\n", int(smooth));
+		fprintf(f, "smooth_motion_on = %d\n", int(smooth));
 		fprintf(f, "lower_busy = %d\n", int(lower_busy));
 		fprintf(f, "timings = %d\n", int(timings));
 		fprintf(f, "renderer3d = %d\n", renderer3d);
@@ -599,6 +606,7 @@ std::string why_text(const games::Where &w)
 	{
 	case games::Where::NOT_A_SET: return tr::fill(tr::G_WHY_NOT_A_SET, {{"file", w.file}});
 	case games::Where::NO_BIOS: return tr::G_WHY_NO_BIOS;
+	case games::Where::NOT_A_ZIP: return tr::fill(tr::G_WHY_NOT_A_ZIP, {{"found", w.found}, {"file", w.file}});
 	case games::Where::NO_DISC: return tr::fill(tr::G_WHY_NO_DISC, {{"file", w.file}});
 	case games::Where::NOT_FOUND: return tr::fill(tr::G_WHY_NOT_FOUND, {{"file", w.file}});
 	case games::Where::FOUND: break;
@@ -1282,7 +1290,8 @@ int main(int argc, char **argv)
 		games::Where w = games::check(game_arg, ver);
 		if (!w.ok())
 		{
-			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtua Fighter 4 Recomp", (game_arg + "\n\n" + why_text(w)).c_str(), nullptr);
+			fprintf(stderr, "vf4play: %s: %s\n", game_arg.c_str(), why_text(w).c_str());
+			if (!getenv("VF4PLAY_NO_DIALOGS")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtua Fighter 4 Recomp", (game_arg + "\n\n" + why_text(w)).c_str(), nullptr);
 			return 1;
 		}
 		zip = w.zip;
@@ -1293,15 +1302,18 @@ int main(int argc, char **argv)
 		std::vector<const games::Version *> order;
 		if (const games::Version *v = games::find(cfg.game)) order.push_back(v);
 		for (const auto &v : games::all()) if (std::string(v.set) != cfg.game) order.push_back(&v);
+		std::string packed;   // (none to play, but a set there as a .7z or .rar: said first, not only "choose your zip")
 		for (const games::Version *v : order)
 		{
 			games::Where w = games::locate(*v, folders, cfg.added[v->set]);
 			if (w.ok()) { zip = w.zip; ver = v; break; }
+			if (w.why == games::Where::NOT_A_ZIP && packed.empty()) packed = why_text(w);
 		}
 		// none found: the player's own, chosen with a file picker (asked again until one plays, or Cancel)
-		std::string say = tr::ROMS_CHOOSE_VF4;
+		std::string say = packed.empty() ? std::string(tr::ROMS_CHOOSE_VF4) : packed + "\n\n" + std::string(tr::ROMS_CHOOSE_VF4);
 		while (zip.empty())
 		{
+			if (getenv("VF4PLAY_NO_DIALOGS")) fprintf(stderr, "vf4play: asked: %s\n", say.c_str());
 			const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK"},
 			                                            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, tr::CANCEL.c_str()}};
 			const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, nullptr, "Virtua Fighter 4 Recomp", say.c_str(), 2, buttons, nullptr};
@@ -1455,7 +1467,7 @@ int main(int argc, char **argv)
 	if (const char *r = getenv("VF4PLAY_ROOM2_READY")) online.room2_test_ready = r;
 	if (const char *r = getenv("VF4PLAY_ROOM2_REGATHER_S")) online.room2_regather_ms = std::max(5.0, atof(r)) * 1000;
 	// (VF4PLAY_HIDDEN=1: tests on the real video driver and GPU renderer, the window never shown)
-	int win_w = cfg.shape == 0 || cfg.shape == 1 ? 1280 : shape_width(cfg.shape - 1) * 2, win_h = 960, win_x = 0, win_y = 0;
+	int win_w = cfg.shape == 1 ? 1280 : shape_width(cfg.shape == 0 ? int(SHAPE_16_9) : cfg.shape - 1) * 2, win_h = 960, win_x = 0, win_y = 0;   // (Fit: a 16:9 window the first time)
 	bool win_placed = false;
 	// The window as last left (settings.ini's window_w ...), as VF1-VF3 Recomp's: there if it's still all on a connected
 	// screen's usable area; else at that size (no larger than the screen) in the middle of the screen it was most on,
@@ -1530,6 +1542,16 @@ int main(int argc, char **argv)
 		if (!failed_before(d)) cfg.gpu3d_failed += (cfg.gpu3d_failed.empty() ? "" : " ") + std::string(d);
 		cfg.save(settings_path);   // (now: should the next one close the game, the next start knows)
 	};
+#ifdef _WIN32
+	// (started by another copy, a change of version: what that one set for its own later devices, below, taken away, so
+	// overlays and capture programs see this one's window)
+	if (GetEnvironmentVariableW(L"VF4_LAYERS_OFF", nullptr, 0))
+	{
+		SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", nullptr);
+		SetEnvironmentVariableW(L"VF4_LAYERS_OFF", nullptr);
+		_putenv("VK_LOADER_LAYERS_DISABLE=");   // (and the C library's own copy, which getenv reads)
+	}
+#endif
 	auto make_shared = [&] {
 		SDL_GPUShaderFormat fmts = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_SPIRV;
 #ifdef _WIN32
@@ -1691,6 +1713,22 @@ int main(int argc, char **argv)
 		const char *gver = gp ? SDL_GetStringProperty(gp, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, nullptr) : nullptr;
 		fprintf(stderr, "vf4play: the GPU's driver: %s%s%s%s%s\n", SDL_GetGPUDeviceDriver(shared_gpu), gname ? ", on " : "", gname ? gname : "",
 		        gver ? ", driver " : "", gver ? gver : "");
+	}
+	// Overlays and capture programs (Vulkan's implicit layers) kept to the window's device. Customize's preview and color
+	// swatches, and a watch's second board, make devices of their own that show nothing, and an overlay that knows one device alone
+	// took the newest for the window's: a tester's game ended in HudSight's hudsightvk64.dll, under OBS's capture, at the
+	// next picture shown with Customize open (16 Dec, rc6). The loader reads this as each instance's made, so the window's,
+	// made already, keeps all of them. (Windows; elsewhere only for tools/linux/overlay-check.sh: setenv with other threads
+	// about isn't safe there. A player's own value is left as it is, and a copy this one starts takes ours away
+	// at its start, above)
+	if (const char *drv = shared_gpu ? SDL_GetGPUDeviceDriver(shared_gpu) : nullptr; drv && !strcmp(drv, "vulkan") && !getenv("VK_LOADER_LAYERS_DISABLE"))
+	{
+#ifdef _WIN32
+		SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"~implicit~");
+		SetEnvironmentVariableW(L"VF4_LAYERS_OFF", L"1");
+#else
+		if (getenv("VF4PLAY_TEST_NO_LAYERS")) setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 1);
+#endif
 	}
 	if (win && !ren && !getenv("SDL_RENDER_DRIVER") && !usual_renderer) ren = SDL_CreateRenderer(win, "gpu");
 	if (win && !ren) ren = SDL_CreateRenderer(win, nullptr);
@@ -1884,6 +1922,7 @@ int main(int argc, char **argv)
 		const int own = own_fixed_shape();
 		return shape_aspect(own) <= shape_aspect(match) + 1e-4f ? own : match;
 	};
+	int wide_shape = -1;   // (a watched match's second board's, while its pictures are shown: this player's own, wider than the match's)
 	std::atomic<int> a_shape{own_shape()};
 	std::atomic<bool> gpu_unavailable{false};   // (the drawing thread's: the GPU renderer wouldn't start)
 	std::atomic<bool> a_metal{cfg.metal && !cpu_3d}, a_hud{cfg.hud}, a_red_face{cfg.red_face}, a_detail_low{cfg.detail_low}, a_gpu_lighting{cfg.gpu_lighting}, a_card_text{strcmp(tr::info(tr::current()).code, "ja") != 0};   // (the card panels' text in the menu's language; a Japanese menu: the game's own, 12 Dec)
@@ -1924,7 +1963,7 @@ int main(int argc, char **argv)
 	std::vector<AwardEvent> award_q;
 	std::array<int, looks::PROFILES> prof_epoch{};
 	// A profile's Final Tuned card (no_card: none in its reader); a player's, or online Game > Online profile's
-	// (online: Display > Card style is the offline game's, its "Drawn over" not a way to play online without a card, 12 Dec:
+	// (online: Card > Card style is the offline game's, its "Drawn over" not a way to play online without a card, 12 Dec:
 	// a tester's own card off for it, an older build's choice kept, and a match with nobody's. No card and Card panels off
 	// are the ways)
 	auto card_of = [&](int prof, bool no_card, bool for_online = false) {
@@ -1978,7 +2017,7 @@ int main(int argc, char **argv)
 				shared_cards[pl].coins[size_t(f)] = uint8_t(std::clamp(unl.profiles[size_t(prof)].fighters[size_t(f)].coins, 0, 3));
 			}
 		}
-		// (and the online one, 12 Dec: made only as the Online page opened, so Display > Card panels turned on, or the card's
+		// (and the online one, 12 Dec: made only as the Online page opened, so Card > Card panels turned on, or the card's
 		// name changed, in a room reached no match till that page was opened again. A match under way keeps what it sent)
 		online.adapter.own_card = card_of(online_prof(), cfg.online_profile < 0 && cfg.no_card[0], true);
 		shared_looks = {book.worn_by(0), book.worn_by(1)};
@@ -2208,6 +2247,26 @@ int main(int argc, char **argv)
 			SDL_ReleaseGPUTexture(shared_gpu, s->t);
 			delete s;
 		}
+	};
+	// the window's renderer's own hold of such a picture, made when it's first shown (the display's thread)
+	auto surf_texture = [&](Surf &s) -> SDL_Texture * {
+		if (s.tex) return s.tex;
+		SDL_PropertiesID p = SDL_CreateProperties();
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ABGR8888);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, s.w);
+		SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, s.h);
+		SDL_SetPointerProperty(p, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, s.t);
+		s.tex = SDL_CreateTextureWithProperties(ren, p);
+		SDL_DestroyProperties(p);
+		if (s.tex)
+		{
+			SDL_SetTextureScaleMode(s.tex, SDL_SCALEMODE_LINEAR);
+			SDL_SetTextureBlendMode(s.tex, SDL_BLENDMODE_NONE);
+		}
+		else
+			fprintf(stderr, "vf4play: a picture's texture: %s\n", SDL_GetError());
+		return s.tex;
 	};
 	// (gpu: the picture's in surf, px not used)
 	struct Img { std::vector<uint32_t> px; int w = 0, h = 0; uint32_t gen = 0; std::shared_ptr<Surf> surf; bool gpu = false; bool blur_sides = false; };
@@ -2463,6 +2522,12 @@ int main(int argc, char **argv)
 				fprintf(stderr, "latency: a press to its field's picture drawn %.1f ms (%.2f fields), field %lld\n", ms, ms * field_rate.load() / 1000, (long long)job->field);
 				lat_field = -1;
 			}
+			// (tests: VF4PLAY_TEST_SLOW_DRAW=MS,FROM,TO: so much longer drawing each of these fields, a slow computer's)
+			if (static const char *sd = getenv("VF4PLAY_TEST_SLOW_DRAW"); sd)
+			{
+				int ms = 0, from = 0, to = 0;
+				if (sscanf(sd, "%d,%d,%d", &ms, &from, &to) == 3 && job->field >= from && job->field < to) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+			}
 			double d = std::chrono::duration<double>(clk::now() - a).count();
 			// (tests: every field's drawing, to see its spikes: field, ms, pictures, built, rastered, the GPU's last, textures decoded)
 			if (static const bool draw_log = getenv("VF4PLAY_TEST_DRAWLOG") != nullptr; draw_log)
@@ -2471,6 +2536,38 @@ int main(int argc, char **argv)
 				fprintf(stderr, "hitch: field %lld's drawing took %.0f ms (%d picture(s) at %dx: built %.0f, rastered %.0f, %llu texture(s) decoded)\n", (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
 			if (slow_log && d > 0.9 / field_rate.load())   // (tests: which moment's drawing went over its field, to find it again)
 				fprintf(stderr, "(test) slow drawing at %llu ms, field %lld: %.1f ms for %d picture(s) at %dx (built %.1f, rastered %.1f, %llu texture(s) decoded)\n", (unsigned long long)SDL_GetTicks(), (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
+			// The see-through pieces' ordering (long hair's, order_translucent) left out while the drawing can't keep up,
+			// whatever Lower detail when busy says: it costs 2 ms and more a picture on a slow PC, and rc6's, dearer
+			// still, had two testers' dropping pictures. Over 90% of a field's time in most of the last second's
+			// fields: out; back after a minute under 75%, longer each time it has to go again (to 8 minutes)
+			if (!rtt && !booting)
+			{
+				static double late = 0, mean = 0;
+				static int wait_s = 60;
+				static clk::time_point calm = clk::time_point{};
+				const double field_s = 1 / field_rate.load();
+				const auto now = clk::now();
+				late = late * 0.98 + (d > 0.9 * field_s ? 0.02 : 0);
+				mean = mean * 0.98 + d * 0.02;
+				if (naomi2::rend::trans_order_on)
+				{
+					if (late > 0.5)
+					{
+						naomi2::rend::trans_order_on = false;
+						calm = {};
+						fprintf(stderr, "vf4play: drawing busy (%.1f ms a field): see-through pieces' ordering (hair) left out for now\n", mean * 1000);
+					}
+				}
+				else if (mean > 0.75 * field_s) calm = {};
+				else if (calm == clk::time_point{}) calm = now;
+				else if (now - calm > std::chrono::seconds(wait_s))
+				{
+					naomi2::rend::trans_order_on = true;
+					late = 0;
+					wait_s = std::min(wait_s * 2, 480);
+					fprintf(stderr, "vf4play: drawing calm (%.1f ms a field): see-through pieces' ordering back\n", mean * 1000);
+				}
+			}
 			// The governor, as VF1-VF3 Recomp's: a field's drawing (its render to a texture, its in-betweens and its
 			// frame) over 90% of a field's time in most of the last frames (one slow frame, a scene's textures decoded,
 			// doesn't count) cuts one step: the in-betweens first, then the drawing resolution a step at a time (to
@@ -2494,17 +2591,17 @@ int main(int argc, char **argv)
 					avg = avg * 0.95 + field_d * 0.05;
 					const auto now = clk::now();
 					const int lv = gov_level, most = 1 + (a_aa > 1 ? 1 : 0) + std::max(0, a_scale.load() - 1);
-					const bool can_cut = lv < most && (lv > 0 || k > 1);
+					const bool can_cut = lv < most && (lv > 0 || k > 1 || most > 1);   // (smooth motion off already: the next step at once)
 					if (over > 6 && can_cut && now - last_change > std::chrono::seconds(2))
 					{
 						if (now - last_lift < std::chrono::seconds(60)) again = std::min(again + 1, 3);
-						gov_level = lv + 1;
+						gov_level = lv + (lv == 0 && k <= 1 ? 2 : 1);
 						last_change = now;
 						calm_since = {};
 						over = 0;
 						avg = field_d;
 						fprintf(stderr, "vf4play: drawing busy (%.1f ms a field): %s\n", field_d * 1000,
-						        lv == 0 ? "smooth motion's in-betweens off" : lv == 1 && a_aa > 1 ? "the antialiasing off" : "the drawing resolution a step lower");
+						        gov_level == 1 ? "smooth motion's in-betweens off" : gov_level == 2 && a_aa > 1 ? "the antialiasing off" : "the drawing resolution a step lower");
 					}
 					else if (lv > 0)
 					{
@@ -2545,13 +2642,9 @@ int main(int argc, char **argv)
 		}
 	});
 	bool warm_sent = false;   // (core thread)
-	board->ta.on_render = [&](const Ta::Frame &f) {
-		// The boot isn't shown, nor a rollback's fields run again; one of the boot's frames is drawn unseen, to make
-		// the GPU's targets and the window's pictures before the first one shown (made there, the intro's first
-		// pictures were late by 20-40 ms at 6x)
-		const bool warm = booting && !unseen && !warm_sent && shared_gpu && a_metal && !(f.pvr[0x60 / 4] & 0x1000000);
-		if ((booting || unseen) && !warm) return;
-		if (warm) warm_sent = true;
+	// (a frame to the drawing: the player's board's, or a watched match's second board's, its own thread's: wide_view.h;
+	// patched, to_shape, to_aspect: how wide the game's 3D in it is; jump: not one of motion from the frame before)
+	auto take_frame = [&](const Ta::Frame &f, Board *board, bool patched, int to_shape, float to_aspect, bool jump, bool warm) {
 		std::unique_lock<std::mutex> lk(mtx);
 		// The drawing behind, the game doesn't wait for it, as VF1-VF3's keep the game's speed with fewer pictures: the
 		// core waiting for the drawing slowed the game itself (45-58 fields a second at 6x on the harbour), and its sound
@@ -2619,17 +2712,17 @@ int main(int argc, char **argv)
 		job->warm = warm;
 		job->redraw = false;
 		job->field = a_field;
-		job->jump = rolled_back.exchange(false);   // (after a rollback: what's shown jumped frames, not one of motion)
+		job->jump = jump;   // (after a rollback: what's shown jumped frames, not one of motion)
 		job->recolours = board->recolours;   // (own hair and eye colours: recolour.h)
-		job->ws_patched = ws_patched;
-		job->ws_shape = ws_shape;
-		job->ws_aspect = ws_aspect;
-		job->blur_sides = ws_patched && ws_shape != SHAPE_4_3 && vf4_stage_select_up(*board);   // (its picture blurred into the sides: vf4_stage_select_up)
+		job->ws_patched = patched;
+		job->ws_shape = to_shape;
+		job->ws_aspect = to_aspect;
+		job->blur_sides = patched && to_shape != SHAPE_4_3 && vf4_stage_select_up(*board);   // (its picture blurred into the sides: vf4_stage_select_up)
 		job->on_select = vf4_select_up(*board);   // (a select's sides: the game's art, kept: never blurred for smear_sides)
 		// video RAM: only the pages written since this buffer was last filled (whole the first time)
 		{
 			VramPages &vp = board->vram_pages;
-			if (job->vram.size() != board->vram.size() || job->vram_epoch == 0)
+			if (job->vram.size() != board->vram.size() || job->vram_epoch == 0 || job->vram_source != vp.id)   // (or it was another board's)
 				job->vram.assign(board->vram.begin(), board->vram.end());
 			else
 				for (u32 p = 0; p < 4096; p++)
@@ -2656,6 +2749,20 @@ int main(int argc, char **argv)
 		if (fc_live_on) memcpy(job->fv, fc_live_m, sizeof job->fv);
 		jobs.push_back(std::move(job));
 		cv.notify_all();
+	};
+	vf4net::WideView wide;      // (a watched match at this player's wider shape: its second board)
+	bool wide_had = false;      // (core thread: the last frame was the second board's)
+	board->ta.on_render = [&](const Ta::Frame &f) {
+		// The boot isn't shown, nor a rollback's fields run again; one of the boot's frames is drawn unseen, to make
+		// the GPU's targets and the window's pictures before the first one shown (made there, the intro's first
+		// pictures were late by 20-40 ms at 6x)
+		const bool warm = booting && !unseen && !warm_sent && shared_gpu && a_metal && !(f.pvr[0x60 / 4] & 0x1000000);
+		if ((booting || unseen) && !warm) return;
+		if (warm) warm_sent = true;
+		if (wide.showing() >= 0) { wide_had = true; return; }   // (the second board's pictures are the ones shown)
+		const bool jump = rolled_back.exchange(false) || wide_had;
+		wide_had = false;
+		take_frame(f, board.get(), ws_patched, ws_shape, ws_aspect, jump, warm);
 	};
 
 	// The core
@@ -2695,6 +2802,7 @@ int main(int argc, char **argv)
 		vf4_network_patch(*board);
 		if (vf4_card_patch(*board)) card_patched = true;
 		vf4_region_patch(*board);
+		vf4_challenger_prompt_patch(*board, !a_card_text && !online.playing());   // (a Japanese menu: the game's own Japanese)
 		vf4_red_face_patch(*board, a_red_face);
 		vf4_detail_patch(*board, a_detail_low && !online.playing());   // (online: always Full)
 		{   // (Cheats > Infinite time and energy: offline, this field runner's)
@@ -2750,7 +2858,7 @@ int main(int argc, char **argv)
 					cards[pl].seen_valid = was.seen_valid, cards[pl].coins_own = was.coins_own;
 				}
 			}
-			vf4_cards_patch(*board, cards);
+			vf4_cards_patch(*board, cards, a_card_text);
 			// (arcade missions and a versus's treasure: offline, with a card in)
 			vf4_missions_patch(*board, (cards[0].on && cards[0].items) || (cards[1].on && cards[1].items));
 			const bool awards_on = vf4_card_awards_on(*board);   // (Final Tuned)
@@ -2775,8 +2883,8 @@ int main(int argc, char **argv)
 				a_at_select = false;
 			static Vf4CardText text;   // (Display > Card text: in the menu's language while there are cards)
 			vf4_card_text(*board, text, a_card_text && (cards[0].on || cards[1].on), -1, a_card_lang);
-			static Vf4ChallengeText chlg;   // (Challenge mode's goals, offline: always in English)
-			vf4_challenge_text(*board, chlg, cfg.challenge_text != 0 && !online.playing());
+			static Vf4ChallengeText chlg;   // (Challenge mode's goals and the arcade's missions, offline: in English, the game's own with a Japanese menu)
+			vf4_challenge_text(*board, chlg, a_card_text && !online.playing());
 			for (int pl = 0; pl < 2; pl++)   // (a versus's titles: into the player's profile, on the menu's thread)
 				if (cards[pl].titles_new)
 				{
@@ -3405,7 +3513,7 @@ int main(int argc, char **argv)
 	};
 	auto apply_display = [&] {
 		set_fs(cfg.fullscreen);
-		a_shape = match_shape >= 0 ? match_view(match_shape) : own_shape();   // (a match's: the host's)
+		a_shape = match_shape < 0 ? own_shape() : wide_shape >= 0 ? wide_shape : match_view(match_shape);   // (a match's: the host's)
 		a_metal = cfg.metal && !cpu_3d;
 		a_scale = cfg.scale;
 		a_aa = cfg.aa;
@@ -3468,11 +3576,6 @@ int main(int argc, char **argv)
 #endif
 		p.items.push_back({tr::D_HUD, tr::D_HUD_HELP, [&] { return on_off(cfg.hud); },
 		                   [&](int) { cfg.hud = !cfg.hud; a_hud = cfg.hud; cfg_dirty = true; }});
-		p.items.push_back({tr::D_CARD_PANELS, tr::D_CARD_PANELS_HELP, [&] { return on_off(cfg.card_panels); },
-		                   [&](int) { cfg.card_panels = !cfg.card_panels; cfg_dirty = true; share_looks(); }});
-		p.items.push_back({tr::D_CARD_STYLE, tr::D_CARD_STYLE_HELP,
-		                   [&] { return std::string(cfg.card_style == 0 ? tr::D_CARD_FOLLOW : cfg.card_style == 1 ? tr::D_CARD_ARCADE : tr::D_CARD_DRAWN); },
-		                   [&](int d) { cfg.card_style = wrap(cfg.card_style + d, 3); cfg_dirty = true; share_looks(); }});
 		p.items.push_back({tr::D_SHOW_FPS, tr::D_SHOW_FPS_HELP, [&] { return on_off(cfg.show_fps); },
 		                   [&](int) { cfg.show_fps = !cfg.show_fps; cfg_dirty = true; }});
 		p.items.push_back(back_item());
@@ -3745,14 +3848,13 @@ int main(int argc, char **argv)
 			auto done = std::make_shared<std::atomic<bool>>(false);
 			going.emplace_back(std::thread([q = std::move(p), done]() mutable { q.reset(); done->store(true); }), done);
 		}
-		~PreviewReaper() { for (auto &g : going) g.first.join(); }
+		void finish() { for (auto &g : going) g.first.join(); going.clear(); }
+		~PreviewReaper() { finish(); }
 	} preview_reaper;
 	std::string preview_zip;
 	std::unique_ptr<swatches::Book> swatch_book;   // (the color chips' swatches: a small board of their own, when first asked)
 	std::string swatch_zip;                        // (the version it's for)
 	uint64_t swatch_done = 0;
-	uint64_t input_at = SDL_GetTicks();           // (the last thing pressed)
-	uint64_t swatch_background = 0;               // (when its background work was given, Customize shown: 0 none)
 	// (read as the game starts, not only with Customize: its cache holds the parts' colours as made and the hair and
 	// eye masks own colours need in a match; reading it starts no board, swatches are only made when asked for)
 	auto ensure_swatches = [&] {
@@ -3761,7 +3863,13 @@ int main(int argc, char **argv)
 		swatch_zip = zip;
 		swatch_done = 0;
 	};
-	SDL_Texture *preview_tex = nullptr;
+	SDL_Texture *preview_tex = nullptr;            // (the picture shown: its own, or preview_surf's)
+	std::shared_ptr<void> preview_surf;            // (the picture as drawn on the window's device)
+	auto drop_preview_tex = [&] {
+		if (preview_tex && !preview_surf) SDL_DestroyTexture(preview_tex);
+		preview_tex = nullptr;
+		preview_surf.reset();
+	};
 	int preview_w = 0, preview_h = 0, preview_said = -1;
 	uint64_t preview_seq = 0, preview_drawn = 0;   // (preview_drawn: SDL_GetTicks when the screen last drew it)
 	uint64_t preview_wanted = 0;                   // (and when it was last started for: the menu opened, or Customize)
@@ -3771,37 +3879,14 @@ int main(int argc, char **argv)
 	cu.items = [&](int f, int place) { return preview ? preview->items(f, place) : vf4_custom_items(*board, f, place); };
 	cu.items_not_on = [&](int f, int c) { return preview ? preview->items_not_on(f, c) : vf4_items_not_on(*board, f, c); };
 	cu.changed = [&] { cfg_dirty = true; looks_dirty = true; share_looks(); };
-	// What the swatches' board makes while nothing's asked for: the masks of every saved look worn with own hair or eyes
-	// (for its matches), then the fighters nearest one (f) on the screen, its costume c then the other
-	auto swatch_rest_of = [&](int f, int c) {
-		std::vector<std::pair<int, int>> unders;
-		for (const looks::Profile &pr : book.profiles)
-			for (int g = 0; g < VF4_FIGHTERS; g++)
-			{
-				const Vf4Look &w = pr.worn(g);
-				if (!w.hair_rgb && !w.eye_rgb) continue;
-				for (int k = 0; k < 2; k++)
-					for (int place = 0; place < 2; place++)
-						if (w.item[size_t(place)]) unders.push_back({g * 2 + k, place * 256 + w.item[size_t(place)]});
-			}
-		const std::vector<int> order = customise::fighter_order();
-		const int n = int(order.size()), i = int(std::find(order.begin(), order.end(), f) - order.begin());
-		std::vector<int> keys;
-		for (int k : {c, 1 - c})
-			for (int d = 0; d <= n / 2; d++)
-				for (int s : {i + d, i - d})
-					if (int g = order[size_t(((s % n) + n) % n)] * 2 + k; std::find(keys.begin(), keys.end(), g) == keys.end()) keys.push_back(g);
-		swatch_book->background(std::move(keys), std::move(unders));
-	};
 	cu.show = [&](int f, int c, const Vf4Look &l) {
 		if (preview) preview->want(f, c, l);
-		swatches::Set warm;
-		if (swatch_book) swatch_book->get(f, c, warm);   // (asked for as the fighter's shown: ready by the colors, often)
-		if (swatch_book && (l.hair_rgb || l.eye_rgb)) swatch_book->want_under(f, c, l);   // (own hair or eyes under its items: their masks)
-		// and meanwhile the others (swatch_rest_of)
-		if (!swatch_book) return;
-		swatch_rest_of(f, c);
-		swatch_background = std::max<uint64_t>(SDL_GetTicks(), 1);
+		// (the color chips' swatches: only asked for by the Colors and Hair & eyes pages themselves, cu.swatch, for the
+		// fighter shown. Here only for a look with colors of the player's own, which needs them to be drawn right, and
+		// with own hair or eyes its head and face items' masks too)
+		swatches::Set own;
+		if (swatch_book && (l.rgb[0] || l.rgb[1] || l.rgb[2] || l.rgb[3] || l.hair_rgb || l.eye_rgb)) swatch_book->get(f, c, own);
+		if (swatch_book && (l.hair_rgb || l.eye_rgb)) swatch_book->want_under(f, c, l);
 	};
 	cu.swatch = [&](int f, int c, swatches::Set &set) { return swatch_book && swatch_book->get(f, c, set); };
 	cu.earned = [&](int prof, int f) -> const unlocks::Fighter * {
@@ -3842,16 +3927,22 @@ int main(int argc, char **argv)
 		return true;
 	};
 	}
+	// (none: the fighter alone, in the dojo's light, the plainest; Preview::alone)
+	auto preview_stage = [&](int s) {
+		if (!preview) return;
+		preview->alone(s < 0);
+		preview->stage(s < 0 ? 16 : s);
+	};
 	cu.stage_changed = [&](int s) {
 		cfg.customize_stage = s;
 		cfg_dirty = true;
-		if (preview) preview->stage(s);
+		preview_stage(s);
 	};
 	// (the game sets the camera's height and aim itself, at the hips on most versions: nearer than PICTURE_AT the picture
 	// is enlarged instead, the height the point of it at the box's middle (0 its top, 1 its foot), so the head and the
 	// shoes are always there to be seen)
 	float preview_zoom = 1, preview_mid = 0.5f, preview_side = 0, preview_shown = 1;
-	int preview_detail = 3;              // (the preview's drawing scale now: Preview::detail)
+	int preview_detail = 2;              // (the preview's drawing scale now: Preview::detail)
 	uint64_t preview_detail_at = 0;      // (when a scale at least that was last wanted: it's lowered a second later)
 	bool preview_detail_fixed = false;   // (VF4PLAY_PREVIEW_SCALE: a test's own, left as set)
 	cu.camera = [&](float yaw, float d, float h) {
@@ -3883,21 +3974,30 @@ int main(int argc, char **argv)
 		}
 		if (!preview) return;
 		preview->hold(false);
-		preview->pictures(a_pictures.load());   // (smooth motion as the game's: 2 a field at 120 Hz)
+		preview->pictures(1);   // (the game's own, smooth motion or not: in-betweens here cost a PC as much again)
 		int w = 0, h = 0;
-		if (preview->picture(preview_px, w, h, preview_seq))
+		std::shared_ptr<void> sf;
+		if (preview->picture(preview_px, w, h, preview_seq, &sf))
 		{
-			if (!preview_tex || w != preview_w || h != preview_h)
+			if (sf)
 			{
-				if (preview_tex) SDL_DestroyTexture(preview_tex);
+				if (preview_tex && !preview_surf) SDL_DestroyTexture(preview_tex);
+				preview_surf = std::move(sf);
+				preview_tex = surf_texture(*static_cast<Surf *>(preview_surf.get()));
+				preview_w = w;
+				preview_h = h;
+			}
+			else if (!preview_tex || preview_surf || w != preview_w || h != preview_h)
+			{
+				drop_preview_tex();
 				preview_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h);
 				SDL_SetTextureScaleMode(preview_tex, SDL_SCALEMODE_LINEAR);
 				preview_w = w;
 				preview_h = h;
 			}
-			if (preview_tex) SDL_UpdateTexture(preview_tex, nullptr, preview_px.data(), w * 4);
+			if (preview_tex && !preview_surf) SDL_UpdateTexture(preview_tex, nullptr, preview_px.data(), w * 4);
 			preview_new++;
-			if (static FILE *dump = getenv("VF4PLAY_PREVIEW_DUMP") ? fopen(getenv("VF4PLAY_PREVIEW_DUMP"), "wb") : nullptr; dump)
+			if (static FILE *dump = getenv("VF4PLAY_PREVIEW_DUMP") ? fopen(getenv("VF4PLAY_PREVIEW_DUMP"), "wb") : nullptr; dump && !preview_surf)
 			{   // (test: each new picture, sampled to 160 x 100 grey, with its time in microseconds)
 				const uint64_t us = SDL_GetTicksNS() / 1000;
 				fwrite(&us, 8, 1, dump);
@@ -3945,11 +4045,11 @@ int main(int argc, char **argv)
 		// enlarged, the point of it the height names at the box's middle
 		// (only the part of it crop() says: its bottom middle, where the version sets the camera's height itself)
 		const float c = preview ? std::clamp(preview->crop(), 0.5f, 1.0f) : 1;
-		// (sharp when enlarged: drawn with about 0.6 of a pixel of it a pixel of the screen, 3 to 6 times the game's 480
-		// lines (a 16:9 picture of 6 is 59 MB, and a few are on their way at once); raised at once, lowered a second after)
+		// (sharp when enlarged: drawn with about 0.6 of a pixel of it a pixel of the screen, 2 to 4 times the game's 480
+		// lines (3 to 6 till rc6: a 16:9 picture of 6 is 59 MB, and a few are on their way at once); raised at once, lowered a second after)
 		if (preview && !preview_detail_fixed)
 		{
-			const int want = std::clamp(int(std::ceil(win.h * preview_zoom * 0.6f / (480 * c))), 3, 6);
+			const int want = std::clamp(int(std::ceil(win.h * preview_zoom * 0.6f / (480 * c))), 2, 4);
 			const uint64_t now = SDL_GetTicks();
 			if (want > preview_detail || (want < preview_detail && now - preview_detail_at > 1000)) { preview_detail = want; preview->detail(want); }
 			if (want >= preview_detail) preview_detail_at = now;
@@ -3990,21 +4090,30 @@ int main(int argc, char **argv)
 		struct Said { uint64_t t0 = SDL_GetTicksNS(); ~Said() { if (getenv("VF4PLAY_TEST_LOG")) fprintf(stderr, "(test) start_preview took %.1f ms\n", (SDL_GetTicksNS() - t0) / 1e6); } } said;
 		if (!preview || preview_zip != zip)
 		{
+			fprintf(stderr, "customize: the fighter's board started\n");
 			preview.reset();
 			preview_seq = 0;
 			auto pv = std::make_unique<vf4preview::Preview>();
-			pv->scale = preview_detail = 3;   // (raised for close views: Preview::detail)
+			pv->looked_at = true;
+			pv->scale = preview_detail = 2;   // (raised for close views: Preview::detail)
 			if (const char *sc = getenv("VF4PLAY_PREVIEW_SCALE")) pv->scale = std::clamp(atoi(sc), 1, 12), preview_detail_fixed = true;   // (test: big shots drawn larger, made smaller on the screen)
 			{   // (the window's shape, the picture filling it behind the screen's panel)
 				int ww = 0, wh = 0;
 				SDL_GetWindowSizeInPixels(win, &ww, &wh);
 				pv->shape = ww > 0 && wh > 0 ? shape_nearest(float(ww) / wh) : SHAPE_16_9;
 			}
+			// (drawn on the window's own device, shown from there. VF4PLAY_PREVIEW_COPY=1: copied out and up again, as rc6)
+			if (shared_gpu && a_metal && !getenv("VF4PLAY_PREVIEW_COPY"))
+			{
+				pv->gpu_device = shared_gpu;
+				pv->make_surface = [&](int w, int h) -> std::shared_ptr<void> { return make_surf(w, h); };
+				pv->texture_of = [](void *sf) -> void * { return static_cast<Surf *>(sf)->t; };
+			}
 			std::string err;
 			if (pv->open(zip, err))
 			{
 				preview = std::move(pv), preview_zip = zip;
-				preview->stage(cfg.customize_stage);   // (Customize's stage, before the first picture's asked for)
+				preview_stage(cfg.customize_stage);   // (Customize's stage, before the first picture's asked for)
 				ensure_swatches();
 			}
 			else fprintf(stderr, "customise: no preview (%s)\n", err.c_str());
@@ -4025,7 +4134,7 @@ int main(int argc, char **argv)
 		if (vf4_stage_at(*board))
 			for (const Vf4Stage &st : vf4_stages())
 				if (st.number != 18) cu.stages.push_back(st.number);   // (the VIP room: a versus doesn't set it up, it draws garbage)
-		if (std::find(cu.stages.begin(), cu.stages.end(), cfg.customize_stage) == cu.stages.end()) cfg.customize_stage = 0;
+		if (std::find(cu.stages.begin(), cu.stages.end(), cfg.customize_stage) == cu.stages.end()) cfg.customize_stage = -1;
 		cu.stage = cfg.customize_stage;
 		preview_said = -1;
 		menu.push(customise::page(cu));
@@ -4845,11 +4954,16 @@ int main(int argc, char **argv)
 				                                                      [prof, saved](int n) { prof().emblem = n; saved(); }));
 			                   }});
 		}
-		// (the card switched off elsewhere: said here, where it's made, in the settings' own words: a tester's "of course I
-		// have the card" with none in his matches, 12 Dec. Display > Card panels off; or Player 1 playing with No card)
-		if (!cfg.card_panels)
-			p.items.push_back({std::string(tr::P_DISPLAY) + " > " + std::string(tr::D_CARD_PANELS) + ": " + on_off(false), "", {}, {}, {}, true});
-		else
+		// (how the cards show, every profile's: here with the rest of the card since 16 Dec, in Display > Picture before,
+		// where a player held to one fighter by Arcade couldn't find it)
+		p.items.push_back({tr::D_CARD_PANELS, tr::D_CARD_PANELS_HELP, [&] { return on_off(cfg.card_panels); },
+		                   [&](int) { cfg.card_panels = !cfg.card_panels; cfg_dirty = true; share_looks(); }});
+		p.items.push_back({tr::D_CARD_STYLE, tr::D_CARD_STYLE_HELP,
+		                   [&] { return std::string(cfg.card_style == 0 ? tr::D_CARD_FOLLOW : cfg.card_style == 1 ? tr::D_CARD_ARCADE : tr::D_CARD_DRAWN); },
+		                   [&](int d) { cfg.card_style = wrap(cfg.card_style + d, 3); cfg_dirty = true; share_looks(); }});
+		// (a player with No card in Customize: said here, where the card's made, in the settings' own words: a tester's "of
+		// course I have the card" with none in his matches, 12 Dec)
+		if (cfg.card_panels)
 			for (int pl = 0; pl < 2; pl++)
 				if (cfg.no_card[pl])
 					p.items.push_back({std::string(pl ? tr::G_LOOKS_P2 : tr::G_LOOKS_P1) + ": " + std::string(tr::G_NO_CARD), "", {}, {}, {}, true});
@@ -4965,10 +5079,9 @@ int main(int argc, char **argv)
 			p.items.push_back({tr::P_CONTROLS, tr::M_CONTROLS_MATCH_HELP, {}, {}, [&] { menu.push(controls_page()); }});
 			return p;
 		}
-		start_preview();   // (Customize's fighter, booted unseen while the menu's open: ready, or nearly, when it's chosen)
 		ensure_swatches();
-		// (not the color swatches' board: it booted with every opening of the menu, 1.3 GB, Customize wanted or not, till
-		// 15 Dec. Customize asks for it when it has swatches to make)
+		// (no board of Customize's: the fighter's booted with every opening of the menu till rc6, a whole second game for a
+		// pause. It starts as Customize opens)
 		p.items.push_back({tr::M_RESUME, tr::M_RESUME_HELP, {}, {}, [&] { menu.close(); sync_sound(); }});
 		p.items.push_back({tr::P_DISPLAY, tr::M_DISPLAY_HELP, {}, {}, [&] { menu.push(display_page()); }});
 		p.items.push_back({tr::P_SOUND, tr::M_SOUND_HELP, {}, {}, [&] { menu.push(sound_page()); }});
@@ -5068,6 +5181,8 @@ int main(int argc, char **argv)
 		}
 		blank = true;   // (the screen black under the versus card till the match's first picture, not the last match's held)
 		match_shape = online.adapter.shape;   // (the host's picture shape, as the game's patched to it)
+		wide.leave("another match");
+		wide_shape = -1;
 		a_shape = match_view(match_shape);
 		hold_test = hold_service = 0;
 		{
@@ -5207,6 +5322,51 @@ int main(int argc, char **argv)
 			if (fields % 600 == 0) stat_line();   // (core: the match's frame step, its own log line)
 		}
 	};
+	// A watched match at this player's own shape when it's wider than the match's (wide_view.h): its second board made as
+	// the watch begins and gone with it, and the window's shape its pictures' while they're shown (each pass of the main
+	// loop, which runs the watched frames too). VF4PLAY_NO_WIDE_WATCH=1: none, the match's own shape as it was before
+	static const bool no_wide = getenv("VF4PLAY_NO_WIDE_WATCH") != nullptr;
+	auto wide_pass = [&] {
+		const int own = own_fixed_shape();
+		const bool want = !no_wide && online.watching() && match_shape >= 0 && shape_aspect(own) > shape_aspect(match_shape) + 1e-4f;
+		if (want && !wide.is_open())
+		{
+			wide.open(zip, [&](const Ta::Frame &f, Board &b, bool patched, int shape, bool first) { take_frame(f, &b, patched, shape, shape_aspect(shape), first, false); });
+			online.adapter.wide_before = [&](const uint16_t in[2], bool resim) {
+				const int o = own_fixed_shape();
+				if (shape_aspect(o) > shape_aspect(online.adapter.shape) + 1e-4f) wide.before(online.adapter, o, in, !resim);
+				else wide.leave("no wider than the match now");
+			};
+			online.adapter.wide_after = [&] { wide.after(online.adapter, *board); };
+		}
+		else if (!want && wide.is_open())
+		{
+			online.adapter.wide_before = nullptr;
+			online.adapter.wide_after = nullptr;
+			wide.close();
+		}
+		// The watched match itself slowed by the second board (two on a machine with hardly the cores for one: the board
+		// beside it keeps up and never says so): frames waiting to be run for 4 s on end, and fewer run than come, 57 a
+		// second. A line that's slow has none waiting. (16 Dec: an ARM64 machine with no GPU, 45 a second alone, 22 with it)
+		{
+			static uint64_t since = 0;
+			static uint32_t from = 0;
+			const uint64_t t = SDL_GetTicks();
+			const uint32_t at = online.watch_at();
+			if (!want || wide.showing() < 0 || online.watch_spare() < 20 || at < from) since = t, from = at;
+			else if (t - since >= 4000)
+			{
+				if (double(at - from) * 1000 / double(t - since) < 57) wide.give_up("the match itself slowed on this machine");
+				since = t, from = at;
+			}
+		}
+		if (const int now = wide.showing(); now != wide_shape)
+		{
+			wide_shape = now;
+			if (match_shape >= 0) a_shape = now >= 0 ? now : match_view(match_shape);
+			fprintf(stderr, "wide view: %s\n", now >= 0 ? (std::string("shown, ") + shape_name(now)).c_str() : "not shown: the match's own pictures");
+		}
+	};
 	uint16_t step_carry = 0;   // (a Start pressed for a step that couldn't run: it goes with the next one tried)
 	// A Rooms 2 room's seat over (or its watched match), the player still in the room: what was the match's shown no
 	// more, but no EEPROM or battery RAM given back nor the game restarted (the room's next match, watched or played,
@@ -5338,6 +5498,7 @@ int main(int argc, char **argv)
 	uint64_t online_refresh_t = 0;
 	auto online_pass = [&] {
 		online.poll(double(SDL_GetTicksNS()) / 1e6);
+		wide_pass();
 		Online::Notice n;
 		while (online.next_notice(n))
 		{
@@ -5888,8 +6049,6 @@ int main(int argc, char **argv)
 		SDL_Event e;
 		while (SDL_PollEvent(&e))
 		{
-			if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ||
-			    (e.type == SDL_EVENT_JOYSTICK_HAT_MOTION) || (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && std::abs(int(e.gaxis.value)) > 12000)) input_at = SDL_GetTicks();   // (the swatches made ahead stop: below)
 			if (e.type == SDL_EVENT_QUIT) { fprintf(stderr, "the window was closed (quit event)\n"); running = false; continue; }
 			// (a Mac's open-URL event, as SDL gives it: a link from the web, the game running or just started by it)
 			if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && links::is_link(e.drop.data)) arg_link = std::string(e.drop.data).substr(0, 64);
@@ -6729,8 +6888,23 @@ int main(int argc, char **argv)
 		if (!match_on && !online.watching() && (menu.is_open() || booting || p_paused))   // paused (or the boot running on its own): the display asks for no fields
 		{
 			n = subs = 0;
-			if (per_refresh == 0)   // (no vsync to wait on: a field's time, not a busy loop taking a core from the boot)
-				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			// (no vsync to wait on: not a busy loop taking a core from the boot. The boot alone, unseen: a field's time. With
+			// something to see, the rest of the frame's time: its turn's waited for before the present (pace_cap), or with
+			// no limit there, here, to the screen's rate. A field's time was slept here each frame whatever it drew, on
+			// every Windows and Linux PC, whose presents never wait (own_pace, or vsync off): the menus at 47 a second at
+			// best, Customize in the 30s (16 Dec))
+			if (per_refresh == 0)
+			{
+				static clk::time_point turn = clk::now();
+				if (booting && !menu.is_open()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+				else if (pace_cap() >= 1e8)
+				{
+					const auto now = clk::now();
+					const auto period = std::chrono::nanoseconds((long long)(1e9 / std::clamp(screen_hz(), 60.0, 144.0)));
+					turn = std::max(turn + period, now - period);
+					if (turn > now) std::this_thread::sleep_until(turn);
+				}
+			}
 			next_tick = clk::now();
 		}
 		if (test_pending && !booting && a_game_ran) { test_pending = false; hold_test = 10; }
@@ -6910,24 +7084,7 @@ int main(int argc, char **argv)
 		if (img.gpu && img.surf)
 		{
 			Surf &s = *img.surf;
-			if (!s.tex)
-			{
-				SDL_PropertiesID p = SDL_CreateProperties();
-				SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ABGR8888);
-				SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
-				SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, s.w);
-				SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, s.h);
-				SDL_SetPointerProperty(p, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, s.t);
-				s.tex = SDL_CreateTextureWithProperties(ren, p);
-				SDL_DestroyProperties(p);
-				if (s.tex)
-				{
-					SDL_SetTextureScaleMode(s.tex, SDL_SCALEMODE_LINEAR);
-					SDL_SetTextureBlendMode(s.tex, SDL_BLENDMODE_NONE);
-				}
-				else
-					fprintf(stderr, "vf4play: a picture's texture: %s\n", SDL_GetError());
-			}
+			surf_texture(s);
 			show = s.tex;
 			tex_w = img.w;
 			tex_h = img.h;
@@ -6952,7 +7109,7 @@ int main(int argc, char **argv)
 		// one still booting held the main loop 0.6 s in VF3). VF4PLAY_TEST_REST_MS: the menu-open wait, for tests;
 		// VF4PLAY_NO_REST=1: kept, as before.
 		{
-			static const uint64_t rest_ms = getenv("VF4PLAY_TEST_REST_MS") ? uint64_t(atoll(getenv("VF4PLAY_TEST_REST_MS"))) : 120000;
+			static const uint64_t rest_ms = getenv("VF4PLAY_TEST_REST_MS") ? uint64_t(atoll(getenv("VF4PLAY_TEST_REST_MS"))) : 10000;
 			static const bool no_rest = getenv("VF4PLAY_NO_REST") != nullptr;
 			const uint64_t tn = SDL_GetTicks();
 			const bool away = !menu.is_open() || match_on || nvram_away || online.playing();
@@ -6967,15 +7124,12 @@ int main(int argc, char **argv)
 				preview_seq = 0;
 				preview_side = 0;   // (a new board's own: told again)
 				preview_said = -1;
-				if (preview_tex) { SDL_DestroyTexture(preview_tex); preview_tex = nullptr; }   // (no picture of the old one over the new one's boot)
+				drop_preview_tex();   // (no picture of the old one over the new one's boot)
 				preview_px = {};
-				// (the swatches' background work stopped with it: the stop below needs the preview, gone from here on, so
-				// in rc3 a Customize left within half a second of its last picture kept the swatches' board making every
-				// fighter's, through an online match too: a tester's log, 13 Dec, 4.9 GB and its match's start stalled)
 				// (14 Dec, a GitHub report on rc4, an i7-3770: Customize left in the middle of an offline game, the fighter's
 				// swatches a minute from made: the board worked on, the game at 8 fields a second, Windows called it hung
 				// and it was closed. The menu closed is the game played again, online or not: at once then too)
-				if (swatch_book) { swatch_book->background({}, {}); swatch_background = 0; swatch_book->rest(away || match_on || nvram_away || online.playing()); }   // (the game on again: at once, its piece in hand left too)
+				if (swatch_book) { swatch_book->rest(away || match_on || nvram_away || online.playing()); }   // (the game on again: at once, its piece in hand left too)
 				fprintf(stderr, "customize: the preview's board let go, %s (%.1f ms)\n", away ? (menu.is_open() ? "a match on" : "the menu closed") : "the menu left open, unused", double(SDL_GetTicksNS() - t0) / 1e6);
 			}
 			// (a match starting with the preview gone already, the menu closed before it: the swatches' board, still at
@@ -6985,60 +7139,7 @@ int main(int argc, char **argv)
 			if (in_match && !in_match_was && swatch_book && !no_rest) swatch_book->rest(true);
 			in_match_was = in_match;
 		}
-		// The swatches made ahead of time (15 Dec, the owner: Customize was 5.5 GB the first time a fighter was opened, its
-		// swatches' board beside the preview's): every fighter's, while nothing has been pressed for a minute (the
-		// attract, the game left alone), so that Customize finds them in the file and boots no board for them. Not with
-		// the menu open (the preview's board is there then: the two together are the peak this is to spare), nor with
-		// anything online, nor under 8 GB of RAM. Any input stops it at once, the piece in hand left; and a PC that can't
-		// hold the game's rate beside it stops for the sitting. VF4PLAY_NO_SWATCH_AHEAD=1: never;
-		// VF4PLAY_TEST_AHEAD_S=N: the minute's length.
-		{
-			static const bool never = getenv("VF4PLAY_NO_SWATCH_AHEAD") != nullptr || SDL_GetSystemRAM() < 7500;
-			static const uint64_t alone_ms = getenv("VF4PLAY_TEST_AHEAD_S") ? uint64_t(atoi(getenv("VF4PLAY_TEST_AHEAD_S"))) * 1000 : 60000;
-			static bool ahead = false, gave_up = false, all = false;
-			static uint64_t ahead_since = 0, rate_at = 0;
-			static long long rate_field = 0;
-			const uint64_t tn = SDL_GetTicks();
-			const bool want = !never && !gave_up && !booting && !match_on && !nvram_away && !menu.is_open() && online.phase() == Online::Phase::off &&
-			                  !online.in_room2() && !online.playing() && tn - input_at > alone_ms;
-			if (want && !ahead)
-			{
-				ensure_swatches();
-				if (swatch_book && !all && !(all = swatch_book->all_made()))
-				{
-					fprintf(stderr, "swatches: made ahead, the game left alone\n");
-					swatch_rest_of(customise::fighter_order().front(), 0);
-					ahead = true, ahead_since = rate_at = tn, rate_field = a_field.load();
-				}
-			}
-			else if (ahead && !want)
-			{
-				ahead = false;
-				if (swatch_book) { swatch_book->background({}, {}); swatch_book->rest(true); }   // (at once, the piece in hand left)
-				fprintf(stderr, "swatches: made ahead no more after %llu s\n", (unsigned long long)((tn - ahead_since) / 1000));
-			}
-			else if (ahead && tn - rate_at > 5000)
-			{
-				const double rate = double(a_field.load() - rate_field) * 1000.0 / double(tn - rate_at);
-				if (!p_paused && rate < 54 && tn - ahead_since > 20000)
-				{
-					gave_up = true;   // (and stopped at the next turn)
-					fprintf(stderr, "swatches: made ahead no more this sitting: the game at %.1f fields a second beside it\n", rate);
-				}
-				rate_at = tn, rate_field = a_field.load();
-			}
-			if (ahead && swatch_book && (all = swatch_book->all_made())) { ahead = false; fprintf(stderr, "swatches: every fighter's made\n"); }
-		}
-		if (preview && SDL_GetTicks() - preview_drawn > 500)   // (Customise's screen not shown)
-		{
-			preview->hold(true);
-			// (and the swatches' own work stopped: given before the screen's first picture, it's not yet)
-			if (swatch_background && SDL_GetTicks() - swatch_background > 500)
-			{
-				if (swatch_book) swatch_book->background({}, {});
-				swatch_background = 0;
-			}
-		}
+		if (preview && SDL_GetTicks() - preview_drawn > 500) preview->hold(true);   // (Customise's screen not shown)
 		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 		SDL_Texture *crt = crt_target();
 		if (crt) SDL_SetRenderTarget(ren, crt);
@@ -7187,7 +7288,7 @@ int main(int argc, char **argv)
 			}
 			if (!cfg.hud || fc.on || menu.is_open()) sc.screen = 0;
 			const int own = match_on && !online.adapter.is_host ? 1 : 0;   // (online, the player this side is)
-			// (Final Tuned offline, Display > Card style the game's own: it draws them, from the players' cards)
+			// (Final Tuned offline, Card > Card style the game's own: it draws them, from the players' cards)
 			const bool game_cards = (match_on ? online.adapter.cards_on : cfg.card_panels && cfg.card_style < 2) && vf4_cards_supported(*board);
 			struct Side { bool on = false; std::string name; bool rec = false; int rank = 0, wins = 0, losses = 0; bool edited = false; };   // (edited: shown as EDITED, no rank or record)
 			Side side[2];
@@ -7271,8 +7372,8 @@ int main(int argc, char **argv)
 				art.draw(ren, sc.screen, sc.round_start, ap, shown, framed, !letters);
 				for (game_menu::card_panel &c : cp) c.on = false;
 			}
-			if (!cfg.card_panels) for (game_menu::card_panel &c : cp) c.on = false;   // (Display > Card panels off)
-			if (game_cards) for (game_menu::card_panel &c : cp) c.on = false;   // (the game's own: Display > Card style)
+			if (!cfg.card_panels) for (game_menu::card_panel &c : cp) c.on = false;   // (Card > Card panels off)
+			if (game_cards) for (game_menu::card_panel &c : cp) c.on = false;   // (the game's own: Card > Card style)
 			menu.set_panels(sc.screen, sc.round_start, cp, shown, framed);
 			// the arcade's rank-up banner: 3.5 s, in over a quarter second and out over 0.4 (not with the HUD off, the
 			// free camera on or the menu open, as the panels)
@@ -7304,7 +7405,9 @@ int main(int argc, char **argv)
 				else art.promotion(ren, promo.rank, shown, std::min({1.0f, t / 0.25f, (3.5f - t) / 0.4f}));
 			}
 		}
+		const auto mr0 = clk::now();
 		menu.render(cfg.show_fps);
+		const auto mr1 = clk::now();
 		for (auto &s : test_shots)   // (the first picture at or past its time, frames or ms as the keys: then done)
 			if (s.first != UINT64_MAX && test_now >= s.first)
 			{
@@ -7373,6 +7476,21 @@ int main(int argc, char **argv)
 			const auto per = std::chrono::nanoseconds((long long)(1e9 / atof(slow)));
 			while (next <= clk::now()) next += per;
 			std::this_thread::sleep_until(next);
+		}
+		if (static const bool test_log = getenv("VF4PLAY_TEST_LOG") != nullptr; test_log && menu.is_open())
+		{   // (test: where the window's frame goes with the menu open, every 2 s: the menu's drawing, the wait for its turn, the present, all else)
+			static clk::time_point since = clk::now(), was = clk::now();
+			static double m = 0, pace = 0, pres = 0, all = 0;
+			static int n = 0;
+			const auto now = clk::now();
+			const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+			m += ms(mr1 - mr0), pace += ms(pr0 - mr1), pres += ms(now - pr0), all += ms(now - was), n++;
+			was = now;
+			if (ms(now - since) >= 2000)
+			{
+				fprintf(stderr, "(test) window: %.1f ms a frame: the menu %.1f, its turn waited for %.1f, the present %.1f, the rest %.1f\n", all / n, m / n, pace / n, pres / n, (all - m - pace - pres) / n);
+				since = now, m = pace = pres = all = 0, n = 0;
+			}
 		}
 		{   // (the screen's real rate with vsync: the presents' time apart, while they're what waits, the refresh)
 			static clk::time_point last;
@@ -7454,6 +7572,8 @@ int main(int argc, char **argv)
 		cv.notify_all();
 	}
 	fprintf(stderr, "quitting: the threads told\n");
+	online.adapter.wide_before = nullptr, online.adapter.wide_after = nullptr;
+	wide.close();
 	// Each step waited for 4 s at most, and the log says which one didn't end (two Windows players' games hung here
 	// on 1c76fb8, the 3D newly on the window's device). One that doesn't: what's to save still saved, then the
 	// program ends (and starts again for Game > Version) without letting go of the GPU.
@@ -7531,7 +7651,10 @@ int main(int argc, char **argv)
 	if (test_js) SDL_CloseJoystick(test_js);
 	if (audio) SDL_DestroyAudioStream(audio);
 	if (tex) SDL_DestroyTexture(tex);
-	// (the pictures on the shared device let go before the renderer and the device)
+	// (the pictures on the shared device let go before the renderer and the device; Customize's board, which draws on it, ended)
+	drop_preview_tex();
+	preview.reset();
+	preview_reaper.finish();
 	img = Img{};
 	images.clear();
 	spare_images.clear();

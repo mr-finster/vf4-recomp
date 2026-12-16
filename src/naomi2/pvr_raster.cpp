@@ -7,11 +7,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
-#include <queue>
 #include <thread>
 
 namespace naomi2::rend {
@@ -646,11 +646,12 @@ void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
 
 } // namespace
 
+std::atomic<bool> trans_order_on{true};
 static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode);
 void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small)
 {
 	static const int mode = getenv("VF4_TRANS_ORDER") ? atoi(getenv("VF4_TRANS_ORDER")) : 1;
-	if (!mode || tris.size() < 2 || cell < 1) return;
+	if (!mode || !trans_order_on.load(std::memory_order_relaxed) || tris.size() < 2 || cell < 1) return;
 	if (mode < 2) { order_translucent_do(sc, tris, width, height, cell, cull_small, mode); return; }
 	const auto t0 = std::chrono::steady_clock::now();
 	order_translucent_do(sc, tris, width, height, cell, cull_small, mode);
@@ -664,24 +665,43 @@ void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int h
 static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode)
 {
 	const auto t0 = std::chrono::steady_clock::now();
-	struct F { u32 cell; float z; u32 k; };
-	static thread_local std::vector<u32> ids, start, indeg, first, out;
-	static thread_local std::vector<F> fr, fs;
-	static thread_local std::vector<u64> edges;
-	static thread_local std::vector<u8> done;
+	struct F { float z; u32 k, next; };   // (next: the one behind it at its pixel, one more; 0 none)
+	struct Pair { u64 key; u32 count; };
+	// (kept from picture to picture, a thread its own; found once here: each use of a thread's own variable is a call on
+	// Windows, and these are used a few hundred thousand times a picture)
+	struct Work
+	{
+		std::vector<u32> ids, head, over, indeg, first, out, slots, after, fill;
+		std::vector<F> fr;
+		std::vector<u64> edges, ready;
+		std::vector<u8> done;
+		std::vector<Pair> uniq;
+		std::vector<Tri> moved;
+	};
+	static thread_local Work work;
+	Work &w = work;
+	auto &[ids, head, over, indeg, first, out, slots, after, fill, fr, edges, ready, done, uniq, moved] = w;
 	ids.clear();
-	// (a triangle over a hundredth of the screen, a stage's water or glass, is looked at on every fourth pixel each
-	// way: thousands of pixels each took a frame's ordering to 6 ms, and left out, Evolution's sea kept its layers in
-	// the key's order, wrong)
-	static const double big_env = getenv("VF4_TRANS_ORDER_BIG") ? atof(getenv("VF4_TRANS_ORDER_BIG")) : 0.01;
-	const double big = big_env * 2.0 * width * height;
+	// (the larger a triangle, the sparser it's looked at: over 1000 of the game's pixels, a stage's water or glass, on
+	// every fourth each way; over 60 on every second; hair's are smaller, on every one. All on every one took a frame's
+	// ordering to 6 ms; large ones left out, Evolution's sea kept its layers in the key's order, wrong)
+	static const double big_env = getenv("VF4_TRANS_ORDER_BIG") ? atof(getenv("VF4_TRANS_ORDER_BIG")) : 1000;
+	static const double mid_env = getenv("VF4_TRANS_ORDER_MID") ? atof(getenv("VF4_TRANS_ORDER_MID")) : 60;
+	const double big = big_env * 2.0 * cell * cell, mid = mid_env * 2.0 * cell * cell;
 	for (u32 i = 0; i < tris.size(); i++)
 		if (sc.polys[tris[i].poly].elan3d) ids.push_back(i);
 	const u32 n = (u32)ids.size();
 	if (n < 2) return;
 	const int gw = (width + cell - 1) / cell, gh = (height + cell - 1) / cell;
-	// each triangle's depth at the game's pixel centres it covers (as the rasterizers reject and cull)
-	fr.clear();
+	// each triangle's depth at the game's pixel centres it covers (as the rasterizers reject and cull), put in its place
+	// among its pixel's as it comes, nearest first: they come in the key's order, the farthest first, so it's nearly
+	// always the first. (The pixels with two or more: over)
+	u32 pieces = 0;
+	over.clear();
+	head.assign((size_t)gw * gh, 0);
+	// (as std::ceil and std::floor of a number held to what an int takes: calls into the C library on x86, several a row)
+	auto up = [](double v) { v = std::clamp(v, -1e6, 1e6); const int i = (int)v; return i + (i < v); };
+	auto down = [](double v) { v = std::clamp(v, -1e6, 1e6); const int i = (int)v; return i - (i > v); };
 	for (u32 k = 0; k < n; k++)
 	{
 		const Tri &t = tris[ids[k]];
@@ -699,10 +719,10 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		const double half = cell * 0.5;
 		// (held to the grid before they're whole numbers: a corner far off the screen is too big for one, and x86 and ARM
 		// make different ones of it)
-		const int i0 = (int)std::clamp(std::ceil((xmn - half) / cell), 0.0, (double)gw), i1 = (int)std::clamp(std::floor((xmx - half) / cell), -1.0, gw - 1.0);
-		const int j0 = (int)std::clamp(std::ceil((ymn - half) / cell), 0.0, (double)gh), j1 = (int)std::clamp(std::floor((ymx - half) / cell), -1.0, gh - 1.0);
+		const int i0 = std::clamp(up((xmn - half) / cell), 0, gw), i1 = std::clamp(down((xmx - half) / cell), -1, gw - 1);
+		const int j0 = std::clamp(up((ymn - half) / cell), 0, gh), j1 = std::clamp(down((ymx - half) / cell), -1, gh - 1);
 		if (i0 > i1 || j0 > j1) continue;
-		const int step = std::fabs(det) > big ? 4 : 1;
+		const int step = std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1;
 		// (each row's span from the three edges, then the depth stepped along it)
 		const double idet = 1.0 / det;
 		const double zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;
@@ -728,84 +748,91 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 				if (ea[e] > 0) xl = std::max(xl, cut); else xr = std::min(xr, cut);
 			}
 			if (empty || xl > xr) continue;
-			const int ia = (std::max(i0, (int)std::ceil((xl - half) / cell)) + step - 1) / step * step, ib = std::min(i1, (int)std::floor((xr - half) / cell));
+			const int ia = (std::max(i0, up((xl - half) / cell)) + step - 1) / step * step, ib = std::min(i1, down((xr - half) / cell));
 			if (ia > ib) continue;
 			float z = (float)(a.z + zdx * (ia * (double)cell + half - a.x) + zdy * (py - a.y));
 			const float zstep = (float)(zdx * cell * step);
-			const size_t at = fr.size();
-			fr.resize(at + size_t((ib - ia) / step + 1));
-			F *o = &fr[at];
-			u32 cidx = (u32)(j * gw + ia);
-			for (int i = ia; i <= ib; i += step, o++, cidx += (u32)step, z += zstep) *o = {cidx, z, k};
+			const size_t more = pieces + size_t(ib - ia) / step + 1;
+			if (more > fr.size()) fr.resize(std::max(more, fr.size() * 2 + 65536));
+			F *const fp = fr.data() - 1;   // (a piece's number is its place, one more)
+			u32 *const hp = head.data();
+			size_t cidx = (size_t)j * gw + ia;
+			for (int i = ia; i <= ib; i += step, cidx += (size_t)step, z += zstep)
+			{
+				const u32 f = hp[cidx], me = ++pieces;
+				fp[me] = {z, k, f};
+				if (!f) { hp[cidx] = me; continue; }
+				if (!fp[f].next) over.push_back((u32)cidx);
+				if (!(fp[f].z > z)) { hp[cidx] = me; continue; }
+				u32 b = f;   // (behind the last that's nearer; as deep as another: nearer than it, the key's order)
+				while (fp[b].next && fp[fp[b].next].z > z) b = fp[b].next;
+				fp[me].next = fp[b].next;
+				fp[b].next = me;
+			}
 		}
 	}
-	if (fr.size() < 2) return;
-	// by pixel (a counting sort: within a pixel still in the key's order)
-	start.assign((size_t)gw * gh + 1, 0);
-	for (const F &f : fr) start[f.cell + 1]++;
-	for (size_t i = 1; i < start.size(); i++) start[i] += start[i - 1];
-	fs.resize(fr.size());
-	{
-		static thread_local std::vector<u32> at;
-		at.assign(start.begin(), start.end() - 1);
-		for (const F &f : fr) fs[at[f.cell]++] = f;
-	}
-	// each pixel's pieces from the farthest: every neighbouring pair there is an order two triangles must have
+	if (over.empty()) return;
+	// every neighbouring pair at a pixel is an order two triangles must have
+	// (each pair once, with how many pixels want it: a table, the same pair at the next pixel most often. Kept one a pixel
+	// and sorted, a frame's took 2 to 4 ms, and slower PCs dropped pictures on rc6)
 	edges.clear();
-	size_t wrong = 0, twoway = 0;
-	for (size_t cidx = 0; cidx + 1 < start.size(); cidx++)
-	{
-		const u32 s0 = start[cidx], s1 = start[cidx + 1];
-		if (s1 - s0 < 2) continue;
-		for (u32 i = s0 + 1; i < s1; i++)   // (insertion sort by depth, equal depths left in the key's order)
+	// (slots: a place in uniq, one more; 0 free. A power of two, at most half full)
+	uniq.clear();
+	if (slots.size() < 4096) slots.resize(4096);
+	std::fill(slots.begin(), slots.end(), 0);
+	auto slot_of = [&](u64 key) {
+		size_t at = size_t(key * 0x9E3779B97F4A7C15ull >> 32) & (slots.size() - 1);
+		while (slots[at] && uniq[slots[at] - 1].key != key) at = (at + 1) & (slots.size() - 1);
+		return at;
+	};
+	u32 last[2] = {};   // (the last two pairs' places, one more)
+	auto want = [&](u64 key) {
+		for (u32 l : last)
+			if (l && uniq[l - 1].key == key) { uniq[l - 1].count++; return; }
+		size_t at = slot_of(key);
+		if (!slots[at])
 		{
-			const F f = fs[i];
-			u32 j = i;
-			for (; j > s0 && fs[j - 1].z > f.z; j--) fs[j] = fs[j - 1];
-			fs[j] = f;
+			if ((uniq.size() + 1) * 2 > slots.size())
+			{
+				slots.assign(slots.size() * 2, 0);
+				for (u32 i = 0; i < uniq.size(); i++) slots[slot_of(uniq[i].key)] = i + 1;
+				at = slot_of(key);
+			}
+			uniq.push_back({key, 0});
+			slots[at] = (u32)uniq.size();
 		}
-		for (u32 i = s0; i + 1 < s1; i++)
+		uniq[slots[at] - 1].count++;
+		last[1] = last[0], last[0] = slots[at];
+	};
+	size_t wrong = 0, twoway = 0;
+	for (u32 cidx : over)
+		for (u32 at = head[cidx]; fr[at - 1].next; at = fr[at - 1].next)
 		{
-			const u32 ka = fs[i].k, kb = fs[i + 1].k;
+			const F &near = fr[at - 1], &far = fr[near.next - 1];
+			const u32 ka = far.k, kb = near.k;
 			if (ka == kb) continue;
 			// (as good as one depth, a layer laid on another: the list's order, which the key's order kept, is
 			// kept here too, as a pair of its own, or moving one of them for another pair's sake could swap them)
-			if (fs[i + 1].z - fs[i].z <= fs[i + 1].z * 1e-6f)
-				edges.push_back((u64)std::min(ka, kb) << 32 | std::max(ka, kb));
+			if (near.z - far.z <= near.z * 1e-6f)
+				want((u64)std::min(ka, kb) << 32 | std::max(ka, kb));
 			else
 			{
-				edges.push_back((u64)ka << 32 | kb);
+				want((u64)ka << 32 | kb);
 				wrong += ka > kb;
 			}
 		}
-	}
 	if (!wrong) return;   // (the key's order already draws every pixel seen in order)
-	std::sort(edges.begin(), edges.end());
 	// (two triangles that pass through each other are in front of one another at different pixels: the order most
 	// of their pixels want is kept, the other dropped; as many each way, the key's)
+	for (const Pair &p : uniq)
 	{
-		static thread_local std::vector<u64> uniq;
-		static thread_local std::vector<u32> cnt;
-		uniq.clear(); cnt.clear();
-		for (size_t i = 0; i < edges.size();)
+		const u64 e = p.key;
+		if (const u32 at = slots[slot_of(e << 32 | e >> 32)])
 		{
-			size_t j = i;
-			while (j < edges.size() && edges[j] == edges[i]) j++;
-			uniq.push_back(edges[i]); cnt.push_back((u32)(j - i));
-			i = j;
+			const u32 other = uniq[at - 1].count;
+			if (p.count < other || (p.count == other && (e >> 32) > (u32)e)) { twoway++; continue; }
 		}
-		edges.clear();
-		for (size_t i = 0; i < uniq.size(); i++)
-		{
-			const u64 e = uniq[i], rev = e << 32 | e >> 32;
-			const auto it = std::lower_bound(uniq.begin(), uniq.end(), rev);
-			if (it != uniq.end() && *it == rev)
-			{
-				const u32 other = cnt[size_t(it - uniq.begin())];
-				if (cnt[i] < other || (cnt[i] == other && (e >> 32) > (u32)e)) { twoway++; continue; }
-			}
-			edges.push_back(e);
-		}
+		edges.push_back(e);
 	}
 	// the triangles in an order that keeps every pair (the lowest place in the key's order first among those free to
 	// go); stuck (a ring): the lowest left goes anyway
@@ -813,15 +840,27 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	first.assign(n + 1, 0);
 	for (u64 e : edges) { indeg[(u32)e]++; first[(e >> 32) + 1]++; }
 	for (u32 i = 1; i <= n; i++) first[i] += first[i - 1];
+	// (after: each triangle's later ones, from first[] on)
+	after.resize(edges.size());
+	fill.assign(first.begin(), first.end());
+	for (u64 e : edges) after[fill[e >> 32]++] = (u32)e;
 	done.assign(n, 0);
 	out.clear();
-	std::priority_queue<u32, std::vector<u32>, std::greater<u32>> ready;
-	for (u32 i = 0; i < n; i++) if (!indeg[i]) ready.push(i);
+	// (those free to go, a bit each, and the lowest word that may have one)
+	ready.assign((n + 63) / 64, 0);
+	size_t low = 0;
+	for (u32 i = 0; i < n; i++) if (!indeg[i]) ready[i >> 6] |= 1ull << (i & 63);
 	u32 scan = 0, forced = 0;
 	while (out.size() < n)
 	{
 		u32 k;
-		if (!ready.empty()) { k = ready.top(); ready.pop(); if (done[k]) continue; }
+		while (low < ready.size() && !ready[low]) low++;
+		if (low < ready.size())
+		{
+			k = u32(low * 64) + (u32)std::countr_zero(ready[low]);
+			ready[low] &= ready[low] - 1;
+			if (done[k]) continue;
+		}
 		else
 		{
 			while (done[scan]) scan++;
@@ -832,11 +871,10 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		out.push_back(k);
 		for (u32 e = first[k]; e < first[k + 1]; e++)
 		{
-			const u32 to = (u32)edges[e];
-			if (!done[to] && --indeg[to] == 0) ready.push(to);
+			const u32 to = after[e];
+			if (!done[to] && --indeg[to] == 0) ready[to >> 6] |= 1ull << (to & 63), low = std::min<size_t>(low, to >> 6);
 		}
 	}
-	static thread_local std::vector<Tri> moved;
 	moved.resize(n);
 	for (u32 i = 0; i < n; i++) moved[i] = tris[ids[out[i]]];
 	for (u32 i = 0; i < n; i++) tris[ids[i]] = moved[i];
@@ -847,7 +885,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		if (ms > worst || mode >= 3)
 		{
 			worst = std::max(worst, ms);
-			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, fr.size(), edges.size(), wrong, twoway, forced, ms);
+			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, (size_t)pieces, edges.size(), wrong, twoway, forced, ms);
 		}
 	}
 }

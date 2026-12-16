@@ -14,7 +14,7 @@
 #     zips; OUT a folder for the run (made again).
 #     canary: the same with the fix taken out (VF4PLAY_TEST_NO_THREAD_END=1): it must FAIL, or this check sees nothing.
 #
-# Three ways of leaving, twice each, 40 s a turn:
+# Customize's Colors page (the swatches' board starts there alone, rc7), three ways of leaving, twice each, 60 s a turn:
 #   a. left with a swatch set half made (the board stopped at once);
 #   b. left after the swatches' board has gone idle and been let go by itself (VF4PLAY_TEST_SWATCH_IDLE_S=3);
 #   c. the fighter changed, then left.
@@ -28,12 +28,13 @@ command -v wine > /dev/null || { echo "CUSTOMIZE CYCLE FAILED: no wine"; exit 1;
 rm -rf "${OUT:?}"; mkdir -p "$OUT"; (cd "$OUT" && unzip -q "$PKG") || { echo "CUSTOMIZE CYCLE FAILED: the package didn't unpack"; exit 1; }
 EXE=$(find "$OUT" -maxdepth 2 -name "*.exe" | head -1); [ -n "$EXE" ] || { echo "CUSTOMIZE CYCLE FAILED: no program in the package"; exit 1; }
 DIR=$(dirname "$EXE"); mkdir -p "$DIR/data"; printf 'roms = Z:%s/\nvolume = 0\nmusic_volume = 0\n' "$ROMS" > "$DIR/data/settings.ini"
-N=6; TURN=40000; K=""
+# (to Colors whatever page Customize was left on, it opens there again: down to the last, two up)
+N=6; TURN=60000; K=""
 for i in $(seq 0 $((N - 1))); do t=$((30000 + i * TURN))
-  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800))"
+  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900))"
   case $((i % 3)) in
     0) K="$K,$open,Escape@$((t+9000)),Escape@$((t+10000))";;                       # (a) half made
-    1) K="$K,$open,Escape@$((t+30000)),Escape@$((t+31000))";;                      # (b) idle, let go by itself, then left
+    1) K="$K,$open,Escape@$((t+50000)),Escape@$((t+51000))";;                      # (b) idle, let go by itself, then left
     2) K="$K,$open,E@$((t+6000)),E@$((t+9000)),Escape@$((t+14000)),Escape@$((t+15000))";;   # (c) fighters changed
   esac
 done
@@ -41,7 +42,7 @@ FIELDS=$(( (30 + N * TURN / 1000 + 15) * 60 ))
 X="X=1"; [ "$CANARY" = canary ] && X="VF4PLAY_TEST_NO_THREAD_END=1"
 (cd "$DIR" && exec env $X VF4PLAY_TEST_SWATCH_IDLE_S=3 VF4_DATA="$PWD/data" VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy \
   VF4PLAY_TEST_MS=1 VF4PLAY_KEYS="${K#,}" WINEDEBUG=-all wine "$(basename "$EXE")" --game "Z:$ROMS/vf4tuned.zip" --fields $FIELDS > out.txt 2>&1) & P=$!
-LIMIT=$((FIELDS / 60 + 150)); alive=1
+LIMIT=$((FIELDS / 60 + 400)); alive=1   # (the game's fields stand still while Customize is open)
 for i in $(seq 1 $LIMIT); do kill -0 $P 2>/dev/null || { alive=0; break; }; sleep 1; done
 [ $alive = 1 ] && { kill $P 2>/dev/null; pkill -f "$(basename "$EXE")" 2>/dev/null; }; wait $P 2>/dev/null
 L="$DIR/data/log.txt"; [ -f "$L" ] || { echo "CUSTOMIZE CYCLE FAILED: no log"; exit 1; }
@@ -51,7 +52,7 @@ bad=$(grep -aciE '^freeze:|hasn.t ended after|^crash|^exit:' "$L"); quit=$(c 'qu
 last=$(grep -a 'fields, ' "$L" | tail -1 | sed -E 's/.*\] ([0-9]+) fields.*/\1/'); last=${last:-0}
 head -1 "$L" | cut -c1-90
 echo "closed $closes of $N; the swatches' board let go $gone of $going; freeze, stuck, crash or exit lines $bad; fields $last of $FIELDS; quit by itself $quit; still running at the limit $alive"
-ok=1; [ "$closes" -ge $N ] || ok=0; [ "$going" -ge 1 ] && [ "$gone" = "$going" ] || ok=0; [ "$bad" = 0 ] || ok=0
+ok=1; [ "$closes" -ge $N ] || ok=0; [ "$going" -ge 3 ] && [ "$gone" = "$going" ] || ok=0; [ "$bad" = 0 ] || ok=0
 [ "$quit" = 1 ] && [ $alive = 0 ] || ok=0; [ "$last" -ge $((FIELDS - 700)) ] || ok=0
 if [ "$CANARY" = canary ]; then
   [ $ok = 0 ] && { echo "canary: rc4's fault put back fails, as it must"; exit 0; }

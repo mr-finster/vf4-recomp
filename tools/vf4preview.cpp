@@ -66,6 +66,7 @@ int main(int argc, char **argv)
 		sscanf(c, "%f,%f,%f", &y, &dd, &h);
 		pv.camera(y, dd, h);
 	}
+	if (getenv("VF4PREVIEW_ALONE")) pv.alone(true);   // (no stage behind the fighter)
 	if (const char *s = getenv("VF4PREVIEW_STAGE")) pv.stage(atoi(s));   // (a stage's number, vf4_stages')
 	for (int a = 3; a < argc; a++)
 	{

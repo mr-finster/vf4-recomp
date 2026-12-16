@@ -32,7 +32,7 @@ struct Panel
 	int rank = -1;              // (unlocks.h's 0-30; -1 none)
 	std::string rank_text;      // the rank in the language on (English: drawn in the game's letters)
 	int wins = 0, losses = 0;
-	bool card = true;            // (Display > Card panels off: only the streak)
+	bool card = true;            // (Card > Card panels off: only the streak)
 	bool edited = false;         // (progress changed outside the program: EDITED for the record, no rank)
 	int streak = 0;              // (a Rooms 2 room's run of wins at its table, "3 WINS" in a fight as VF1-VF3's: 0 none)
 };

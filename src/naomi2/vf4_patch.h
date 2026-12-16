@@ -61,6 +61,10 @@ bool vf4_detail_patch(Board &board, bool low);
 struct Vf4Training { int held = -1; float heldf = 0; int16_t last[2] = {}; int calm[2] = {}; };
 void vf4_ranking_patch(Board &board, int mode);   // (Final Tuned's ranking matches: 0 none, 1 when a win ranks up, 2 the game's own)
 bool vf4_ranking_now(const Board &board);        // (this match a ranking match: its flags set)
+// The fight's own numbers where they're known, to tell two boards of one match apart by (wide_view.h): the round's time
+// left in frames (Final Tuned's and Evolution's discs) and each player's life (Final Tuned's); 0 where not
+struct Vf4Numbers { int left = 0, life[2] = {}; bool operator==(const Vf4Numbers &) const = default; };
+Vf4Numbers vf4_numbers_read(const Board &board);
 bool vf4_training_time_supported(const Board &board);
 bool vf4_training_energy_supported(const Board &board);
 void vf4_training_patch(Board &board, Vf4Training &t, bool time, int energy /* bit 0 player 1, bit 1 player 2 */);
@@ -74,6 +78,10 @@ void vf4_training_patch(Board &board, Vf4Training &t, bool time, int energy /* b
 // callers keep the Export region (one shows the Japan-only warning screen). Call every field (the code's in RAM from
 // the boot). True while it's in place.
 bool vf4_region_patch(Board &board);
+// The prompt over the free side in a game against the computer: "WAITING FOR CHALLENGERS!" on the Export BIOS the games
+// run on, 「対戦者 乱入可能」 in Japan. Both pictures are in every version; japanese: the one call that chooses told Japan
+// (a Japanese menu's, offline; a YouTube comment, 16 Dec). All five versions. Call every field.
+bool vf4_challenger_prompt_patch(Board &board, bool japanese);
 
 // Where the version keeps its music in sound RAM (for Sound > Music and Effects: aica_sound.h's music_base). Each
 // stage's track is one long ADPCM sample loaded at the top of sound RAM and played as stereo pairs of channels, a
@@ -200,6 +208,7 @@ bool vf4_screen_read(const Board &board, Vf4Screen &s);
 // GAME_* order: 6 GAME_APPOSE_INIT and 7 GAME_APPOSE_DISP the fighters' entrances, 8 GAME_ROUND_INIT). False / 0 for a
 // version without them.
 bool vf4_select_at(const Board &board, uint32_t &slots, uint32_t &cursors);
+bool vf4_first_mode(const Board &board, uint32_t &mode, uint32_t &phase);   // (the first VF4's game mode, 2 the select, 3 a fight, and its phase as it has it; false on the others)
 uint32_t vf4_fight_phase_at(const Board &board);   // (Evolution's and Final Tuned's word; 0 for the first VF4, a byte)
 // The phase as Evolution numbers it, whatever the version (the first VF4 has no GAME_APPOSE_INIT: from its 6 on, one
 // more), and set (the first VF4's 6, the entrances, for Evolution's 6 or 7); known: the version has one
@@ -250,7 +259,7 @@ bool vf4_camera_get(const Board &board, float eye[3], float at[3], float *to = n
 // (the disc's at 0x0C02A0E4); false if it isn't there.
 bool vf4_camera_hold(Board &board, bool on);
 
-// Final Tuned's own card panels (Display > Card panels, Cards: Final Tuned's): a VF.NET card in each player's reader, made
+// Final Tuned's own card panels (Card > Card panels, Cards: Final Tuned's): a VF.NET card in each player's reader, made
 // by this program in the card's own format (its 108-byte record after the reader's 20, two CRC-16s, polynomial 0x8005,
 // as the game formats a blank card), so the game draws the select's PERSONAL DATA box, the fight's name plate with its
 // RING NAME and brush-written rank, the emblem under it, and the first round's band with the team and record, all
@@ -352,7 +361,7 @@ bool vf4_cards_supported(const Board &board);
 int vf4_cards_format(const Board &board);   // (the version's card: 4 Final Tuned's, 2 Evolution's (the disc); 0 none)
 void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram = nullptr /* main RAM: the game's rank table */);
 // Call every field (outside lockstep: offline only); true while it's in force (Final Tuned, the game in place)
-bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2]);
+bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english = true);   // (english: the first VF4's panel's words)
 void vf4_cards_boot_patch(Board &board);
 void vf4_cards_none_patch(Board &board);   // (a match with no cards: the readers out of use, each frame)   // (an online match's boot: the readers in use, the cards not yet)
 // Final Tuned's own item awards, offline (docs/ITEMS-RESEARCH.md). vf4_card_item_bit: the card's bit for fighter f's
@@ -414,7 +423,7 @@ struct Vf4ChallengeText
 	std::vector<std::pair<uint32_t, uint32_t>> places;  // (the strings written over: where and how long)
 	std::vector<uint8_t> saved;                         // (their bytes as they were)
 	struct Missions { bool on = false; std::vector<std::pair<uint32_t, uint32_t>> ptrs, ours; std::vector<uint8_t> saved; } missions;   // (the arcade's bonus missions, the same)
-	struct Route { std::vector<uint8_t> was, en; } route;   // (the route screen's instruction: its texture as it was and in English)
+	struct Route { std::vector<uint8_t> was, en; std::vector<uint32_t> at; uint32_t next = 0; } route;   // (the route screen's instruction: its texture as it was and in English)
 };
 void vf4_challenge_text(Board &board, Vf4ChallengeText &t, bool on);
 

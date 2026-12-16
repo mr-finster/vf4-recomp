@@ -25,10 +25,11 @@ std::string folder_of(const std::string &path);  // the folder a file is in, wit
 // menus say it in the player's language)
 struct Where
 {
-	enum Why { FOUND, NOT_FOUND, NOT_A_SET, NO_BIOS, NO_DISC };
+	enum Why { FOUND, NOT_FOUND, NOT_A_SET, NO_BIOS, NO_DISC, NOT_A_ZIP };
 	std::string zip;
 	Why why = NOT_FOUND;
-	std::string file;    // what's missing (NOT_FOUND, NO_BIOS, NO_DISC) or the name not known (NOT_A_SET)
+	std::string file;    // what's missing (NOT_FOUND, NO_BIOS, NO_DISC), the name not known (NOT_A_SET) or the zip wanted (NOT_A_ZIP)
+	std::string found;   // (NOT_A_ZIP: what's there in its place, a .7z or a .rar, or one given a zip's name)
 	bool ok() const { return why == FOUND; }
 };
 // The version found at the path the player added for it (if any), else in these folders, in order

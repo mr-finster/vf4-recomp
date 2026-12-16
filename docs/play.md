@@ -72,7 +72,7 @@ the resolution, F1 and F2 are the cabinet's test and service buttons.
 ## The menu
 
 Esc (or the gamepad's Back) pauses the game and opens it:
-- Display: the picture's shape (Fit the window, the original 4:3, 16:10, 16:9 or 21:9 ultrawide), full screen, resolution (1x-6x), antialiasing (off, 2x or 3x, on the GPU: drawn that many times larger each way and averaged, as VF1-VF3's), renderer (Auto, GPU or CPU),
+- Display: the picture's shape (Fit the window, the default, the original 4:3, 16:10, 16:9 or 21:9 ultrawide), full screen, resolution (1x-6x), antialiasing (off, 2x or 3x, on the GPU: drawn that many times larger each way and averaged, as VF1-VF3's), renderer (Auto, GPU or CPU),
   window size (a whole multiple of the arcade's 480 lines: 1x is 640 x 480 for 4:3; Free when resized by hand),
   frame limit (the most pictures shown a second: 30, 60, 120, 144, the screen's refresh rate, or off; the game's
   speed never changes), smooth motion (below), V-Sync, HUD, screen filter (scanlines or CRT), CRT colors,
@@ -387,18 +387,12 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   swatches), kept in swatches.txt ("under F C PLACE ITEM", its mask lines after it) and used with bare's. Before
   that, or for a look never shown since, the hair under the item is value 1's (Sarah's dark pink-red). A mirror
   match with two own colors on the same value shares one.
-  The swatches' board works in this order: the fighter on the screen (its swatches, then its look's item masks),
-  then the fighters passed on the way to it, newest first, then, while Customize stays open, its background work:
-  the item masks of every look a profile wears with its own hair or eye color (so its matches have them, shown or
-  not), then every fighter outward from the one shown, this costume then the other. Work for a fighter no longer
-  shown, or the background's, is left as soon as the shown one's is asked for, and taken up later. Before, a look
-  shown after other fighters had been passed waited for all of theirs (Sarah's item masks 194 s after Customize
-  opened, four fighters first), so her hair stayed value 1's red. The board boots as the menu opens, beside the
-  preview's, so the first fighter waits no boot (9.5 s of the first one's 29 s). Each part's value-8 picture serves
-  both its textures and its pixels (4 pictures fewer a fighter), and the colors go to the chips as soon as they're
-  made, the hair and eyes (the last 10 s) after them (Set::partial, never saved). Measured headless on Final Tuned
-  from Customize opening, fresh: Akira's color chips 39.3 s before, 19.4 s with the menu open 8 s first; straight to
-  Sarah past 7 fighters, her chips 61.8 s before, 24.3 s now, her own hair under Spiky Hair 218.5 s before, 44 s now.
+  The swatches' board starts when the Colors or Hair & eyes page is opened on a fighter that has none yet (or a look
+  with colors of the player's own is shown, which needs them), makes that fighter's alone, its swatches and then its
+  look's item masks, and is let go after 4 s with nothing to make (rc7: it made every fighter's, ahead and in the
+  background, before). The colors go to the chips as soon as they're made, the hair and eyes after them (Set::partial,
+  never saved). Final Tuned: the colors 11 to 20 s on the Mac and 17 to 31 for the Windows build under Wine, the hair
+  and eyes 5 to 8 more; the chips show their numbers meanwhile and can be used.
   The Evo disc's Vanessa in costume A came out in costume B's vest and jeans with no hair or face, in fights too: the
   disc is Japan-only, run on the Export BIOS, and away from Japan the game dresses her costume A otherwise, with a head
   this disc hasn't got. vf4_region_patch points that one call's region getter at "return Japan" (see vf4_patch.h);
@@ -406,7 +400,8 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   Making the CPU player 1's double instead (an earlier try) broke player 1's close-up models: the opponent is left as
   the game picks.
   The stage behind them is chosen on the screen (Stage, over the picture's top right; Tab / Shift+Tab or a pad's View
-  from anywhere; customize_stage in settings.ini, 0 the Roman ruins as before): any of the 15 real stages, the same
+  from anywhere; customize_behind in settings.ini, -1 none, as it starts: the fighter alone on a plain backdrop, the
+  stage neither built nor drawn, rc7): any of the 15 real stages, the same
   numbers on Evolution and Final Tuned (the game's stage list, 0x0C306C88 on Final Tuned, 0x0C2B0540 the Evo cart,
   0x0C2B8314 the disc, has debug, test and PS2 entries too: left out). The fight's loading reads the stage's number
   from one word (vf4_stage_at: 0x0C2926DC Final Tuned, 0x0C241D2C the Evo cart, 0x0C24CC80 the disc), set by the pick
@@ -484,7 +479,8 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   start, a stall) is let go a picture at a time, and a picture due but not drawn yet is waited for up to half a
   refresh. The log line every 600 fields counts frames shown, repeated (the core or drawing too slow, or the game
   not drawing) and dropped, and the pictures a field.
-- Smooth motion (Display > Quality, on): on a screen of 66 Hz or more (or a frame limit as high; off again under 63, and
+- Smooth motion (Display > Quality, off since 16 Dec: it shows everything up to a frame late, and testers at 120 felt it;
+  kept in settings.ini as `smooth_motion_on`, the old `smooth_motion` not read): on a screen of 66 Hz or more (or a frame limit as high; off again under 63, and
   after a PC too slow for it tried again 10 s later, then 20, 40 ... 5 minutes), each frame is shown
   with in-between pictures, as VF1-VF3 Recomp do: 2 a field at 120-170 Hz, 3 at 180, 4 at 240 (none in an online match, as
   theirs: a rollback may yet change the frames, and the drawing time goes to the match).

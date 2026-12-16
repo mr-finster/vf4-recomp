@@ -90,8 +90,7 @@ VF4's), which have no item models, the four item categories show "-" and are dim
 - Each chip is filled with the color as it actually looks on that fighter and costume (the swatches), with its number
   small in the corner. Until the swatches are made (about 30 s the first time for a fighter and costume; the colors'
   chips first, the hair and eyes' about 10 s later) the chips show numbers, and "Matching the colors to this
-  fighter…" shows under them. The fighter on the screen is made first; while Customize stays open the rest are made
-  in the background, nearest first, so most are ready before they're reached.
+  fighter…" shows under them. They're made only when Colors or Hair & eyes is opened, for the fighter on the screen.
 - A part whose color changes nothing on this costume is dimmed (30%), with "No effect here" under its label.
 - Custom ("#"): a color of the player's own, typed as 6 hex digits. It is local only (see section 6).
 - Hair & eyes: two wide rows of 44 dp chips: hair 0-2, eyes 0-3, each row ending with Custom ("#": a hair
@@ -121,7 +120,7 @@ on is yellow with "On". In earned mode, option 2 is dimmed with "From 1st kyu" w
 | Body text | `#d8ddf5`, `#c8cff0` |
 | Muted (labels, counts, numbers) | `#9aa4cf`, `#7f89b8`, `#6f79a8`, `#5c6694` |
 | Dimmed (not available, locked) | `#4c557f`, `#4c5379` |
-| "Trying on", "Matching the colors" | `#8fd0ff` |
+| "Matching the colors" | `#8fd0ff` |
 | Thin lines | `#ffffff1c` |
 
 ### Highlight style
@@ -134,10 +133,10 @@ on is yellow with "On". In earned mode, option 2 is dimmed with "From 1st kyu" w
 
 ### Animations and timings
 
-- **Hover try-on:** when the cursor rests on an item or chip for **0.15 s**, the fighter is shown wearing it. A sweep
-  across the list starts nothing. Moving off goes back to the kept look after the same rest. A (Enter) keeps it.
+- **Putting on:** A (Enter, a click) puts the item or chip under the cursor on. Moving the cursor loads nothing (until rc6
+  an item was tried on as the cursor rested on it).
 - **How long a change takes to show:** about **0.6 s** for an item or hair/eyes; about **0.5 s** for a color only;
-  about **0.8 s** for a new fighter or costume. So a hover shows in about 0.75 s from the cursor arriving.
+  about **0.8 s** for a new fighter or costume.
 - **While a change loads:** the last picture stays, dimmed slightly (`rgba(6, 10, 24, 70/255)`), with a spinner over the
   fighter. A light dim on purpose, since trying things on is frequent and shouldn't feel like a hang.
 - **First open:** the preview starts booting when the Game page opens (8-10 s), so it's usually ready. Until the first
@@ -242,7 +241,7 @@ change; Reset (Home, R3) eases back to the category's view.
 | Hair & eyes, the cursor on the eye row | 160° | 5.0 x √g (distance 0.6 at the most) | the eyes at 0.45 |
 | Upper body | 135° | 1.81 x g | the eyes at 0.17 |
 | Lower body | 115° | 1.6 x g | the floor at 0.90 |
-| Colors, Moves | 135° | 1.0 x g | the floor at 0.84 |
+| Colors, Moves | 135° | 1.0 x g | the floor at 0.89: the whole fighter midway between the top and the hints |
 
 - g = 1.5 / the fighter's eye height over the floor, so every fighter fills a view alike (Jacky's eyes are 1.60 over
   the floor, Lion's 1.30). The head views take its square root: heads differ less than heights. The eye heights were
@@ -415,10 +414,10 @@ Yes, synced, at the start of each session (online version `vf4-online-7`):
 - **The layout:** the full-window fighter, the panel over the left on the 1100 dp fade, and every region's position
   in dp on the 1280 x 720 reference. It's what makes them look like one family.
 - **The look:** the colors, Barlow Condensed, the glow-from-the-left highlight with the yellow bar, yellow for "worn"
-  with "On", blue for "Trying on", the red bar for the category shown, no boxes.
+  with "On", the red bar for the category shown, no boxes.
 - **Every control in the table above:** the same buttons and keys in all four, including Y/R for Random, X/Delete for
   Remove, Tab/View for the stage and J/L/I/K/U/M/Home for the camera.
-- **Try-on by resting:** the 0.15 s rest, the last picture dimmed lightly with a spinner while a change loads, never a
+- **A change loading:** the last picture dimmed lightly with a spinner while it loads, never a
   blank.
 - **Saved looks:** 4 profiles, 6 named looks per fighter, the Options menu's five entries, saving on every change, and
   Player 1's and Player 2's profile chosen on the Game page.

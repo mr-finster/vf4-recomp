@@ -70,6 +70,7 @@ public:
 
 	// (tests: a channel's start address, and whether it plays: vf4shot's VF4_KEYON)
 	bool channel_on(int n, uint32_t &sa) const { sa = ch[n].sa; return ch[n].enabled; }
+	uint32_t channel_reg(int n, uint32_t off) const { return creg(n, off); }   // (tests: what a channel's set to)
 
 private:
 	// One channel's working state. Some of it is copied from the registers when they are written and kept until

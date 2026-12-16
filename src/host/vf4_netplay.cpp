@@ -21,12 +21,13 @@ constexpr int BOOT_MOST = 1800;               // fields: the boot's cap (as the 
 }
 
 std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural, bool red_face, int stage_select, bool card_text, int card_lang, int ranking, int round_time,
-                                        const uint8_t *eeprom, const uint8_t *sram)
+                                        const uint8_t *eeprom, const uint8_t *sram, bool four3)
 {
 	std::vector<uint8_t> b(BLOB_BYTES);
-	// flags: 1 wider than 4:3, 2 Cheats > Dural player 1, 0x100 player 2, 4 Game > Shun's red face off, bits 4-7 the
-	// shape (shapes.h)
-	const uint32_t head[2] = {BLOB_MAGIC, (shape != naomi2::SHAPE_4_3 ? 1u : 0u) | (dural & 1 ? 2u : 0u) | (dural & 2 ? 0x100u : 0u) | (red_face ? 0u : 4u) |
+	if (four3) shape = naomi2::SHAPE_4_3;
+	// flags: 1 wider than 4:3, 2 Cheats > Dural player 1, 0x100 player 2, 4 Game > Shun's red face off, 8 4:3 for both
+	// (a room's rule: the guest's wider shape not taken), bits 4-7 the shape (shapes.h)
+	const uint32_t head[2] = {BLOB_MAGIC, (shape != naomi2::SHAPE_4_3 ? 1u : 0u) | (dural & 1 ? 2u : 0u) | (dural & 2 ? 0x100u : 0u) | (red_face ? 0u : 4u) | (four3 ? 8u : 0u) |
 	                                          uint32_t(shape & 15) << 4 | (card_text ? 0x200u : 0u) |
 	                                          uint32_t(card_lang & 7) << 10 | uint32_t((2 - std::clamp(ranking, 0, 2)) & 3) << 13};   // (bits 13-14: 2 less the ranking matches' mode, 0 the game's own, as an older build sends)   // (0x200: Display > Card text on; bits 10-12 its language, vf4_card_text's: an older build sends 0, English)
 	memcpy(b.data(), head, 8);
@@ -53,7 +54,17 @@ bool in_select(const Board &board)
 {
 	naomi2::Vf4Screen s;
 	if (naomi2::vf4_screen_read(board, s)) return s.screen == 1;
-	return false;   // (the first VF4: no screen of its own read yet)
+	// (the first VF4: its mode and phase bytes, the same numbers; since 16 Dec, rc7. Without, a room's winner there picked
+	// their fighter again at each new challenger)
+	uint32_t mode = 0, phase = 0;
+	return naomi2::vf4_first_mode(board, mode, phase) && (mode == 2 || (mode == 3 && phase <= 4));
+}
+
+uint32_t select_phase(const Board &board)
+{
+	uint32_t mode = 0, phase = 0;
+	if (naomi2::vf4_first_mode(board, mode, phase)) return mode == 2 ? phase : 255;
+	return naomi2::vf4_fight_phase(board);
 }
 
 uint8_t joined(const Board &board)
@@ -133,7 +144,7 @@ int select_width(const Board &board)
 bool select_cursor(const Board &board, int p, int &slot)
 {
 	uint32_t slots = 0, cursors = 0;
-	if (!in_select(board) || naomi2::vf4_fight_phase(board) > 3 || !naomi2::vf4_select_at(board, slots, cursors)) return false;
+	if (!in_select(board) || select_phase(board) > 3 || !naomi2::vf4_select_at(board, slots, cursors)) return false;
 	slot = board.ram[cursors + uint32_t(p)];
 	// (Final Tuned: once picked, the cursor's byte stays where it was, so a picked player looked still to pick: the
 	// winner's pick pressed again and again, "couldn't be picked" logged though it was, and presses after the pick
@@ -143,6 +154,13 @@ bool select_cursor(const Board &board, int p, int &slot)
 	if (board.cart.rom.size() >= 0x138 && memcmp(&board.cart.rom[0x134], "BHX", 4) == 0) {
 		uint32_t picking;
 		memcpy(&picking, &board.ram[0x29928C + 4 * uint32_t(p)], 4);
+		if (picking == 0) return false;
+	}
+	// (the first VF4 the same: its word 0x40 before its list of slots, on the disc and the cart; found comparing its
+	// memory through each player's pick, 16 Dec)
+	if (board.cart.rom.size() >= 0x138 && memcmp(&board.cart.rom[0x134], "BDM", 4) == 0) {
+		uint32_t picking;
+		memcpy(&picking, &board.ram[slots - 0x40 + 4 * uint32_t(p)], 4);
 		if (picking == 0) return false;
 	}
 	return slot < 3 * select_width(board);
@@ -251,7 +269,7 @@ bool Adapter::field_patches()
 		}
 	if (!cards_on) naomi2::vf4_cards_none_patch(board);   // (no card in the match: no empty card frames on the select)
 	if (cards_on) count_match_end();
-	if (cards_on) naomi2::vf4_cards_patch(board, cards);   // (the two players' cards, as each sent them)
+	if (cards_on) naomi2::vf4_cards_patch(board, cards, card_text);   // (the two players' cards, as each sent them)
 	if (cards_on) naomi2::vf4_ranking_patch(board, ranking);   // (the room's ranking matches)
 	if (cards_on) naomi2::vf4_card_text(board, text_state, card_text, frame, card_lang);   // (the host's Card text and its language, timed by the match's frame)
 	// Game > Customize: player 1 the host's looks, player 2 the guest's (nothing set on either side: the code as made)
@@ -563,7 +581,9 @@ void Adapter::host_blob_for(const std::string &extra, std::vector<uint8_t> &blob
 		h1 |= 1u << 15 | uint32_t(own_champ_side & 1) << 16 | uint32_t(std::min(own_champ_wins, 9999)) << 17;
 	// (10 Dec: the shape played the wider of the two, so each player sees their own, the narrower one the middle of it
 	// (vf4play's match_view): the guest's in the blob when it's wider (the shapes go 4:3, 16:10, 16:9, 21:9). Any
-	// build's begin plays a blob's shape wider than 4:3 as it is. Each side its own shape can't be: docs/SHAPE-ONLINE.md)
+	// build's begin plays a blob's shape wider than 4:3 as it is. Each side its own shape can't be: docs/SHAPE-ONLINE.md.
+	// Not in a room that plays in 4:3, bit 3)
+	if (!(h1 & 8))
 	{
 		std::string p;
 		Looks l;
@@ -820,7 +840,7 @@ bool Adapter::preboot(const std::vector<uint8_t> &blob)
 	int s = int(head[1] >> 4 & 15);
 	if (s >= naomi2::SHAPE_COUNT) s = naomi2::SHAPE_4_3;
 	const int hosts = s;
-	if (s == naomi2::SHAPE_4_3 && own_shape >= 0 && own_shape < naomi2::SHAPE_COUNT) s = own_shape;
+	if (s == naomi2::SHAPE_4_3 && !(head[1] & 8) && own_shape >= 0 && own_shape < naomi2::SHAPE_COUNT) s = own_shape;
 	const bool cards = (blob.size() > BLOB_BYTES && (blob[BLOB_BYTES] & 1)) || own_card.on;
 	const uint64_t key = boot_key(b, s) ^ (cards ? 0x9E3779B97F4A7C15ull : 0);
 	for (const KeptBoot &k : kept_boots)
@@ -869,7 +889,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	if (peer_shape >= 0)
 	{
 		const int guest = is_host ? peer_shape : sent_shape >= 0 ? sent_shape : own_shape;
-		if (shape == naomi2::SHAPE_4_3 && guest >= 0 && guest < naomi2::SHAPE_COUNT) shape = guest;
+		if (shape == naomi2::SHAPE_4_3 && !(head[1] & 8) && guest >= 0 && guest < naomi2::SHAPE_COUNT) shape = guest;
 	}
 	dural = ((head[1] & 2) ? 1 : 0) | ((head[1] & 0x100) ? 2 : 0);
 	red_face = (head[1] & 4) == 0;
@@ -1028,8 +1048,20 @@ bool Adapter::load(const std::vector<uint8_t> &state)
 	return board.load_state(state.data(), board_n);
 }
 
+void Adapter::follow(const Adapter &m, int own)
+{
+	shape = own;
+	dural = m.dural, red_face = m.red_face, test_stage = m.test_stage;
+	cards_on = m.cards_on, long_both = m.long_both, card_text = m.card_text, card_lang = m.card_lang, ranking = m.ranking;
+	champ_side = m.champ_side, champ_wins = m.champ_wins;
+	text_state = m.text_state;
+	for (int p = 0; p < 2; p++) extras[p] = m.extras[p], looks_of[p] = m.looks_of[p];
+	watching = true;
+}
+
 void Adapter::advance(const uint16_t input[2], bool resim)
 {
+	if (wide_before) wide_before(input, resim);
 	board.maple.buttons[0] = unpack(input[0]);
 	board.maple.buttons[1] = unpack(input[1]);
 	naomi2::vf4_dural_patch(board, dural);   // (before the field: its buttons decide)
@@ -1041,6 +1073,7 @@ void Adapter::advance(const uint16_t input[2], bool resim)
 	}
 	frame++;
 	if (after_frame) after_frame(frame);
+	if (wide_after) wide_after();
 }
 
 } // namespace vf4net

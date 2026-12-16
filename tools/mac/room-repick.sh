@@ -11,6 +11,8 @@
 # out of step.
 # WATCHER=1: a third player enters and only watches (VF4PLAY_ROOM2_WATCH): it must be shown every match after the one it
 # came in on, no desync of its own, and the two at the table as without it.
+# WATCHER_FUSED=windows: the watcher's fmac as Windows' own library did it on a CPU without FMA3 (rc5 and before; issue
+# 12): it must go out of step at frame 0, so this must FAIL. What src/sh4/fused.h is there for.
 # The first VF4 (vf4, vf4cart) has no select this program reads, so no picks are counted there: both players in the game
 # at each match's start instead (till 16 Dec neither was ever put in on it: one fought the computer, or the attract ran on).
 # off: the rule Off (the control): the session is not started again and the winner picks once only: must not PASS.
@@ -33,7 +35,7 @@ W=$((N * 150 + 120)); [ "$RULE" = off ] && W=300
 PC=""
 if [ "${WATCHER:-0}" = 1 ]; then
   sleep 5; mkdir -p "$OUT/c"; cp "$OUT/b/settings.ini" "$OUT/c/settings.ini"
-  (cd "$OUT/c" && exec env $E VF4_DATA="$OUT/c" VF4PLAY_NAME=CCC VF4PLAY_ROOM2_ENTER="$CODE" VF4PLAY_ROOM2_WATCH=1 VF4PLAY_ROOM2_READY=away "$B" --game "$ROMS/$G.zip" > "$OUT/c.out" 2>&1) & PC=$!
+  (cd "$OUT/c" && exec env $E ${WATCHER_FUSED:+VF4_TEST_FUSED=$WATCHER_FUSED} VF4_DATA="$OUT/c" VF4PLAY_NAME=CCC VF4PLAY_ROOM2_ENTER="$CODE" VF4PLAY_ROOM2_WATCH=1 VF4PLAY_ROOM2_READY=away "$B" --game "$ROMS/$G.zip" > "$OUT/c.out" 2>&1) & PC=$!
 fi
 for i in $(seq 1 $W); do [ "$(grep -ac "$SEE" "$OUT/a/log.txt" 2>/dev/null)" -ge $N ] && [ "$(grep -ac 'the match begins' "$OUT/a/log.txt")" -ge $N ] && break; kill -0 $PA 2>/dev/null || break; sleep 1; done
 sleep 20; kill $PA $PB $PC 2>/dev/null; sleep 2

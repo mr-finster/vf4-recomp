@@ -289,7 +289,7 @@ void Renderer::advance(const Ta::Frame &frame, const uint8_t *eram)
 		st->motion_next.clear();
 		b.record = &st->motion_next;
 		b.view_fix = free_view.on ? free_view.m : nullptr;
-		b.hide = {hide_near.on, hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1};
+		b.hide = {hide_near.on, hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1, hide_near.alone};
 		if (!frame.ta.empty())
 			b.ta_stream(frame.ta.data(), frame.ta.size());
 		if (!frame.elan.empty())
@@ -419,7 +419,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		b.view_fix = free_view.on ? free_view.m : nullptr;
 		// (test, VF4_HIDE_RTT=0: nothing left out of a render to a texture, the harbour's reflection)
 		static const bool hide_rtt = !getenv("VF4_HIDE_RTT") || atoi(getenv("VF4_HIDE_RTT")) != 0;
-		b.hide = {hide_near.on && (hide_rtt || !last_rtt), hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1};
+		b.hide = {hide_near.on && (hide_rtt || !last_rtt), hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1, hide_near.alone};
 		if (!frame.ta.empty())
 			b.ta_stream(frame.ta.data(), frame.ta.size());
 		mv_ta = sc.mvtris.size();
@@ -442,7 +442,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		b2.tween = &st->tween;
 		if (st->motion_ok) b2.blend_from = &st->motion;
 		b2.view_fix = free_view.on ? free_view.m : nullptr;
-		b2.hide = {hide_near.on, hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1};
+		b2.hide = {hide_near.on, hide_near.x, hide_near.z, hide_near.r, hide_near.x1, hide_near.z1, hide_near.alone};
 		if (!frame.ta.empty())
 			b2.ta_stream(frame.ta.data(), frame.ta.size());
 		st->pre_mv_ta = st->pre_scene.mvtris.size();
@@ -499,6 +499,22 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		st->persist = kept;
 	const size_t bg_first = sc.polys.size();   // (the background plane's polygon, after the game's)
 	rend::add_background(sc, frame.pvr, vram);
+	// (the fighter alone: what the TA drew, the sky and any 2D, left out, and the background plane the backdrop's colour)
+	if (hide_near.on && hide_near.alone && !last_rtt)
+	{
+		for (auto &list : sc.tris)
+			list.erase(std::remove_if(list.begin(), list.end(), [&](const rend::Tri &t) {
+				if (t.poly >= bg_first)
+					for (u32 vi : t.v)
+					{
+						rend::Vert &v = sc.verts[vi];
+						for (int k = 0; k < 3; k++) v.col[k] = backdrop[k], v.spc[k] = 0;
+						v.col[3] = 1, v.spc[3] = 0;
+					}
+				return t.poly < bg_first && !sc.polys[t.poly].elan3d;
+			}), list.end());
+		for (size_t i = bg_first; i < sc.polys.size(); i++) sc.polys[i].texture = sc.polys[i].offset = false;
+	}
 	// The 2D's pieces drawn finer than the game's own lines: a filtered piece's texture edges pulled in, so its last
 	// pictures' pixels read its last texel's middle and no further. A piece is cut from a texture with a margin
 	// round it (a logo's from several textures side by side, each with a blank texel at its edge): at 1x a pixel's
@@ -585,7 +601,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				return r;
 			};
 			// (how a piece ends on a side: 2 solid, the texels by it as opaque as those two further in; 0 in an empty
-			// line; 1 in between, where two faint lines laid over each other are the join: cut, they'd leave a gap)
+			// line, -1 with nothing in it at all; 1 in between, where two faint lines laid over each other are the join: cut, they'd leave a gap)
 			auto ends = [&](size_t box, int side) {
 				const Box &b = boxes[box];
 				const rend::Poly &p = sc.polys[b.poly];
@@ -603,7 +619,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 						const int x = std::clamp(int(u * W), 0, W - 1), y = std::clamp(int(v * H), 0, H - 1);
 						sum[k] += int(tx->texels[tx->offs[0] + size_t(y) * W + x] >> 24);
 					}
-				return sum[1] == 0 ? 1 : sum[0] * 10 >= sum[1] * 9 ? 2 : sum[0] * 20 <= sum[1] ? 0 : 1;
+				return sum[1] == 0 ? 1 : sum[0] == 0 ? -1 : sum[0] * 10 >= sum[1] * 9 ? 2 : sum[0] * 20 <= sum[1] ? 0 : 1;
 			};
 			if (!ENV_ONCE("VF4_NO_2D_TRIM"))
 				for (size_t i = 0; i < boxes.size(); i++)
@@ -624,21 +640,28 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 							const bool first = a0 < b0;
 							const float over = first ? a1 - b0 : b1 - a0;
 							if (over < 0.2f || over > 1.6f) return;
+							const float both = std::min(c1, d1) - std::max(c0, d0);
+							if (both < 8) return;
+							const int ea = ends(i, lo + (first ? 1 : 0)), eb = ends(j, lo + (first ? 0 : 1));
+							auto add = [&](bool cut_a) {
+								const Cut c{cut_a ? i : j, lo + (cut_a == first ? 1 : 0), over};
+								for (Cut &o : cuts)   // (a picture laid down twice finds its other copy's pieces too: each edge cut once)
+									if (o.box == c.box && o.side == c.side) { o.by = std::max(o.by, c.by); return; }
+								cuts.push_back(c);
+							};
+							// (one ends in an empty line, the blank margin of a picture's tile, over something of the other's:
+							// nothing's lost without it, however the two lie; kept, the tile's edge fades into it when drawn finer,
+							// the cross behind the 4 on Final Tuned's red title: issue 6 on rc6)
+							if ((ea == -1) != (eb == -1)) { add(ea == -1); return; }
 							// (lined up at either end: a row of like panels, the select's portraits, whose shadows fall on
 							// the next one on purpose; a picture's pieces are cut to its shape, no two alike)
 							if (std::fabs(c0 - d0) < 0.5f || std::fabs(c1 - d1) < 0.5f) return;
-							const float both = std::min(c1, d1) - std::max(c0, d0);
 							if (both < 0.6f * std::min(c1 - c0, d1 - d0)) return;
 							// (the piece cut: the shorter, when the other's solid to its edge; or the one that ends in an
 							// empty line over a solid one)
-							const int ea = ends(i, lo + (first ? 1 : 0)), eb = ends(j, lo + (first ? 0 : 1));
 							const bool short_a = c1 - c0 <= d1 - d0;
-							if (!((short_a ? eb : ea) == 2 || (ea == 0 && eb == 2) || (eb == 0 && ea == 2))) return;
-							const bool cut_a = (short_a ? eb : ea) == 2 ? short_a : ea == 0;
-							const Cut c{cut_a ? i : j, lo + (cut_a == first ? 1 : 0), over};
-							for (Cut &o : cuts)   // (a picture laid down twice finds its other copy's pieces too: each edge cut once)
-								if (o.box == c.box && o.side == c.side) { o.by = std::max(o.by, c.by); return; }
-							cuts.push_back(c);
+							if (!((short_a ? eb : ea) == 2 || (ea <= 0 && eb == 2) || (eb <= 0 && ea == 2))) return;
+							add((short_a ? eb : ea) == 2 ? short_a : ea <= 0);
 						};
 						cut(a.x0, a.x1, b.x0, b.x1, a.y0, a.y1, b.y0, b.y1, 0);
 						cut(a.y0, a.y1, b.y0, b.y1, a.x0, a.x1, b.x0, b.x1, 2);
@@ -722,6 +745,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 
 	if (last_rtt)
 	{
+		if (hide_near.on && hide_near.alone) return;   // (a stage's reflection, with no stage)
 		overlays(false);
 		render_to_texture(frame, vram, tv);
 		return;
@@ -1861,6 +1885,42 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				sides_shown = true;
 				if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: sides show the background plane (picture depth %g; plane %08X %08X, colour %.2f %.2f %.2f %.2f)\n", picture_z, p.isp, p.tsp, a.col[0], a.col[1], a.col[2], a.col[3]);
 			}
+		}
+	}
+	if (hide_near.on && hide_near.alone && bg_first < sc.polys.size())   // (alone: the light on the backdrop, rings of it round the fighter's middle, drawn just after the plane)
+	{
+		auto &op = sc.tris[rend::L_OPAQUE];
+		const auto after = std::find_if(op.begin(), op.end(), [&](const rend::Tri &t) { return t.poly != bg_first; });
+		if (after != op.begin())
+		{
+			constexpr int ROUND = 48, RINGS = 12;
+			const float k = (float)S, cx = (320 + xo + backdrop_at * float(W) / 2) * k, cy = 205 * k, r = 320 * k;
+			const u32 base = (u32)sc.verts.size();
+			const rend::Vert plane = sc.verts[op.front().v[0]];
+			for (int i = 0; i <= RINGS; i++)
+				for (int j = 0; j < ROUND; j++)
+				{
+					const float t = float(i) / RINGS, a = float(j) * 6.2831853f / ROUND, f = (1 - t * t) * (1 - t * t);
+					rend::Vert v = plane;
+					v.x = cx + std::cos(a) * t * r;
+					v.y = cy + std::sin(a) * t * r;
+					for (int c = 0; c < 3; c++) v.col[c] = backdrop[c] + backdrop_light[c] * f;
+					sc.verts.push_back(v);
+				}
+			rend::Poly p = sc.polys[bg_first];
+			p.gouraud = true;
+			p.isp |= 1u << 23;
+			sc.polys.push_back(p);
+			const u32 pi = (u32)sc.polys.size() - 1;
+			std::vector<rend::Tri> light;
+			for (u32 i = 0; i < RINGS; i++)
+				for (u32 j = 0; j < ROUND; j++)
+				{
+					const u32 a = base + i * ROUND + j, b = base + i * ROUND + (j + 1) % ROUND, c = a + ROUND, d = b + ROUND;
+					light.push_back({{a, b, c}, pi, plane.z});
+					light.push_back({{c, b, d}, pi, plane.z});
+				}
+			op.insert(after, light.begin(), light.end());
 		}
 	}
 	const bool sides = xo && ((full_picture && !sides_shown) || (fx & 0x7FF) > 0 || ((fx >> 16) & 0x7FF) < 639);

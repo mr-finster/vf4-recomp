@@ -26,7 +26,7 @@ because the online checks only asked whether the two sides agreed, not whether w
 3. **`tools/mac/card-matrix.sh ROMS LOBBY OUT`**, and every sheet looked at, not only results.txt: who has a card
    (both, each one, neither), lived-in and fresh folders, Evolution, a Quick match, the card text's languages.
 3b. **`tools/mac/customize-memory.sh ROMS OUT`**: Customize opened and closed, the game played on: the memory given
-   back (under 3 GB at the end), and its canary (the boards kept, VF4PLAY_NO_REST=1) still over 3.8 GB.
+   back (under 2.4 GB at the end), and its canary (the boards kept, VF4PLAY_NO_REST=1) still over 2.9 GB.
 3c. **`VF4_TEST_LOBBY=... tools/mac/room-scenario.sh ROMS OUT`**, on a staging lobby, three times: as it is, with a
    120 ms link (`... vf4tuned 120`), and as a slow machine (`... vf4tuned 0 6`). A room of three through four
    matches, and what each player was shown: NEXT names the challenger, cards and records made again after each
@@ -43,14 +43,15 @@ because the online checks only asked whether the two sides agreed, not whether w
    release. (rc3 and rc4 froze on Windows after Customize; every Customize check until then had run the Mac's build.)
    And **`tools/linux/customize-cycle.sh PACKAGE.tar.gz ROMS OUT [IMAGE] [PLATFORM]`** on each Linux package, in
    Docker (software GL: the program's own part, not a driver's). It holds the memory to a limit too (rc5 and before kept
-   what each visit freed: 7.4 GB): once as it is, once with `AHEAD=1` (the swatches made ahead), and `NO_TRIM=1` must
-   fail. OUT in a folder Docker sees.
+   what each visit freed: 7.4 GB): once as it is, and `NO_TRIM=1` must fail. OUT in a folder Docker sees.
    And **`tools/mac/customize-late-done.sh ROMS OUT`**: a board ended while its last picture is being told of, both ways
    of drawing, and its canaries crashing.
    And **`tools/release/check-lobby.sh`** on all four packages: the lobby's address is in each. Every Linux package to
    rc5 had none (Docker can't follow the link .lobby-url is), so no rooms and no Quick match, and every check passed,
    each naming a staging lobby of its own. And **`VF4_TEST_LOBBY=... tools/linux/room.sh PACKAGE.tar.gz ROMS OUT
    [IMAGE] [PLATFORM]`** on each Linux package: it makes a room, the Mac's build enters, two matches in step.
+   And **`tools/linux/overlay-check.sh PACKAGE.tar.gz ROMS OUT IMAGE`** on the ARM64 one, with its `canary`: Customize
+   with a Vulkan overlay on that knows one device alone.
 3g. **`VF4_TEST_LOBBY=... tools/mac/room-solo.sh ROMS OUT`**, and again with `canary`: a room's holder alone at the
    table gets their own game back at the game's rate, twice (before a first match and after one), and each
    challenger's match still begins. "ROOM SOLO PASSED" and the canary failing. And

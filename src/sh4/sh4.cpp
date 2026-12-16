@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -17,7 +18,8 @@
 #define SH4_HOST_ARM64 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #define SH4_HOST_X64 1
-#include <xmmintrin.h>
+#include <immintrin.h>
+#include "fused.h"
 #endif
 
 namespace sh4 {
@@ -906,8 +908,47 @@ void fpu_ftrv(State &s, u32 n)
 		s.fr[v + i] = dn((float)r[i]);
 }
 
-// Reference: fused (std::fma)
-void fpu_fmac(State &s, u32 n, u32 m) { s.fr[n] = dn(std::fma(s.fr[0], s.fr[m], s.fr[n])); }
+// Reference: fused. x86-64's own, not std::fma: that's the system's C library, and Windows', on a CPU with no FMA3
+// (Intel's before 2013, and Pentiums and Celerons long after), leaves denormal inputs as they are though the mode set
+// above flushes them. One bit off in the game's RAM, so that PC was out of step with every other from a match's first
+// frame, watching or playing (issue 12; shown on a real Windows, 16 Dec: docs/HANDOVER.md). It was slow there too.
+// So: the CPU's instruction where it has one, and the same bits worked out where it hasn't.
+namespace {
+#if SH4_HOST_X64
+__attribute__((target("fma"))) float fused_cpu(float a, float b, float c)
+{
+	return _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(a), _mm_set_ss(b), _mm_set_ss(c)));
+}
+float fused_soft(float a, float b, float c) { return fused_by_hand(a, b, c); }
+// (VF4_TEST_FUSED: "soft" the one worked out, whatever the CPU)
+float (*const fused)(float, float, float) = [] {
+	const char *t = getenv("VF4_TEST_FUSED");
+	__builtin_cpu_init();
+	return __builtin_cpu_supports("fma") && !(t && !strcmp(t, "soft")) ? fused_cpu : fused_soft;
+}();
+#elif defined(__aarch64__)
+// (VF4_TEST_FUSED=windows: as Windows' library without FMA3 did it, the denormals not flushed going in: a check's canary)
+const bool fused_windows = [] { const char *t = getenv("VF4_TEST_FUSED"); return t && !strcmp(t, "windows"); }();
+__attribute__((noinline)) float fused_as_windows(float a, float b, float c)
+{
+	u64 was;
+	asm volatile("mrs %0, fpcr" : "=r"(was));
+	asm volatile("msr fpcr, %0" : : "r"(was & ~(1ull << 24)));
+	float r;
+	asm volatile("fmadd %s0, %s1, %s2, %s3" : "=w"(r) : "w"(a), "w"(b), "w"(c));
+	asm volatile("msr fpcr, %0" : : "r"(was));
+	u32 u;
+	memcpy(&u, &r, 4);
+	if ((was >> 24 & 1) && !(u & 0x7F800000)) u &= 0x80000000;   // (the result still flushed)
+	return bitsf(u);
+}
+float fused(float a, float b, float c) { return fused_windows ? fused_as_windows(a, b, c) : std::fma(a, b, c); }
+#else
+float fused(float a, float b, float c) { return std::fma(a, b, c); }
+#endif
+} // namespace
+
+void fpu_fmac(State &s, u32 n, u32 m) { s.fr[n] = dn(fused(s.fr[0], s.fr[m], s.fr[n])); }
 
 void Cpu::op_fpu(u16 op)
 {

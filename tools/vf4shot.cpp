@@ -291,6 +291,10 @@ int main(int argc, char **argv)
 	rend.hide_2d_all = rend.hide_2d && atoi(getenv("VF4SHOT_NO_HUD")) == 2;   // (=2: the big calls, Round 1, K.O., too)
 	if (ws && shape == SHAPE_4_3) shape = SHAPE_16_9;
 	rend.shape = ws && !getenv("VF4_VIEW43") ? shape : SHAPE_4_3;
+	// VF4SHOT_VIEW=X,Y,Z: every picture seen with the camera moved so far from the game's (view space, VF4's units about a
+	// meter), as the free camera's: a close look at a face or a long hair
+	if (const char *vw = getenv("VF4SHOT_VIEW"))
+		if (float x, y, z; sscanf(vw, "%f,%f,%f", &x, &y, &z) == 3) rend.free_view.on = true, rend.free_view.m[12] = -x, rend.free_view.m[13] = -y, rend.free_view.m[14] = -z;
 	rend.scale = scale;
 	if (const char *aa = getenv("VF4_AA")) rend.aa = atoi(aa);   // (VF4_AA=2 or 3: --sdlgpu's antialiasing)
 	rend.gpu = metal;
@@ -602,7 +606,10 @@ int main(int argc, char **argv)
 					// (and a hash of the sample's first 512 bytes: the same sound at another address, another stage's bank)
 					uint32_t h = 2166136261u;
 					for (u32 b = 0; b < 512; b++) h = (h ^ board.aram[(sa + b) & (board.aram.size() - 1)]) * 16777619u;
-					fprintf(stderr, "keyon %u ch %d sa %06X h %08X\n", field, n, sa, h);
+					// (its level (TL: 0 the loudest), what it sends straight out (0-F, 0 none) and to the effects, its pan, its filter)
+					auto r = [&](uint32_t o) { return board.aica.sound.channel_reg(n, o); };
+					fprintf(stderr, "keyon %u ch %d sa %06X h %08X fmt %u pitch %04X tl %02X out %X fx %X pan %02X lpf %s q %u flv %04X %04X len %u\n", field, n, sa, h,
+					        (r(0) >> 7) & 3, r(0x18), r(0x28) >> 8, (r(0x24) >> 8) & 15, (r(0x20) >> 4) & 15, r(0x24) & 31, r(0x28) & 0x20 ? "off" : "on", r(0x28) & 31, r(0x2C), r(0x30), r(0xC));
 				}
 				last_on[n] = on, last_sa[n] = sa;
 			}
@@ -832,7 +839,7 @@ int main(int argc, char **argv)
 				cards[0].comment = all.substr(0, all.find(';'));
 				cards[1].comment = all.find(';') == std::string::npos ? "" : all.substr(all.find(';') + 1);
 			}
-			vf4_cards_patch(board, cards);
+			vf4_cards_patch(board, cards, getenv("VF4_CARD_JP") == nullptr);   // (VF4_CARD_JP=1: the first VF4's panel in its own words)
 			// VF4_CARD_TEXT=1: the card screens' small text in English (vf4_card_text); =FIELD,0: turned off again at FIELD;
 			// =+FIELD: turned on at FIELD
 			if (const char *ct = getenv("VF4_CARD_TEXT"))
@@ -893,6 +900,8 @@ int main(int argc, char **argv)
 				}
 		}
 		vf4_region_patch(board);
+		// VF4SHOT_JAPANESE=1: as the player's with a Japanese menu, the challenger's prompt in Japanese
+		if (static const bool ja = getenv("VF4SHOT_JAPANESE") != nullptr; ja) vf4_challenger_prompt_patch(board, true);
 		// VF4_CHLG_TEXT=1: Challenge mode's text in English (vf4_challenge_text, as Display > Card text has it offline)
 		if (getenv("VF4_CHLG_TEXT")) { static Vf4ChallengeText chlg; vf4_challenge_text(board, chlg, true); }
 		if (ws && !getenv("VF4_NO_WS_PATCH"))

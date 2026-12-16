@@ -477,6 +477,7 @@ bool Online::try_again(const OnlineSettings &s, tr::line &error)
 		w.rule_max = started_with.rule_max;
 		w.rule_ranking = started_with.rule_ranking;
 		w.rule_time = started_with.rule_time;
+		w.rule_four3 = started_with.rule_four3;
 		return room2_create(w, error);
 	}
 	case Try::room2_enter: { const std::string c = r2_tried; return room2_enter(s, c, error); }
@@ -1224,6 +1225,12 @@ bool Online::watch_catching() const
 {
 	return spec && spec->state() == vfnet::watch::Spectator::State::catching_up && spec->total() > 0 && !watch_ended();
 }
+
+int Online::watch_spare() const
+{
+	return spec && watch_shown ? int(spec->have()) - int(spec->frame()) - int(spec->buffer_ms() * 60 / 1000) : 0;
+}
+uint32_t Online::watch_at() const { return spec ? spec->frame() : 0; }
 
 int Online::watch_progress() const
 {
@@ -2211,6 +2218,7 @@ void Online::stop_activity(bool said, uint8_t quit_reason)
 	adapter.room_dural_off = false;
 	adapter.own_ranking = 2;   // (and its ranking matches: the game's own elsewhere)
 	adapter.own_round_time = 45;   // (and its round time: 45 s elsewhere)
+	adapter.own_four3 = false;     // (and its picture shape: the wider of the two's elsewhere)
 	adapter.sent_extra.clear(), adapter.sent_shape = -1;   // (the last handshake's, its session's only)
 	listed_as.clear();
 	if (room && ph != Phase::playing && st == Step::connecting) log_line("stopped while connecting: " + room->report(mask));
@@ -2779,7 +2787,7 @@ bool Online::step(uint16_t input)
 					}
 				}
 				input = steer;
-			} else if (to && !(sel_playing && sel_fired) && naomi2::vf4_fight_phase(board) <= 3) input = 0;   // (not on the fighters yet: nothing of theirs;
+			} else if (to && !(sel_playing && sel_fired) && vf4net::select_phase(board) <= 3) input = 0;   // (not on the fighters yet: nothing of theirs;
 			// past them (a stage select), theirs: a play-on's winner, who doesn't pick, is never on them, 9 Dec)
 			// (the winner's fighter picked for them: their own controls back for the rest of the select, 3 Dec. After a
 			// reset the game sometimes gives the winner the stage select, and they sat with no control till its timer ran
@@ -3040,7 +3048,7 @@ bool Online::connection(game_menu::net_cells &c, bool detailed) const
 namespace online_menu {
 
 // (Create room's rules list: this many rows at most shown, each this high (screen.rcss .crow); more scroll in its box)
-constexpr int CREATE_RULES_SHOWN = 6, CREATE_ROW_DP = 44;
+constexpr int CREATE_RULES_SHOWN = 7, CREATE_ROW_DP = 42;
 bool room2_start_on_leave = false;
 std::function<void()> open_card;
 int test_create_extra = 0;   // (menutest: this many made-up rule rows more on Create room's form, its list past its column)
@@ -3514,6 +3522,8 @@ static int room2_next_max(int now, int d)
 // scrolls (more rules to come), the help strip and CREATE where they are
 // (a room's ranking matches as Room settings and Create room show them)
 std::string ranking_name(int v) { return std::string(v == 0 ? tr::ROOM2_RANKING_OFF : v == 1 ? tr::ROOM2_RANKING_UP : tr::ROOM2_RANKING_ALWAYS); }
+// (and its picture shape: 4:3 for both players, or each player's own)
+std::string room_shape_name(bool four3) { return four3 ? std::string("4:3") : std::string(tr::ROOM2_SHAPE_ANY); }
 // (and its round time: 30, 45, 60 s, Left / Right one step, round again)
 std::string time_name(int v) { return tr::fill(tr::N_SECONDS, { { "n", std::to_string(v) } }); }
 int next_time(int v, int d) { return v == 30 ? (d < 0 ? 60 : 45) : v == 60 ? (d < 0 ? 45 : 30) : (d < 0 ? 30 : 60); }
@@ -3522,10 +3532,10 @@ menu_page create_room_page(Online &o, OnlineSettings &s, game_menu &menu, std::f
 	menu_page p{ tr::P_CREATE_ROOM, "", {} };
 	auto problem = std::make_shared<std::string>();
 	const bool listing = o.rooms_state() != 3;   // (no Rooms at the lobby: nothing to be listed in, not offered)
-	struct rules_now { bool change = false, side = false, dural = false, stage = true; int max = 0, ranking = 2, time = 45; std::vector<bool> extra; };
+	struct rules_now { bool change = false, side = false, dural = false, stage = true, four3 = false; int max = 0, ranking = 2, time = 45; std::vector<bool> extra; };
 	auto r = std::make_shared<rules_now>();
 	// (the rules the player last made a room with, kept with their settings: the owner, 28 Nov (none kept before))
-	r->change = s.rule_change; r->side = s.rule_side; r->dural = s.rule_dural; r->stage = s.rule_stage; r->max = s.rule_max; r->ranking = s.rule_ranking; r->time = s.rule_time;
+	r->change = s.rule_change; r->side = s.rule_side; r->dural = s.rule_dural; r->stage = s.rule_stage; r->max = s.rule_max; r->ranking = s.rule_ranking; r->time = s.rule_time; r->four3 = s.rule_four3;
 	r->extra.assign(size_t(std::max(0, test_create_extra)), false);
 	auto onoff = [](bool v) { return std::string(v ? tr::ON : tr::OFF); };
 	const int name = 0, listed = listing ? 1 : -1;
@@ -3543,6 +3553,7 @@ menu_page create_room_page(Online &o, OnlineSettings &s, game_menu &menu, std::f
 	p.items.push_back({ tr::ROOM2_RULE_CHANGE, tr::ROOM2_RULE_CHANGE_HELP, [r, onoff] { return onoff(r->change); }, [r](int) { r->change = !r->change; } });
 	p.items.push_back({ tr::ROOM2_RULE_RANKING, tr::ROOM2_RULE_RANKING_HELP, [r] { return ranking_name(r->ranking); }, [r](int d) { r->ranking = (r->ranking + (d < 0 ? 2 : 1)) % 3; } });
 	p.items.push_back({ tr::ROOM2_RULE_TIME, tr::ROOM2_RULE_TIME_HELP, [r] { return time_name(r->time); }, [r](int d) { r->time = next_time(r->time, d); } });
+	p.items.push_back({ tr::ROOM2_RULE_SHAPE, tr::ROOM2_RULE_SHAPE_HELP, [r] { return room_shape_name(r->four3); }, [r](int) { r->four3 = !r->four3; } });
 	for (size_t i = 0; i < r->extra.size(); i++)   // (tests: made-up rules, a list longer than its column)
 		p.items.push_back({ "TEST RULE " + std::to_string(i + 1), "A made-up rule (menutest).", [r, i, onoff] { return onoff(r->extra[i]); }, [r, i](int) { r->extra[i] = !r->extra[i]; } });
 	const int go = int(p.items.size());
@@ -3550,7 +3561,7 @@ menu_page create_room_page(Online &o, OnlineSettings &s, game_menu &menu, std::f
 		if (s.room_name.empty()) s.room_name = room_name_of(s);
 		// (the form's rules kept as this player's, the next room's to start with: its name and Listed are already)
 		s.rule_change = r->change;
-		s.rule_side = r->side; s.rule_dural = r->dural; s.rule_stage = r->stage; s.rule_max = r->max; s.rule_ranking = r->ranking; s.rule_time = r->time;
+		s.rule_side = r->side; s.rule_dural = r->dural; s.rule_stage = r->stage; s.rule_max = r->max; s.rule_ranking = r->ranking; s.rule_time = r->time; s.rule_four3 = r->four3;
 		changed();
 		OnlineSettings with = s;
 		tr::line err;
@@ -3627,10 +3638,10 @@ menu_page room2_settings_page(Online &o, OnlineSettings &s, game_menu &menu, std
 		[&o, put](int) { if (RoomMember *m = const_cast<RoomMember *>(o.room2())) { m->listed = !m->listed; put(); } } });
 	// (the room's rules as the lobby has them (as made till its first word; a lobby without them: this player's saved
 	// ones); each change the room's with that one changed, to the lobby at once (sent again if it fails; one it refuses, or given up: the lobby's own shown again, online_room.cpp). Random and custom fighters not shown till Customize comes: nothing plays it yet)
-	struct ruled { bool side, dural, stage; int max; bool change; int ranking, time; };
+	struct ruled { bool side, dural, stage; int max; bool change; int ranking, time; bool four3; };
 	auto now = [&o, &s] {
 		const RoomMember *m = o.room2();
-		return m && m->has_rules ? ruled{ m->rule_side, m->rule_dural, m->rule_stage, m->rule_max, m->rule_change, m->rule_ranking, m->rule_time } : ruled{ s.rule_side, s.rule_dural, s.rule_stage, s.rule_max, s.rule_change, s.rule_ranking, s.rule_time };
+		return m && m->has_rules ? ruled{ m->rule_side, m->rule_dural, m->rule_stage, m->rule_max, m->rule_change, m->rule_ranking, m->rule_time, m->rule_four3 } : ruled{ s.rule_side, s.rule_dural, s.rule_stage, s.rule_max, s.rule_change, s.rule_ranking, s.rule_time, s.rule_four3 };
 	};
 	auto rules = [&o, &s, now](const std::function<void(ruled &)> &f) {
 		ruled r = now();
@@ -3638,7 +3649,7 @@ menu_page room2_settings_page(Online &o, OnlineSettings &s, game_menu &menu, std
 		r.side = false;   // (Winner may change side: taken out, always off)
 		OnlineSettings with = s;   // (the room's, never kept as this player's: Create room starts at the defaults)
 		with.rule_change = r.change;
-		with.rule_side = r.side; with.rule_dural = r.dural; with.rule_stage = r.stage; with.rule_max = r.max; with.rule_ranking = r.ranking; with.rule_time = r.time;
+		with.rule_side = r.side; with.rule_dural = r.dural; with.rule_stage = r.stage; with.rule_max = r.max; with.rule_ranking = r.ranking; with.rule_time = r.time; with.rule_four3 = r.four3;
 		o.room2_rules(with);
 	};
 	auto onoff = [](bool v) { return std::string(v ? tr::ON : tr::OFF); };
@@ -3656,6 +3667,7 @@ menu_page room2_settings_page(Online &o, OnlineSettings &s, game_menu &menu, std
 	p.items.push_back({ tr::ROOM2_RULE_CHANGE, tr::ROOM2_RULE_CHANGE_HELP, [now, onoff] { return onoff(now().change); }, [rules](int) { rules([](ruled &r) { r.change = !r.change; }); } });
 	p.items.push_back({ tr::ROOM2_RULE_RANKING, tr::ROOM2_RULE_RANKING_HELP, [now] { return ranking_name(now().ranking); }, [rules](int d) { rules([d](ruled &r) { r.ranking = (r.ranking + (d < 0 ? 2 : 1)) % 3; }); } });
 	p.items.push_back({ tr::ROOM2_RULE_TIME, tr::ROOM2_RULE_TIME_HELP, [now] { return time_name(now().time); }, [rules](int d) { rules([d](ruled &r) { r.time = next_time(r.time, d); }); } });
+	p.items.push_back({ tr::ROOM2_RULE_SHAPE, tr::ROOM2_RULE_SHAPE_HELP, [now] { return room_shape_name(now().four3); }, [rules](int) { rules([](ruled &r) { r.four3 = !r.four3; }); } });
 	p.items.push_back({ tr::ROOM2_CLOSE_ROOM, tr::ROOM2_CLOSE_HELP, {}, {}, [&o, &s, &menu, changed] {
 		o.room2_close();
 		while (menu.depth() > 1 && menu.top_name() != tr::P_ONLINE.c_str()) menu.pop();

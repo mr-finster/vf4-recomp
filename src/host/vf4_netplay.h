@@ -28,7 +28,9 @@ namespace vf4net {
 // with Card text on, so not 30's)
 // (32, rc6, the owner's yes on 15 Dec: Evolution's cards never "few plays left" (EVO_NEVER_FEW), and what else rc6
 // changes in what both sides run: the cursor's sound with a card)
-inline constexpr const char *NET_VERSION = "vf4-online-32";
+// (33, rc7, the owner's yes on 16 Dec: the first VF4's own card panels online, their copy of each player's record in the
+// game's memory; and a room's Picture shape 4:3, which an older build's guest would widen)
+inline constexpr const char *NET_VERSION = "vf4-online-33";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back
@@ -43,6 +45,7 @@ constexpr uint16_t GUARD = 1, KICK = 2, PUNCH = 4, BUTTONS = 7, STICK_RIGHT = 8,
 // (each player at the keys, vf4_fight_read's: set at their Start, the loser's cleared at the deciding KO). Bit 0
 // player 1, bit 1 player 2
 bool in_select(const naomi2::Board &board);
+uint32_t select_phase(const naomi2::Board &board);   // (the select's own phase, 3 while the fighters are picked; not on it, past them)
 uint8_t joined(const naomi2::Board &board);
 
 // The score between the two players, read from the game's own RAM after each frame (vf4_fight_read): each player's
@@ -104,9 +107,10 @@ public:
 	explicit Adapter(naomi2::Board &board) : board(board) {}
 
 	// The host's starting blob: its EEPROM and battery RAM, and its picture shape
-	// (eeprom, sram: the EEPROM and battery RAM to send, if not the board's own)
+	// (eeprom, sram: the EEPROM and battery RAM to send, if not the board's own; four3: 4:3 for both players whatever
+	// either chose, a room's rule)
 	static std::vector<uint8_t> make_blob(const naomi2::Board &board, int shape, int dural = 0, bool red_face = true, int stage_select = -1, bool card_text = false, int card_lang = 0, int ranking = 2, int round_time = 45,
-	                                      const uint8_t *eeprom = nullptr, const uint8_t *sram = nullptr);
+	                                      const uint8_t *eeprom = nullptr, const uint8_t *sram = nullptr, bool four3 = false);
 
 	bool begin(const std::vector<uint8_t> &blob) override;
 	void save(std::vector<uint8_t> &state) override;
@@ -116,6 +120,11 @@ public:
 	// the two sides' desync check disagrees, as a real desync's would; the game itself the same)
 	size_t hash_skip() const override { return naomi2::Board::STATE_HEADER + (test_desync_from && frame >= test_desync_from ? 1 : 0); }
 	uint32_t test_desync_from = 0;
+	// (a watcher's: before each frame with its inputs, and after it: the second board its wider picture's made on,
+	// wide_view.h; and that board's own adapter made the match's, but for the shape: its saved state loaded next)
+	std::function<void(const uint16_t input[2], bool resim)> wide_before;
+	std::function<void()> wide_after;
+	void follow(const Adapter &match, int own);
 	std::function<void(uint32_t f)> after_frame;   // (each frame as it runs, a guess or again: its number; the board as it left it)
 
 	// The host's: after the board's reset at begin, a recompiler made afresh for it (its record of the game's start
@@ -139,6 +148,7 @@ public:
 	bool own_card_text = false;      // (and Display > Card text: on, the host's for both, with the cards)
 	int own_card_lang = 0;           // (its language: vf4_card_text's, the menu's)
 	int own_ranking = 2;             // (a room's ranking matches: vf4_ranking_patch's mode, the host's for both)
+	bool own_four3 = false;          // (a Rooms 2 room's Picture shape 4:3: both play it, the host's for both)
 	int own_round_time = 45;         // (a round's seconds online, 30, 45 or 60: a Rooms 2 room's rule, else 45; the host's for both)
 	// (a Rooms 2 room's table, the host's (Online::room_session, before host_blob): the side holding its run of wins, 0
 	// player 1, 1 player 2, -1 none; and the run. The match starts with the game's own CHAMPION n WIN(S) at it, set
@@ -207,7 +217,7 @@ public:
 	// A match's blob as it's played, for its watchers: the shape the two sides play in it (the host's own may not be:
 	// 4:3 when the guest chose another), so a watcher plays the same
 	std::vector<uint8_t> played_blob(std::vector<uint8_t> blob) const;
-	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking, own_round_time, own_eeprom, own_sram); }
+	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking, own_round_time, own_eeprom, own_sram, own_four3); }
 	// (the player's own EEPROM and battery RAM while the board has a match's (a room's next session): the blob's from
 	// these, never as the last match left the board's, whose battery RAM the game writes in a versus (its records):
 	// a room's every session then missed the kept boot, 10 Dec)

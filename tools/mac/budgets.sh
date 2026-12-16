@@ -6,7 +6,7 @@
 #
 #   tools/mac/budgets.sh ROMS OUT
 #
-#   1. Customize's memory given back (tools/mac/customize-memory.sh: under 3 GB after, its canary over 4.5 GB);
+#   1. Customize's memory given back (tools/mac/customize-memory.sh: under 2.4 GB after, its canary over 2.9 GB);
 #   2. each version's level at the player's setting, 30 s of a fight: -15 LUFS, 1.5 either way (needs ffmpeg);
 #   3. a frame of the rollback stress (vf4net --stress: two boards, every frame run again and compared), timed as
 #      the 900 frames between a run of 300 and one of 1200: STEP_MS at most (32; 24.9 on an M4, 13 Dec);

@@ -77,7 +77,7 @@ void light(inout vec4 base, inout vec4 offs, vec3 pos, vec3 n, int b, float glos
 			}
 			if (at.z != 1.0 || at.w != 0.0)
 			{
-				float cc = 1.0 - max(0.0, dot(ldir, dr.xyz));
+				float cc = 1.0 - dot(ldir, dr.xyz);   // (past 90 degrees too: elan_geom.cpp, light_vertex)
 				lc *= clamp(cc * at.w + at.z, 0.0, 1.0);
 			}
 		}

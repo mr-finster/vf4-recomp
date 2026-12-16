@@ -226,7 +226,10 @@ __attribute__((noinline)) void light_vertex(const N2Model &m, float *base, float
 			}
 			if (L.ang_a != 1 || L.ang_b != 0)
 			{
-				float c = 1 - std::max(0.f, dot(ldir, L.dir));
+				// (past 90 degrees too, c to 2: the first VF4's dojo has a lamp in its sunny rounds, 5.28 - 3.09 c, aimed up,
+				// dark in the 45 degrees under it and full from 67 on. Held at 1 there, as the reference has it, it lit the
+				// floor under it as well, near white where the arcade's is wood (GitHub issue 22, 16 Dec))
+				float c = 1 - dot(ldir, L.dir);
 				float k = clamp01(c * L.ang_b + L.ang_a);
 				lc[0] *= k; lc[1] *= k; lc[2] *= k;
 			}
@@ -697,6 +700,7 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 		const float vx = mv[0] * x + mv[4] * y + mv[8] * z + mv[12], vz = mv[2] * x + mv[6] * y + mv[10] * z + mv[14];
 		const float size = std::max(mx[0] - mn[0], std::max(mx[1] - mn[1], mx[2] - mn[2]));
 		if (size < hide.r && (vx - hide.x) * (vx - hide.x) + (vz - hide.z) * (vz - hide.z) < hide.r * hide.r) return;   // (a body's parts: the floor's pieces are bigger)
+		if (hide.alone && (size > 2.2f || (vx - hide.x1) * (vx - hide.x1) + (vz - hide.z1) * (vz - hide.z1) > 1.3f * 1.3f)) return;
 	}
 	if (flags == 0x02 || flags == 0x0A)
 	{
