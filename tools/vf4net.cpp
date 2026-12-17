@@ -19,6 +19,7 @@
 #include "../src/naomi2/board.h"
 #include "../src/naomi2/romset.h"
 #include "../src/host/vf4_netplay.h"
+#include "../src/host/unlocks.h"
 #include "../src/net/link.h"
 #include "../src/net/session.h"
 #include "../src/rec/sh4_rec.h"
@@ -418,7 +419,9 @@ int main(int argc, char **argv)
 			c.emblem = k ? 29 : 12;
 			c.follow = true;
 			c.titles[0].level[0] = 3;
-			for (int f = 0; f < VF4_FIGHTERS; f++) sd->adapter->own_records[size_t(f)] = {k ? 4 : 12, 10 + f, 3};
+			for (int f = 0; f < VF4_FIGHTERS; f++) sd->adapter->own_records[size_t(f)] = {k ? 4 : 12, 40 + f, 3, false, getenv("VF4NET_NO_POINTS") ? -1 : unlocks::rank_start(k ? 5 : 13) - (getenv("VF4NET_TWO_WINS") && !k ? 4 : 2)};
+			// (player 1 one win from the next rank, VF4NET_TWO_WINS=1 two, as a rank up in the middle of a session is (a tester's, 17 Dec);
+			// VF4NET_NO_POINTS=1: no points sent, the card's rank as the match connected, as before)
 			k++;
 		}
 		ia.extra = A.adapter->own_extra();
@@ -575,6 +578,10 @@ int main(int argc, char **argv)
 					if (now.fighters[size_t(f)].wins != was.fighters[size_t(f)].wins || now.fighters[size_t(f)].losses != was.fighters[size_t(f)].losses)
 						printf(" fighter %d +%d won +%d lost", f, now.fighters[size_t(f)].wins - was.fighters[size_t(f)].wins, now.fighters[size_t(f)].losses - was.fighters[size_t(f)].losses);
 				printf("\n");
+				for (int f = 0; f < VF4_FIGHTERS; f++)
+					if (now.fighters[size_t(f)].points != was.fighters[size_t(f)].points)
+						printf("rank %s player %d: fighter %d, %d points to %d, rank %d to %d\n", sd ? "guest" : "host", p + 1, f, was.fighters[size_t(f)].points,
+						       now.fighters[size_t(f)].points, was.fighters[size_t(f)].level, now.fighters[size_t(f)].level);
 			}
 		if (guest_shape >= 0) printf("shape played: host %d, guest %d (shapes.h)\n", A.adapter->shape, B.adapter->shape);
 	if (getenv("VF4NET_CHAMP"))   // (the game's CHAMPION count and side, as each side has it: both alike)
@@ -596,6 +603,13 @@ int main(int argc, char **argv)
 			for (int p = 0; p < 2; p++)
 				if (ad.cards[p].on && !(bd.maple.card[p].inserted && bd.maple.card[p].locked)) cards_bad = true;
 		}
+	if (getenv("VF4NET_CARDS") && memcmp(&A.board->cart.rom[0x134], "BHX", 4) == 0)   // (Final Tuned: the game's own copy of each card, what its panels show)
+		for (int sd = 0; sd < 2; sd++)
+			for (int p = 0; p < 2; p++)
+			{
+				const uint8_t *img = (sd ? B : A).board->ram.data() + 0x37E8B4 + 0x68 * p;
+				printf("the game's card, %s player %d: fighter %d rank %d, %d-%d\n", sd ? "guest" : "host", p + 1, img[3] & 15, img[4], img[6] | img[7] << 8, img[8] | img[9] << 8);
+			}
 	if (cards_bad) printf("FAIL: the game didn't take the cards (a card that's on isn't in its reader and held, or the match has none)\n");
 	return cards_bad || sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync ? 1 : 0;
 }

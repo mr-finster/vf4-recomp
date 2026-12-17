@@ -192,6 +192,13 @@ bool Adapter::game_loaded() const
 	return off + n <= rom.size() && ram + n <= board.ram.size() && memcmp(&board.ram[ram], &rom[off], n) == 0;
 }
 
+// A card's rank from its points, and whether one more win against a person takes it up (card_of's, vf4play.cpp)
+static void rank_card(naomi2::Vf4CardFighter &f)
+{
+	f.level = unlocks::rank_of(f.points);
+	f.promote = unlocks::rank_of(f.points + 2) > f.level;
+}
+
 void Adapter::count_match_end()
 {
 	// (as unlocks::Watch: who's at the keys, as whom, at the first round's Ready; the match decided at phase 15. The
@@ -203,10 +210,13 @@ void Adapter::count_match_end()
 		end_in = f.human[0] || f.human[1];
 		for (int p = 0; p < 2; p++) end_who[p] = int8_t(f.human[p] ? f.fighter[p] : -1);
 	}
+	end_ranked = end_ranked || naomi2::vf4_ranking_now(board);
 	const bool ended = f.phase == 15 && end_phase != 15 && end_in;
 	end_phase = uint8_t(f.phase);
 	if (!ended) return;
 	end_in = false;
+	const bool ranked = ranking >= 2 || end_ranked, two = end_who[0] >= 0 && end_who[1] >= 0;   // (as the player's own progress is scored: vf4play.cpp's net_ranked)
+	end_ranked = false;
 	if (f.rounds[0] == f.rounds[1]) return;   // (a draw)
 	const int winner = f.rounds[0] > f.rounds[1] ? 0 : 1;
 	for (int p = 0; p < 2; p++)
@@ -214,6 +224,11 @@ void Adapter::count_match_end()
 		{
 			naomi2::Vf4CardFighter &cf = cards[p].fighters[size_t(end_who[p])];
 			(winner == p ? cf.wins : cf.losses)++;
+			if (cf.points >= 0)   // (and the rank: the same rule as the profile's own)
+			{
+				cf.points = unlocks::points_after(cf.points, winner == p, two, ranked);
+				rank_card(cf);
+			}
 		}
 }
 
@@ -375,7 +390,7 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 	{
 		const Record &r = records[size_t(f)];
 		if (r.rank < 0 || r.rank >= 36 || r.wins + r.losses <= 0) continue;   // (none, or 0-0: 10th kyu 0-0 on the other side)
-		const std::string e = (first ? "#" : ",#") + base36(f) + base36(r.rank) + base36(r.wins) + "." + base36(r.losses);
+		const std::string e = (first ? "#" : ",#") + base36(f) + base36(r.rank) + base36(r.wins) + "." + base36(r.losses) + (r.points >= 0 ? "." + base36(r.points) : "");
 		// (what doesn't fit: shown as 10th kyu 0-0. To the long extra's end, room kept for "~1": every build of this
 		// version reads it whole, and a profile's name of kana, escaped, takes up to 144 of the first 255)
 		if (s.size() + e.size() > EXTRA_LONG - 8 - 3) break;
@@ -446,7 +461,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 	if (card) *card = {};
 	if (long_ok) *long_ok = false;
 	// (every fighter at 10th kyu 0-0 unless sent; Dural's never is: no progress of hers)
-	if (records) for (Record &r : *records) r = {0, 0, 0};
+	if (records) for (Record &r : *records) r = {0, 0, 0, false, 0};
 	bool edited = false;
 	const size_t bar = extra.find('|');
 	if (bar == std::string::npos) return extra.empty();
@@ -523,11 +538,13 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 		}
 		if (!item.empty() && item[0] == '#')   // (a fighter's record)
 		{
-			const size_t dot = item.find('.');
-			int f, r, w, l;
+			const size_t dot = item.find('.'), dot2 = dot == std::string::npos ? dot : item.find('.', dot + 1);   // (dot2: the rank points after it, vf4-online-34)
+			int f, r, w, l, pt = -1;
+			if (dot2 != std::string::npos && !read36(item.substr(dot2 + 1), pt)) pt = -1;
 			if (records && dot != std::string::npos && dot >= 4 && (f = digit36(item[1])) >= 0 && f < naomi2::VF4_FIGHTERS &&
-			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1), l))
-				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999), !unlocks::plausible(r, w)};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow; one no play could make: edited)
+			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1, dot2 == std::string::npos ? dot2 : dot2 - dot - 1), l))
+				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999), !unlocks::plausible(r, w),
+				                                (pt >= 0 && pt <= 2 * w && unlocks::rank_of(pt) == r) ? pt : -1};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow; one no play could make: edited)
 			continue;
 		}
 		int f = -1;
@@ -535,7 +552,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 		if (looks::read_code(item, f, lk)) looks[size_t(f)] = lk;
 		else ok = false;   // (a code this build can't read: that fighter dressed as made, on both sides alike)
 	}
-	if (records && edited) for (Record &r : *records) r.edited = true;
+	if (records && edited) for (Record &r : *records) r.edited = true, r.points = -1;
 	for (const auto &[f, lb] : costume_b)
 		if (f >= 0 && f < naomi2::VF4_FIGHTERS) looks[size_t(f)].set_costume(1, lb);
 	for (const auto &[f, kv] : own)
@@ -727,6 +744,8 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 		{
 			naomi2::Vf4CardFighter &cf = c.fighters[size_t(f)];
 			cf.level = std::max(0, r[size_t(f)].rank), cf.wins = r[size_t(f)].wins, cf.losses = r[size_t(f)].losses;
+			cf.points = f == 13 ? -1 : r[size_t(f)].points;
+			if (cf.points >= 0) rank_card(cf);
 			if (cf.wins + cf.losses > most) most = cf.wins + cf.losses, c.fighter = f;
 		}
 		any = any || c.on;
@@ -769,10 +788,10 @@ void put_card(std::vector<uint8_t> &o, const naomi2::Vf4Card &c)
 	o.push_back(c.titles_new);
 	put(o, &c.titles_fighter, 4);
 	put_titles(o, c.titles_out);
-	for (const naomi2::Vf4CardFighter &f : c.fighters) put(o, &f.wins, 4), put(o, &f.losses, 4);   // (bumped as matches end)
+	for (const naomi2::Vf4CardFighter &f : c.fighters) put(o, &f.wins, 4), put(o, &f.losses, 4), put(o, &f.points, 4);   // (bumped as matches end; the level and the next win's rank up from the points)
 }
-constexpr size_t CARD_BYTES = 8 + 128 + 2 + 4 + 4 + 0xAC + TITLES_BYTES * naomi2::VF4_FIGHTERS + 1 + 4 + TITLES_BYTES + 8 * naomi2::VF4_FIGHTERS;
-constexpr size_t END_BYTES = 4;   // (Adapter's end_phase, end_in, end_who)
+constexpr size_t CARD_BYTES = 8 + 128 + 2 + 4 + 4 + 0xAC + TITLES_BYTES * naomi2::VF4_FIGHTERS + 1 + 4 + TITLES_BYTES + 12 * naomi2::VF4_FIGHTERS;
+constexpr size_t END_BYTES = 5;   // (Adapter's end_phase, end_in, end_who, end_ranked)
 constexpr size_t TAIL = 9;        // (a state's end: the own colours' count, the frame, champ_done)
 void get_card(const uint8_t *p, naomi2::Vf4Card &c)
 {
@@ -786,7 +805,11 @@ void get_card(const uint8_t *p, naomi2::Vf4Card &c)
 	c.titles_new = p[0], p += 1;
 	memcpy(&c.titles_fighter, p, 4), p += 4;
 	get_titles(p, c.titles_out);
-	for (naomi2::Vf4CardFighter &f : c.fighters) memcpy(&f.wins, p, 4), memcpy(&f.losses, p + 4, 4), p += 8;
+	for (naomi2::Vf4CardFighter &f : c.fighters)
+	{
+		memcpy(&f.wins, p, 4), memcpy(&f.losses, p + 4, 4), memcpy(&f.points, p + 8, 4), p += 12;
+		if (f.points >= 0) rank_card(f);
+	}
 }
 } // namespace
 
@@ -903,7 +926,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	// (and the cards' W/L watch (count_match_end), part of each state the match hashes: from nothing, as on every side.
 	// Left as the last match ended it (phase 15, its fighters), a room's player who'd just played started the next match
 	// unlike a newcomer or a watcher, and the two went out of step at frame 0, 9 Dec)
-	end_phase = 0, end_in = false, end_who[0] = end_who[1] = -1;
+	end_phase = 0, end_in = false, end_ranked = false, end_who[0] = end_who[1] = -1;
 	board.colour_saved.clear();   // (nothing of an offline game's own colours carried in)
 	if (settle) settle();
 	if (on_begin) on_begin();
@@ -1004,7 +1027,7 @@ void Adapter::save(std::vector<uint8_t> &state)
 {
 	board.save_state(state);
 	if (cards_on) for (const naomi2::Vf4Card &c : cards) put_card(state, c);   // (the cards' own, after the board's)
-	if (cards_on) state.push_back(end_phase), state.push_back(end_in), state.push_back(uint8_t(end_who[0])), state.push_back(uint8_t(end_who[1]));
+	if (cards_on) state.push_back(end_phase), state.push_back(end_in), state.push_back(uint8_t(end_who[0])), state.push_back(uint8_t(end_who[1])), state.push_back(end_ranked);
 	// (own colours' words as they were (Board::colour_saved): what the colours put back and test by, so a rollback
 	// has them as they were then; then how many, then the frame)
 	for (const auto &[a, w] : board.colour_saved)
@@ -1043,7 +1066,7 @@ bool Adapter::load(const std::vector<uint8_t> &state)
 	if (cards_on)
 	{
 		const uint8_t *e = state.data() + board_n + 2 * CARD_BYTES;
-		end_phase = e[0], end_in = e[1] != 0, end_who[0] = int8_t(e[2]), end_who[1] = int8_t(e[3]);
+		end_phase = e[0], end_in = e[1] != 0, end_who[0] = int8_t(e[2]), end_who[1] = int8_t(e[3]), end_ranked = e[4] != 0;
 	}
 	return board.load_state(state.data(), board_n);
 }

@@ -18,7 +18,7 @@ cat > "$OUT/layer/overlay.json" <<J
  "disable_environment": {"NO_TEST_OVERLAY": "1"}}}
 J
 X="VF4PLAY_TEST_NO_LAYERS=1"; [ "$MODE" = canary ] && X="X=1"; L="VK_ADD_IMPLICIT_LAYER_PATH=/l"; [ "$MODE" = none ] && L="Y=1"
-K="Escape@30000,Down@30400,Down@30700,Down@31000,Down@31300,Return@31800,Down@32400,Down@32700,Down@33000,Down@33300,Escape@60000,Escape@61000"
+K="Escape@30000,Down@30400,Down@30700,Down@31000,Down@31300,Return@31800,Down@32400,Down@32700,Down@33000,Down@33300,Return@33600,Escape@60000,Escape@61000"
 docker run --rm --platform linux/arm64 --entrypoint bash -v "$OUT/pkg:/w" -v "$OUT/data:/d" -v "$OUT/layer:/l" -v "$ROMS:/roms:ro" "$IMAGE" -c "
   cc -shared -fPIC -O1 -o /l/overlay.so /l/one-device-overlay.c || exit 9
   cd /w/* && exec timeout 400 env $X $L VK_DRIVER_FILES=\$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy VF4PLAY_NO_DIALOGS=1 VF4PLAY_SIZE=640x480 \

@@ -12,6 +12,7 @@
 #include "looks.h"
 #include "../naomi2/vf4_patch.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstdint>
@@ -42,7 +43,31 @@ struct Fighter
 // could make): shown as EDITED on the card panels, its own and online, till Progress > Reset; kept in the file)
 struct Profile { std::array<Fighter, naomi2::VF4_FIGHTERS> fighters{}; long long money = 0; bool edited = false; };
 
-int rank_of(int points);
+// the points from a rank to the next: 2 for each kyu rank, then 4, 6, ... 20 for the dan ranks and on, 22 ... 42, for
+// the titles (1st dan at 20 points, 10th dan at 128, 強者 at 150, 覇王 at 480)
+inline int step(int rank) { return rank < FIRST_DAN ? 2 : 4 + 2 * (rank - FIRST_DAN); }
+inline int rank_start(int rank)
+{
+	int p = 0;
+	for (int r = 0; r < std::clamp(rank, 0, RANKS - 1); r++) p += step(r);
+	return p;
+}
+inline int rank_of(int points)
+{
+	int r = 0;
+	while (r < RANKS - 1 && points >= rank_start(r + 1)) r++;
+	return r;
+}
+// The rank points after a match (played's rule, the cards' in an online match too: both games count it alike)
+// (from 1st dan on nothing from the computer, won or lost, as at the arcade (GitHub issue 8; the owner, 15 Dec): its
+// wins bring items still)
+inline int points_after(int points, bool won, bool vs_person, bool ranked = true)
+{
+	const int rank = rank_of(points);
+	if (!ranked || (!vs_person && rank >= FIRST_DAN)) return points;
+	if (won) return points + (vs_person ? 2 : 1);
+	return rank >= FIRST_DAN ? std::max(points - 1, rank_start(rank)) : points;
+}
 // A record play could have made: a match won brings 2 rank points at most (against a person), so a rank's start
 // needs half as many wins (here in full, step for step as rank_start's: the online code has it without unlocks.cpp)
 inline bool plausible(int rank, int wins)
@@ -52,7 +77,6 @@ inline bool plausible(int rank, int wins)
 	return rank <= 0 || start <= 2 * (long long)wins;
 }
 inline bool plausible(const Fighter &f) { return f.points <= 2 * f.wins; }
-int rank_start(int rank);          // (the points it begins at: 2 a kyu rank, then 4, 6, ... 20 a dan rank, 22 ... 42 a title)
 std::string rank_name(int rank);   // "3rd kyu", "1st dan", "Warrior" (強者), in the language on now
 // A rank as an unlock card's badge shows it: a kyu or dan rank its number over "KYU" or "DAN" (級, 段; 1st dan 初 in
 // Japanese and Chinese), a title its name (word: true, in smaller type)

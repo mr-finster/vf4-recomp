@@ -201,13 +201,19 @@ $(BIN)/linktest: $(call objs,src/host/links.cpp tools/linktest.cpp)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
+# shadertest: the shaders given to SDL's renderer, their Direct3D 12 inputs named as it names them; no ROM
+$(BIN)/shadertest: tools/shadertest.cpp src/host/crt_colours.h src/naomi2/sdlgpu_shaders.inc
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) -Wno-unused $< -o $@ $(LDLIBS) $(SDL_LIBS)
+
 # The menus' tests, from this tree's sources: langtest (the strings' tables and fonts), datafoldertest, unlocktest,
 # updatetest, linktest; and armcheck --smc (the ARM7's compiled code on code that rewrites itself)
-test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/linktest $(BIN)/armcheck
+test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck
 	$(BIN)/langtest
 	$(BIN)/datafoldertest
 	$(BIN)/unlocktest $(BIN)
 	$(BIN)/updatetest
+	$(BIN)/shadertest
 	$(BIN)/linktest $(BIN)
 	$(BIN)/armcheck --smc
 

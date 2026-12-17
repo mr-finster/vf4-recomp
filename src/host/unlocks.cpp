@@ -18,9 +18,6 @@ using naomi2::Vf4Look;
 using naomi2::VF4_FIGHTERS;
 
 namespace {
-// the points from a rank to the next: 2 for each kyu rank, then 4, 6, ... 20 for the dan ranks and on, 22 ... 42, for
-// the titles (1st dan at 20 points, 10th dan at 128, 強者 at 150, 覇王 at 480)
-int step(int rank) { return rank < FIRST_DAN ? 2 : 4 + 2 * (rank - FIRST_DAN); }
 
 // a number as the language on now writes a rank's: 1st, 1er, 1., 1º, 1-й, or as it is
 std::string ordinal(int n)
@@ -41,13 +38,6 @@ std::string ordinal(int n)
 	}
 }
 } // namespace
-
-int rank_start(int rank)
-{
-	int p = 0;
-	for (int r = 0; r < std::clamp(rank, 0, RANKS - 1); r++) p += step(r);
-	return p;
-}
 
 namespace {
 // unlocks.ini's own check of a profile's lines (fighter, titles, coins, money, edited; as written, in order): a hash of
@@ -71,13 +61,6 @@ int line_profile(const std::string &l)
 	return p >= 0 && p < looks::PROFILES ? p : -1;
 }
 } // namespace
-
-int rank_of(int points)
-{
-	int r = 0;
-	while (r < RANKS - 1 && points >= rank_start(r + 1)) r++;
-	return r;
-}
 
 std::string rank_name(int rank)
 {
@@ -265,19 +248,8 @@ Earned played(Fighter &f, int fighter, bool won, bool vs_person, const std::arra
 	Earned e;
 	e.fighter = fighter;
 	e.rank_was = rank_of(f.points);
-	// (from 1st dan on nothing from the computer, won or lost, as at the arcade (GitHub issue 8; the owner, 15 Dec): its
-	// wins bring items still)
-	if (!vs_person && e.rank_was >= FIRST_DAN) ranked = false;
-	if (won)
-	{
-		f.wins++;
-		if (ranked) f.points += vs_person ? 2 : 1;
-	}
-	else
-	{
-		f.losses++;
-		if (ranked && e.rank_was >= FIRST_DAN) f.points = std::max(f.points - 1, rank_start(e.rank_was));
-	}
+	(won ? f.wins : f.losses)++;
+	f.points = points_after(f.points, won, vs_person, ranked);
 	e.rank_now = rank_of(f.points);
 	// an item for the win, and one for each new rank: from those not earned yet, every one as likely
 	int give = (won ? 1 : 0) + std::max(0, e.rank_now - e.rank_was);

@@ -29,7 +29,7 @@ command -v docker > /dev/null || { echo "CUSTOMIZE CYCLE FAILED: no docker"; exi
 rm -rf "${OUT:?}"; mkdir -p "$OUT/pkg" "$OUT/data"; tar -xzf "$PKG" -C "$OUT/pkg" || { echo "CUSTOMIZE CYCLE FAILED: the package didn't unpack"; exit 1; }
 N=6; TURN=60000; K=""
 for i in $(seq 0 $((N - 1))); do t=$((40000 + i * TURN))
-  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900))"
+  open="Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900)),Return@$((t+4200))"
   case $((i % 3)) in
     0) K="$K,$open,Escape@$((t+9000)),Escape@$((t+10000))";;
     1) K="$K,$open,Escape@$((t+50000)),Escape@$((t+51000))";;

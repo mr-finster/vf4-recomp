@@ -4662,7 +4662,7 @@ int main(int argc, char **argv)
 			for (const unlocks::Fighter &x : unl.profiles[size_t(op)].fighters) edited = edited || !unlocks::plausible(x);
 			online.adapter.own_records[size_t(f)] = f == 13 ? vf4net::Adapter::Record{}
 			                                      : edited ? vf4net::Adapter::Record{0, 0, 0, true}   // (edited: none of it sent, "#!" says why)
-			                                               : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.wins, uf.losses, false};
+			                                               : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.wins, uf.losses, false, uf.points};
 		}
 		{   // (and Final Tuned's card, player 1's, as offline: the game's own card panels online too)
 			std::lock_guard<std::mutex> g(looks_m);
@@ -5682,6 +5682,7 @@ int main(int argc, char **argv)
 			menu.set_banner(press ? std::string(tr::BANNER_PRESS) : wait ? tr::fill(tr::BANNER_WAITING_FOR, {{"name", online.opponent()}}) : "",
 			                wait == 2 ? std::string(tr::BANNER_TO_PRESS_START) : wait == 3 ? std::string(tr::BANNER_FOR_REMATCH)
 			                : wait == 4 ? std::string(tr::BANNER_TO_PRESS_REMATCH) : "", press ? start_button() : "");
+		else if (online.in_room2()) menu.set_banner("");   // (alone at the table, the player's own game on: "... left: you win by forfeit" stayed over it till the next challenger)
 		if (menu.is_open() && online.in_room2()) menu.set_banner("");   // (a Rooms 2 room's banners never over the menu's buttons: its page says the same)
 		// (a Rooms 2 room's next match, seated or watched, on its way: its versus screen, the two at the table as the lobby has
 		// them, held over the last picture till the match is up, how it's going in its line (connecting, catching up), never a
@@ -6523,6 +6524,25 @@ int main(int argc, char **argv)
 		{
 			fprintf(stderr, "online: (test) Leave room\n");
 			online.room2_leave(false);
+		}
+		// (tests: VF4PLAY_ROOM2_AGAIN=S: once left alone at the table by someone played, S seconds there, then Leave room and
+		// Create room again: what one room leaves behind in the next)
+		if (static const char *ag = getenv("VF4PLAY_ROOM2_AGAIN"); ag)
+		{
+			static uint64_t since = 0;
+			static int step = 0;   // (0 nobody played yet, 1 played, 2 left, 3 made again)
+			const RoomMember *m = online.room2();
+			const uint64_t now = SDL_GetTicks();
+			if (step == 0 && m && m->has_a && m->has_b && online.playing()) step = 1;
+			const bool alone = step == 1 && m && !(m->has_a && m->has_b) && !online.playing();
+			if (step == 1 && !alone) since = now;
+			if (alone && now - since > uint64_t(atoi(ag)) * 1000) { fprintf(stderr, "online: (test) Leave room, to make another\n"); online.room2_leave(false); step = 2, since = now; }
+			else if (step == 2 && now - since > 3000)
+			{
+				tr::line err;
+				step = 3;
+				fprintf(stderr, "online: (test) creating another room%s\n", online.room2_create(cfg.online, err) ? "" : (": " + err.en()).c_str());
+			}
 		}
 		// (tests: VF4PLAY_ROOM2_WATCH=1 the room page's WATCH once in its line, its match on: watched from its start)
 		if (static bool test_r2_watch = getenv("VF4PLAY_ROOM2_WATCH") != nullptr; test_r2_watch && online.in_room2() && frame % 60 == 0)

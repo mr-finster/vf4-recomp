@@ -10,7 +10,7 @@
 # crash, a clean quit. Its canary (VF4_TEST_NO_DONE_WAIT=1, not waited for) must end in a crash, both ways.
 set -u
 ROMS=${1:?the roms folder}; OUT=${2:?the output folder}; B="$(cd "$(dirname "$0")/../.." && pwd)/build/bin/vf4play"; bad=0
-K=""; for i in 0 1 2 3 4; do t=$((15000 + i * 14000)); K="$K,Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900)),Escape@$((t+9000)),Escape@$((t+9400))"; done
+K=""; for i in 0 1 2 3 4; do t=$((15000 + i * 14000)); K="$K,Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900)),Return@$((t+4200)),Escape@$((t+9000)),Escape@$((t+9400))"; done
 run() { # name, extra environment; sets CLOSED, QUIT, RC
   local D="$OUT/$1" p i; rm -rf "${D:?}"; mkdir -p "$D"; printf 'roms = %s/\nvolume = 0\nmusic_volume = 0\n' "$ROMS" > "$D/settings.ini"
   (cd "$D" && exec env $2 VF4_TEST_LATE_DONE_MS=200 VF4_DATA="$D" VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy VF4PLAY_SIZE=1280x720 VF4PLAY_TEST_MS=1 VF4PLAY_KEYS="${K#,}" \

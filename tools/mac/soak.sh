@@ -30,7 +30,7 @@ B="$(cd "$(dirname "$0")/../.." && pwd)/build/bin/vf4play"
 rm -rf "$OUT"; mkdir -p "$OUT"; printf 'roms = %s/\n' "$ROMS" > "$OUT/settings.ini"
 N=$(( (MIN * 60 - 60) / 150 )); [ $N -lt 3 ] && N=3
 K=""; for i in $(seq 0 $((N - 1))); do t=$((40000 + i * 150000))
-  K="$K,Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900)),E@$((t+8000)),Right@$((t+12000)),E@$((t+16000)),Down@$((t+20000)),Q@$((t+24000)),Escape@$((t+30000)),Escape@$((t+31000))"; done
+  K="$K,Escape@$t,Down@$((t+400)),Down@$((t+700)),Down@$((t+1000)),Down@$((t+1300)),Return@$((t+1800)),Down@$((t+2400)),Down@$((t+2600)),Down@$((t+2800)),Down@$((t+3000)),Down@$((t+3200)),Down@$((t+3400)),Up@$((t+3700)),Up@$((t+3900)),Return@$((t+4200)),E@$((t+8000)),Right@$((t+12000)),E@$((t+16000)),Down@$((t+20000)),Q@$((t+24000)),Escape@$((t+30000)),Escape@$((t+31000))"; done
 END=$((40 + N * 150 + 20))
 (cd "$OUT" && exec env VF4_DATA="$OUT" VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy VF4PLAY_SIZE=1280x720 VF4PLAY_TEST_MS=1 VF4PLAY_TEST_MEMORY_LINE=1 \
   VF4PLAY_KEYS="${K#,}" "$B" --game "$ROMS/$G.zip" --fields $((END * 60)) > out.txt 2>&1) & P=$!

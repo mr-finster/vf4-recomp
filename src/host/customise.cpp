@@ -94,6 +94,31 @@ int cats_shown(const Host &h) { return h.moves ? CATS : h.hair_eyes ? CATS - 1 :
 // the item list's columns: two, or three for more than 28 (Final Tuned's longest lists, up to 45)
 int list_cols(int n) { return n > 28 ? 3 : 2; }
 
+// An item's name fitted to its place in the list, never cut off (a tester's "Silver Frame Sungla", 17 Dec): as big as the
+// list has it, smaller if it's long, or on two lines where that keeps it bigger. The letters' widths are the menu's font's
+// (Barlow Condensed SemiBold's, thousandths of its size, from the space on)
+double name_width(const std::string &s)
+{
+	static const short W[95] = {200, 269, 306, 606, 434, 772, 581, 152, 279, 279, 361, 439, 199, 325, 211, 386, 450, 274, 425, 426, 459, 428, 429, 392, 434, 423, 252, 218, 439,
+		439, 439, 413, 759, 456, 462, 457, 472, 435, 415, 462, 477, 224, 443, 477, 415, 538, 507, 467, 457, 455, 461, 434, 452, 478, 471, 665, 460, 456, 406, 330, 386, 330, 413,
+		405, 206, 434, 437, 422, 437, 426, 291, 431, 439, 215, 211, 433, 199, 665, 439, 432, 441, 441, 313, 398, 282, 438, 415, 592, 417, 403, 368, 319, 171, 319, 480};
+	int w = 0;
+	for (const unsigned char c : s) w += c >= 32 && c < 127 ? W[c - 32] : c >= 0xC0 ? 500 : 0;   // (another letter: one a character, by its first byte)
+	return w / 1000.0;
+}
+struct NameFit { double size = 0; size_t cut = 0; };   // (cut: where the second line starts, 0 none)
+NameFit name_fit(const std::string &s, double base, double room, double high)
+{
+	NameFit f{std::min(base, room / std::max(name_width(s), 0.01)), 0};
+	if (f.size >= std::min(base, 12.5)) return f;
+	for (size_t i = s.find(' '); i != std::string::npos; i = s.find(' ', i + 1))
+	{
+		const double z = std::min({base, high / 2, room / std::max(name_width(s.substr(0, i)), name_width(s.substr(i + 1)))});
+		if (z > f.size + 0.5) f = {z, i + 1};
+	}
+	return f;
+}
+
 // The picture's camera round the fighter (vf4_preview.h's camera()): turned with the right stick, A and D (or J and L) or
 // the mouse dragged over the picture, nearer and further with the triggers, W and S (or I and K) or the wheel (W and S,
 // A and D as the free camera has them, asked for by a tester, 8 Dec; the arrows stay the menu's) (nearer than PICTURE_AT, enlarged:
@@ -497,16 +522,10 @@ menu_page page(Host &h)
 		p.items[TILE + t].clear = [&h, remove, t] { remove(t); h.menu.refresh(); };
 	}
 	p.start = CAT + cat;
-	// the panel follows the category selected; from the grid, Left comes back to the category shown (not the nearest)
+	// a category's opened by a click, Enter or A (or Right, into its grid), as an item's put on: the pointer passing over
+	// one, on its way to the items, changes nothing (a tester's, 17 Dec); from the grid, Left comes back to the category shown
 	p.on_select = [&h](int i) {
-		static int last = -1;
-		const int was = last;
-		last = i;
 		hover = i >= TILE ? i - TILE : -1;
-		if (i >= CAT && i < CAT + CATS && i - CAT != cat) {
-			if (was >= TILE) { h.menu.select_row(CAT + cat); return; }
-			cat = i - CAT;
-		}
 		h.menu.refresh();
 	};
 	p.on_event = [&h, random, step_fighter, step_stage, remove, exists, share, paste, profile, tiles, cat_shown](const SDL_Event &e) {
@@ -519,6 +538,7 @@ menu_page page(Host &h)
 			if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT))
 				across = e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : 1;
 			if (on_cat && across) {
+				if (across > 0) cat = sel - CAT;
 				if (across > 0 && exists(cat, 0) && (!is_place(cat) || h.items_work)) h.menu.select_row(TILE);
 				return true;
 			}
@@ -757,12 +777,27 @@ menu_page page(Host &h)
 				const std::string name = t == 0 ? E(tr::CU_NONE) : lk ? std::string("???") : nm ? E(nm) : E(tr::fill(tr::CU_ITEM, {{"n", two(t)}}));
 				r += "<div " + menu_row(TILE + t, sel, "cu-item" + std::string(is_on(cat, t) && !lk ? " on" : "") + (lk ? " locked" : "")) + " style=\"left: " + std::to_string(col * cw) +
 				     "dp; top: " + std::to_string(rw * rh) + "dp; height: " + std::to_string(rh - 3) + "dp; line-height: " + std::to_string(rh - 3) + "dp;\">";
-				r += "<div class=\"cu-inum\">" + (t == 0 ? std::string("–") : two(t)) + "</div><div class=\"cu-iname\">" + name + "</div>";
+				// (its name's room, dp, by customise.rcss: the item's width less its edge, the number and the right; with On beside it)
+				bool on_said = is_on(cat, t) && !lk;
+				std::string shown = name, fit_style;
+				if (nm && !lk) {
+					const double room = cols == 3 ? 120 - 3 - 26 - 4 : 184 - 3 - (rh < 26 ? 28 : 34) - 4, base = cols == 3 ? 13 : rh < 26 ? 14 : 17;
+					NameFit ft = name_fit(nm, base, room, rh - 3);
+					// (On beside it only where the name's as big with it: else its yellow says it)
+					if (on_said) { const NameFit with = name_fit(nm, base, room - 20, rh - 3); if (with.size >= ft.size - 0.5) ft = with; else on_said = false; }
+					if (ft.size < base || ft.cut) {
+						char b[96];
+						snprintf(b, sizeof b, " style=\"font-size: %.1fdp; line-height: %.1fdp; right: 0;\"", ft.size, ft.cut ? (rh - 3) / 2.0 : double(rh - 3));
+						fit_style = b;
+						if (ft.cut) shown = E(std::string(nm).substr(0, ft.cut - 1)) + "<br/>" + E(std::string(nm).substr(ft.cut));
+					}
+				}
+				r += "<div class=\"cu-inum\">" + (t == 0 ? std::string("–") : two(t)) + "</div><div class=\"cu-iname\"" + fit_style + ">" + shown + "</div>";
 				if (const int g = lk ? price_of(cat, t) : 0; g > 0)   // (for sale: its price, dim if there's not enough)
 					r += "<div class=\"cu-iprice" + std::string(gold() < g ? " short" : "") + "\">" + std::to_string(g) + " G</div>";
 				// (not a locked one's: a look can name an item not earned yet, which isn't worn (as the line under the list
 				// has it), and its "On" sat over its price)
-				if (is_on(cat, t) && !lk) r += "<div class=\"cu-ion\">" + E(tr::CU_ON) + "</div>";
+				if (on_said) r += "<div class=\"cu-ion\">" + E(tr::CU_ON) + "</div>";
 				r += "</div>";
 			}
 			r += "</div>";

@@ -56,7 +56,8 @@ because the online checks only asked whether the two sides agreed, not whether w
    table gets their own game back at the game's rate, twice (before a first match and after one), and each
    challenger's match still begins. "ROOM SOLO PASSED" and the canary failing. And
    **`tools/test/one-costume-items.sh GAME.zip OUT`** on Final Tuned, Evolution and the first VF4. And
-   **`tools/mac/room-repick.sh ROMS OUT`** plain, with `PING_MS=120`, on `vf4evo` and `vf4` too, and `off` (the control).
+   **`tools/mac/room-repick.sh ROMS OUT`** plain, with `PING_MS=120`, on `vf4evo` and `vf4` too, and `off` (the control). And
+   **`VF4_TEST_LOBBY=... tools/mac/room-next.sh ROMS OUT`**, and with `vf4tuned canary`: nothing of one room's left in the next.
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder

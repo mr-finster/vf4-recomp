@@ -30,7 +30,9 @@ namespace vf4net {
 // changes in what both sides run: the cursor's sound with a card)
 // (33, rc7, the owner's yes on 16 Dec: the first VF4's own card panels online, their copy of each player's record in the
 // game's memory; and a room's Picture shape 4:3, which an older build's guest would widen)
-inline constexpr const char *NET_VERSION = "vf4-online-33";
+// (34, rc8, the owner's yes on 17 Dec: the cards' rank counted as each match ends and put in the game as the next fight
+// loads, the points sent with each record: the card is in the game's memory, and the saved state grew)
+inline constexpr const char *NET_VERSION = "vf4-online-34";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back
@@ -99,7 +101,7 @@ int rounds_to_win(const naomi2::Board &board);
 int round_time(const naomi2::Board &board);
 
 // A fighter's rank and record as the other side's card panel shows it (rank -1: none)
-struct FighterRecord { int rank = -1, wins = 0, losses = 0; bool edited = false; bool operator==(const FighterRecord &) const = default; };   // (edited: its profile changed outside the program, or a record no play could make: shown as EDITED)
+struct FighterRecord { int rank = -1, wins = 0, losses = 0; bool edited = false; int points = -1; bool operator==(const FighterRecord &) const = default; };   // (edited: its profile changed outside the program, or a record no play could make: shown as EDITED)
 
 class Adapter : public vfnet::Game
 {
@@ -190,6 +192,7 @@ public:
 	uint8_t end_phase = 0;
 	bool end_in = false;
 	int8_t end_who[2] = {-1, -1};
+	bool end_ranked = false;   // (this match's a ranking match: the game's flags seen up in it, the room's rule else)
 	void count_match_end();
 	void champion_patch();
 	bool long_both = false;          // (both builds read a whole extra: own colours sent and worn)

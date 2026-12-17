@@ -274,7 +274,9 @@ bool vf4_camera_hold(Board &board, bool on);
 // disc (vf4_patch.cpp's CardsAt has each one's places).
 // (level: 0-9 kyu, 10-19 dan, 20-30 the titles; promote: a match won against a person takes this program's rank up,
 // the card set so the game's own rule does the same, its promotion match and RANKING MATCH shown: vf4_patch.cpp)
-struct Vf4CardFighter { int level = 0, wins = 0, losses = 0; bool promote = false; };
+// points: online alone (-1: not known), the rank points behind the level, counted on both sides as each match ends
+// (Adapter::count_match_end), so the card in the game goes up a rank between rematches too
+struct Vf4CardFighter { int level = 0, wins = 0, losses = 0; bool promote = false; int points = -1; };
 // Final Tuned's titles (称号: 「迅雷」, 「連撃名人」 ... with their LV, at a round's start under the energy bar), a
 // fighter's: 8 kinds (7 used), each a level (0 none, up to 7) and three point counts, and the games counted (the game
 // judges a level up from 20 on); god: the ninth, above them all; show: kept as the game had it (Vf4Card::title_show

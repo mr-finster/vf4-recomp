@@ -13,7 +13,7 @@ ROMS=${1:?the roms folder}; OUT=${2:?the output folder}; G=${3:-vf4tuned}; B="$(
 run() {   # name, extra environment
   local D="$OUT/$1"; rm -rf "$D"; mkdir -p "$D"; printf 'roms = %s/\n' "$ROMS" > "$D/settings.ini"
   (cd "$D" && exec env $2 VF4_DATA="$D" VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy VF4PLAY_SIZE=1280x720 VF4PLAY_TEST_MS=1 VF4PLAY_TEST_MEMORY_LINE=1 \
-     VF4PLAY_KEYS="Escape@30000,Down@30400,Down@30700,Down@31000,Down@31300,Return@31800,Down@32400,Down@32700,Down@33000,Down@33300,Escape@70000,Escape@71000" \
+     VF4PLAY_KEYS="Escape@30000,Down@30400,Down@30700,Down@31000,Down@31300,Return@31800,Down@32400,Down@32700,Down@33000,Down@33300,Return@33600,Escape@70000,Escape@71000" \
      "$B" --game "$ROMS/$G.zip" --fields 6600 > out.txt 2>&1) &
   local P=$! i; for i in $(seq 1 200); do kill -0 $P 2>/dev/null || break; sleep 1; done; kill $P 2>/dev/null; wait $P 2>/dev/null
   local m; m=$(grep -a "^memory:" "$D/log.txt" | awk '{print $2}')

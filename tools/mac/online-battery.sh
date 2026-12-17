@@ -50,6 +50,13 @@ t stress-vf4-disc build/bin/vf4net --game $ROMS/vf4.zip --stress --frames 1500
 t stress-vf4-cart build/bin/vf4net --game $ROMS/vf4cart.zip --stress --frames 1500
 t stress-rejoin build/bin/vf4net --game $FT --stress --rejoin 600 --frames 1500
 for s in 19 20 21 3; do t stress-stage$s env VF4_STAGE=$s build/bin/vf4net --game $FT --stress --frames 1500; done
+# a rank up in the middle of a session, on the card in both games (a tester's 17 wins in a row, 17 Dec): player 1 two wins
+# from the next rank; the same without the points (VF4NET_NO_POINTS, as before) must leave the card where it was
+rank="^the game's card, (host|guest) player 1: fighter 15 rank"
+t rankup env VF4NET_TWO_WINS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 22000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
+[ "$(grep -cE "$rank 13" "$OUT/rankup.log")" = 2 ] || { bad=1; echo "rankup: the card didn't go up a rank in both games"; }
+t rankup-before env VF4NET_NO_POINTS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 22000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
+[ "$(grep -cE "$rank 12" "$OUT/rankup-before.log")" = 2 ] || { bad=1; echo "rankup-before: the check no longer sees the old way"; }
 # (the checks themselves checked: rc2's fault put back must fail on a lived-in save)
 env VF4NET_CARDS=1 VF4NET_SAVED=1 VF4_TEST_NO_BOOT_CARDS=1 build/bin/vf4net --game $FT --frames 2500 $W --seed 8 > "$OUT/canary.log" 2>&1
 if [ $? = 0 ]; then bad=1; echo "canary: rc2's fault put back PASSED: the cards check no longer catches it"; else echo "canary: rc2's fault put back fails, as it must"; fi

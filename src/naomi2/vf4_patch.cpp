@@ -2164,6 +2164,35 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 			{ const std::string e = card_euc(c.team, sizeof team - 1, false); memcpy(team, e.data(), e.size()); }
 			ram_set(board, a.teams + 21u * p, team, sizeof team);
 		}
+		// The card's fighter in the game's copies of it: their rank, record and what's left to the next rank
+		auto show_fighter = [&](int pl, int f) {
+			const uint8_t *img = r + a.images + a.image * pl;
+			const Vf4CardFighter &d = cards[pl].fighters[size_t(f)];
+			uint8_t h[8];   // (the header's fighter, level, wins and losses: +3 to +9)
+			memcpy(h, img + 2, 8);
+			h[1] = uint8_t(f), h[2] = uint8_t(std::clamp(d.level, 0, 30));
+			const uint16_t w = uint16_t(std::clamp(d.wins, 0, 0xFFFF)), l = uint16_t(std::clamp(d.losses, 0, 0xFFFF));
+			memcpy(h + 4, &w, 2), memcpy(h + 6, &l, 2);
+			ram_set(board, a.images + a.image * pl + 2, h, 8);
+			uint8_t g[8];
+			memcpy(g, r + a.records + a.record * pl + 2, 8);
+			g[1] = h[1], g[2] = h[2];
+			memcpy(g + 4, h + 4, 4);
+			ram_set(board, a.records + a.record * pl + 2, g, 8);
+			uint8_t e[2];   // (and its experience and points: the body's +4 and +5, after the header's 28 bytes)
+			card_progress(d, h[2], r, a.thresholds, e[0], e[1]);
+			ram_set(board, a.images + a.image * pl + 32, e, 2);
+			ram_set(board, a.records + a.record * pl + 32, e, 2);
+		};
+		// Online, as a fight loads (before its first Ready): the rank and record as the session's matches have left them.
+		// The game moves its own card up a rank only on a win the card said would, and that was said once, as the match
+		// connected: a winner who stays picks no fighter again, and had their first rank to the end (a tester's 17 wins, 17 Dec)
+		if (Vf4Fight fi; a.images && mode == 3 && vf4_fight_read(board, fi) && fi.phase < 9 && fi.human[p])
+		{
+			const uint8_t *img = r + a.images + a.image * p;
+			const int f = fi.fighter[p];
+			if (f >= 0 && f < VF4_FIGHTERS && f != 13 && img[2] != 0 && (img[3] & 15) == f && c.fighters[size_t(f)].points >= 0) show_fighter(p, f);
+		}
 		// follow: on the select, before the pick, the card's fighter (which the cursor's held to) moved by the stick
 		// as the cursor would be, over the grid (Final Tuned's 5 columns and 3 rows, Evolution's 8 and 2), round at the edges
 		const uint32_t dirs = board.maple.buttons[p] & (NAOMI_UP | NAOMI_DOWN | NAOMI_LEFT | NAOMI_RIGHT);
@@ -2194,22 +2223,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 		// sends its own. VF4_NO_EVO_CURSOR_SOUND=1 without)
 		static const bool no_evo_sound = getenv("VF4_NO_EVO_CURSOR_SOUND") != nullptr;
 		if (step && a.format == 2 && slot != int(r[cursors + p]) && !no_evo_sound) evo_sound_cmd(board, 0x000400A9u);
-		const Vf4CardFighter &d = c.fighters[size_t(f)];
-		uint8_t h[8];   // (the header's fighter, level, wins and losses: +3 to +9)
-		memcpy(h, img + 2, 8);
-		h[1] = uint8_t(f), h[2] = uint8_t(std::clamp(d.level, 0, 30));
-		const uint16_t w = uint16_t(std::clamp(d.wins, 0, 0xFFFF)), l = uint16_t(std::clamp(d.losses, 0, 0xFFFF));
-		memcpy(h + 4, &w, 2), memcpy(h + 6, &l, 2);
-		ram_set(board, a.images + a.image * p + 2, h, 8);
-		uint8_t g[8];
-		memcpy(g, r + a.records + a.record * p + 2, 8);
-		g[1] = h[1], g[2] = h[2];
-		memcpy(g + 4, h + 4, 4);
-		ram_set(board, a.records + a.record * p + 2, g, 8);
-		uint8_t e[2];   // (and its experience and points: the body's +4 and +5, after the header's 28 bytes)
-		card_progress(d, h[2], r, a.thresholds, e[0], e[1]);
-		ram_set(board, a.images + a.image * p + 32, e, 2);
-		ram_set(board, a.records + a.record * p + 32, e, 2);
+		show_fighter(p, f);
 		// (offline: the items and coins the profile has for that fighter, as card_make's, and seen so. Only the card's own
 		// profile's, not reset since: another picked at a continue's select (the card the game's) puts none of theirs on
 		// this card, which shows none for the fighter then, and its coins aren't read back)
