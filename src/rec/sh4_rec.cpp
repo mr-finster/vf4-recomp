@@ -23,6 +23,9 @@
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <functional>
+#include <deque>
+#include <set>
 
 namespace sh4rec {
 
@@ -144,6 +147,74 @@ struct Gen
 	struct Stub { sljit_jump *from; u32 pc; };   // end of the slice (or stale code): PC = pc, then out
 	std::vector<Stub> stubs;
 	size_t natives = 0;
+	// PROTOTYPE (perf audit): each switch on its own, by environment, so each can be timed alone
+	const bool p_ool = getenv("P_OOL") != nullptr;     // cold paths (bus calls, the handler's fallbacks) out of line
+	const bool p_lit = getenv("P_LIT") != nullptr;     // PC-relative loads from main RAM: no address check
+	const bool p_cnt = getenv("P_CNT") != nullptr;     // hosts with 6 saved registers: the counters in scratch registers
+	const bool e_nopair = getenv("E_NOPAIR") != nullptr;   // (a ceiling, NOT exact: no pairing, every instruction pays)
+	std::vector<std::function<void()>> cold;           // emitted after the dispatcher
+	// PROTOTYPE: runs. A straight line of simple instructions gets a second, fast form with no timing in it: entered
+	// only at its head and only when the slice can't end inside it (the cycles left over its dearest path) and no
+	// memory instruction in it can be charged (the count at 3 or over and not wrapping); its cycles, unit, counts
+	// are taken off once at its end, from a table by the unit it was entered with (the pairing of a straight line
+	// depends on nothing else). Anything else (a bus access, a write to compiled code, the slice's last
+	// instructions, an entry in the middle) goes to the exact form at that instruction, the state made exact first.
+	const bool p_run = getenv("P_RUN") != nullptr;
+	std::vector<sljit_jump *> *fast_cold = nullptr;    // (set while a fast body is emitted: its memory checks' ways out)
+	struct Tab { s32 cost[8]; u32 lu[8]; };
+	static std::deque<Tab> &tabs() { static std::deque<Tab> t; return t; }   // (prototype: never freed)
+	static bool fast_ok(u16 op) { return simple(op) && !((op >> 12) == 0 && (op & 0xF) == 3); }   // (not pref: it calls out)
+	// the cycles ops cost and the unit after them, entered with unit u (Cpu::cost with no charge)
+	static void sim(const std::vector<u16> &ops, int u, s32 &cost, int &out)
+	{
+		cost = 0;
+		for (u16 op : ops)
+		{
+			const auto &t = op_timing[op];
+			if (u == CO || t.unit == CO || (u == t.unit && u != MT)) { u = t.unit; cost += t.issue; }
+			else u = CO;
+		}
+		out = u;
+	}
+	static s32 max_cost(const std::vector<u16> &ops)
+	{
+		s32 mx = 0;
+		for (int u = 0; u < 6; u++) { s32 c; int o; sim(ops, u, c, o); mx = std::max(mx, c); }
+		return mx;
+	}
+	// the state made exact after ops: instructions, memory instructions, cycles and unit
+	void materialize(const std::vector<u16> &ops)
+	{
+		if (ops.empty()) return;
+		int m = 0;
+		for (u16 op : ops) m += op_timing[op].memop ? 1 : 0;
+		if (COUNTERS_IN_REGS) sljit_emit_op2(C, SLJIT_ADD, IC, 0, IC, 0, SLJIT_IMM, (sljit_sw)ops.size());
+		else sljit_emit_op2(C, SLJIT_ADD, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_MEM1(SLJIT_S0), o_ins, SLJIT_IMM, (sljit_sw)ops.size());
+		if (m) sljit_emit_op2(C, SLJIT_ADD32, mo_r(), mo_w(), mo_r(), mo_w(), SLJIT_IMM, m);
+		Tab t;
+		bool same = true;
+		for (int u = 0; u < 8; u++)
+		{
+			int o;
+			sim(ops, u > CO ? CO : u, t.cost[u], o);
+			t.lu[u] = LU_OF[o];
+			if (t.cost[u] != t.cost[0] || t.lu[u] != t.lu[0]) same = false;
+		}
+		if (same)
+		{
+			if (t.cost[0]) op2i(SLJIT_SUB32, CC, CC, (u32)t.cost[0]);
+			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, t.lu[0]);
+			return;
+		}
+		tabs().push_back(t);
+		const Tab &k = tabs().back();
+		sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, LU, 0, SLJIT_IMM, 7);
+		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&k);
+		sljit_emit_op2(C, SLJIT_SUB32, CC, 0, CC, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 2);
+		sljit_emit_op2(C, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)offsetof(Tab, lu));
+		sljit_emit_op1(C, SLJIT_MOV_U32, LU, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 2);
+	}
+	size_t hot_bytes_mark = 0;
 
 	static constexpr sljit_sw o_r = offsetof(State, r), o_pc = offsetof(State, pc), o_cc = offsetof(State, cycle_counter),
 		o_t = offsetof(State, t), o_gbr = offsetof(State, gbr), o_pr = offsetof(State, pr),
@@ -171,8 +242,10 @@ struct Gen
 	// A host with fewer than 8 saved registers (x86-64 but Windows': 6) keeps MO and IC in the state instead: the
 	// memory-instruction count at its own place (o_mo), the instructions counted straight into o_ins (so flush and
 	// reload leave both alone). The same counts either way.
-	static constexpr bool COUNTERS_IN_REGS = SLJIT_NUMBER_OF_SAVED_REGISTERS >= 8;
-	static constexpr sljit_s32 SAVEDS = COUNTERS_IN_REGS ? 8 : 6;
+	static constexpr bool SAVED8 = SLJIT_NUMBER_OF_SAVED_REGISTERS >= 8;
+	const bool COUNTERS_IN_REGS = SAVED8 || p_cnt;
+	const bool SCRATCH_COUNTERS = !SAVED8 && p_cnt;   // (S6 and S7 are then R6 and R5: lost over a call, so every call flushes and reloads)
+	static constexpr sljit_s32 SAVEDS = SAVED8 ? 8 : 6;
 	static constexpr sljit_s32 CC = SLJIT_S4, LU = SLJIT_S5, IC = SLJIT_S(6), MO = SLJIT_S(7);
 	sljit_s32 mo_r() const { return COUNTERS_IN_REGS ? MO : SLJIT_MEM1(SLJIT_S0); }
 	sljit_sw mo_w() const { return COUNTERS_IN_REGS ? 0 : o_mo; }
@@ -193,7 +266,11 @@ struct Gen
 		sljit_emit_op2(C, SLJIT_SHL, LU, 0, LU, 0, SLJIT_IMM, 2);
 		sljit_emit_op1(C, SLJIT_MOV_U32, LU, 0, SLJIT_MEM1(LU), (sljit_sw)LU_OF);
 		if (COUNTERS_IN_REGS) sljit_emit_op1(C, SLJIT_MOV_S32, MO, 0, SLJIT_MEM1(SLJIT_S0), o_mo);
+		if (SCRATCH_COUNTERS) sljit_emit_op1(C, SLJIT_MOV, IC, 0, SLJIT_IMM, 0);
 	}
+	// a call that leaves the counters alone: nothing to do where they're in saved registers
+	void keep_counters() { if (SCRATCH_COUNTERS) flush(); }
+	void take_counters() { if (SCRATCH_COUNTERS) reload(); }
 
 	// state access (32-bit)
 	void ld(sljit_s32 r, sljit_sw off) { sljit_emit_op1(C, SLJIT_MOV_U32, r, 0, SLJIT_MEM1(SLJIT_S0), off); }
@@ -238,6 +315,7 @@ struct Gen
 			sljit_emit_op2(C, SLJIT_SUB32 | SLJIT_SET_SIG_LESS_EQUAL, CC, 0, CC, 0, SLJIT_IMM, t.issue);
 			out->push_back(sljit_emit_jump(C, SLJIT_SIG_LESS_EQUAL));
 		};
+		if (e_nopair) { pay(); return; }
 		if (t.unit == CO)
 		{
 			sljit_emit_op1(C, SLJIT_MOV32, LU, 0, SLJIT_IMM, LU_OF[CO]);
@@ -314,6 +392,7 @@ struct Gen
 	// R0 = the value at the address in R0 (size 1, 2 or 4 bytes; sign-extended if sx)
 	void mem_read(int size, bool sx)
 	{
+		called = true;   // (its cold path calls the bus: said here, where the instruction is, not where the path is emitted)
 		op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
 		sljit_jump *s1 = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0xE0);
 		op2i(SLJIT_AND32, SLJIT_R1, SLJIT_R1, 0x1C);
@@ -321,34 +400,48 @@ struct Gen
 		sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 0x1FFFFFF);
 		const sljit_s32 mv = size == 1 ? (sx ? SLJIT_MOV_S8 : SLJIT_MOV_U8) : size == 2 ? (sx ? SLJIT_MOV_S16 : SLJIT_MOV_U16) : SLJIT_MOV_U32;
 		sljit_emit_op1(C, mv, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S1, SLJIT_R1), 0);
-		sljit_jump *done = sljit_emit_jump(C, SLJIT_JUMP);
-		sljit_label *slow = sljit_emit_label(C);
-		sljit_set_label(s1, slow);
-		sljit_set_label(s2, slow);
-		// the store queues (0xE0-0xE3): from the CPU's queue, as the board does
-		op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
-		op2i(SLJIT_SUB32, SLJIT_R1, SLJIT_R1, 0xE0);
-		sljit_jump *not_sq = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 4);
-		sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 63 & ~(size - 1));
-		sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, o_sq);
-		sljit_emit_op1(C, mv, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S0, SLJIT_R1), 0);
-		sljit_jump *done2 = sljit_emit_jump(C, SLJIT_JUMP);
-		sljit_set_label(not_sq, sljit_emit_label(C));
-		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R0, 0);
-		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu);
-		flush();
-		call(SLJIT_ARGS2(32, P, 32), size == 1 ? (void *)h_r8 : size == 2 ? (void *)h_r16 : (void *)h_r32);
-		reload();
-		if (sx && size < 4)
-			sljit_emit_op1(C, size == 1 ? SLJIT_MOV_S8 : SLJIT_MOV_S16, SLJIT_R0, 0, SLJIT_R0, 0);
-		sljit_label *end = sljit_emit_label(C);
-		sljit_set_label(done, end);
-		sljit_set_label(done2, end);
+		if (fast_cold) { fast_cold->push_back(s1); fast_cold->push_back(s2); return; }
+		sljit_jump *done = p_ool ? nullptr : sljit_emit_jump(C, SLJIT_JUMP);
+		sljit_label *back = p_ool ? sljit_emit_label(C) : nullptr;
+		auto slow_path = [=, this] {
+			sljit_label *slow = sljit_emit_label(C);
+			sljit_set_label(s1, slow);
+			sljit_set_label(s2, slow);
+			// the store queues (0xE0-0xE3): from the CPU's queue, as the board does
+			op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
+			op2i(SLJIT_SUB32, SLJIT_R1, SLJIT_R1, 0xE0);
+			sljit_jump *not_sq = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 4);
+			sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 63 & ~(size - 1));
+			sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, o_sq);
+			sljit_emit_op1(C, mv, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S0, SLJIT_R1), 0);
+			sljit_jump *done2 = sljit_emit_jump(C, SLJIT_JUMP);
+			sljit_set_label(not_sq, sljit_emit_label(C));
+			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R0, 0);
+			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu);
+			flush();
+			call(SLJIT_ARGS2(32, P, 32), size == 1 ? (void *)h_r8 : size == 2 ? (void *)h_r16 : (void *)h_r32);
+			reload();
+			if (sx && size < 4)
+				sljit_emit_op1(C, size == 1 ? SLJIT_MOV_S8 : SLJIT_MOV_S16, SLJIT_R0, 0, SLJIT_R0, 0);
+			if (back)
+			{
+				sljit_set_label(done2, back);
+				sljit_set_label(sljit_emit_jump(C, SLJIT_JUMP), back);
+			}
+			else
+			{
+				sljit_label *end = sljit_emit_label(C);
+				sljit_set_label(done, end);
+				sljit_set_label(done2, end);
+			}
+		};
+		if (p_ool) cold.push_back(slow_path); else slow_path();
 	}
 
 	// Writes R2 (size bytes) to the address in R0
 	void mem_write(int size)
 	{
+		called = true;
 		op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
 		sljit_jump *s1 = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0xE0);
 		op2i(SLJIT_AND32, SLJIT_R1, SLJIT_R1, 0x1C);
@@ -360,59 +453,74 @@ struct Gen
 		sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, (sljit_sw)pages);
 		sljit_emit_op1(C, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R2, SLJIT_R3), 0);
-		sljit_jump *clean = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&rec);
-		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, size);
-		flush();
-		call(SLJIT_ARGS3V(P, 32, 32), (void *)h_codew);
-		reload();
-		sljit_jump *done1 = sljit_emit_jump(C, SLJIT_JUMP);
-		sljit_label *slow = sljit_emit_label(C);
-		sljit_set_label(s1, slow);
-		sljit_set_label(s2, slow);
-		// the Elan RAM (pages 0x0A-0x0B of each block below 0xE0, as Board::write): the bytes and the 4 KB page's
-		// save-state generation, inline (the game's command lists: about 50,000 stores a field)
-		sljit_jump *not_e1 = nullptr, *not_e2 = nullptr, *done_e = nullptr;
-		if (cpu.eram && cpu.eram_gen && cpu.eram_gen_now)
+		sljit_jump *clean = nullptr, *dirty = nullptr;
+		if (fast_cold)
 		{
-			op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
-			not_e1 = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0xE0);
-			op2i(SLJIT_AND32, SLJIT_R1, SLJIT_R1, 0x1E);
-			not_e2 = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0x0A);
-			sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 0x1FFFFFF);
-			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)cpu.eram);
-			sljit_emit_op1(C, mv, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 0, SLJIT_R2, 0);
-			sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
-			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)&cpu.eram_gen_now);
-			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R3), 0);
-			sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R3), 0);
-			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)&cpu.eram_gen);
-			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R3), 0);
-			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 2, SLJIT_R2, 0);
-			done_e = sljit_emit_jump(C, SLJIT_JUMP);
-			sljit_label *not_e = sljit_emit_label(C);
-			sljit_set_label(not_e1, not_e);
-			sljit_set_label(not_e2, not_e);
+			fast_cold->push_back(s1); fast_cold->push_back(s2);
+			fast_cold->push_back(sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0));
+			return;
 		}
-		// the store queues (0xE0-0xE3): into the CPU's queue, as the board does
-		op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
-		op2i(SLJIT_SUB32, SLJIT_R1, SLJIT_R1, 0xE0);
-		sljit_jump *not_sq = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 4);
-		sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 63 & ~(size - 1));
-		sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, o_sq);
-		sljit_emit_op1(C, mv, SLJIT_MEM2(SLJIT_S0, SLJIT_R1), 0, SLJIT_R2, 0);
-		sljit_jump *done2 = sljit_emit_jump(C, SLJIT_JUMP);
-		sljit_set_label(not_sq, sljit_emit_label(C));
-		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R0, 0);
-		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu);
-		flush();
-		call(SLJIT_ARGS3V(P, 32, 32), size == 1 ? (void *)h_w8 : size == 2 ? (void *)h_w16 : (void *)h_w32);
-		reload();
-		sljit_label *done = sljit_emit_label(C);
-		sljit_set_label(clean, done);
-		sljit_set_label(done1, done);
-		sljit_set_label(done2, done);
-		if (done_e) sljit_set_label(done_e, done);
+		if (p_ool) dirty = sljit_emit_cmp(C, SLJIT_NOT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
+		else clean = sljit_emit_cmp(C, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
+		sljit_label *back = p_ool ? sljit_emit_label(C) : nullptr;
+		auto slow_path = [=, this] {
+			if (dirty) sljit_set_label(dirty, sljit_emit_label(C));
+			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&rec);
+			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, size);
+			flush();
+			call(SLJIT_ARGS3V(P, 32, 32), (void *)h_codew);
+			reload();
+			sljit_jump *done1 = sljit_emit_jump(C, SLJIT_JUMP);
+			sljit_label *slow = sljit_emit_label(C);
+			sljit_set_label(s1, slow);
+			sljit_set_label(s2, slow);
+			// the Elan RAM (pages 0x0A-0x0B of each block below 0xE0, as Board::write): the bytes and the 4 KB page's
+			// save-state generation, inline (the game's command lists: about 50,000 stores a field)
+			sljit_jump *not_e1 = nullptr, *not_e2 = nullptr, *done_e = nullptr;
+			if (cpu.eram && cpu.eram_gen && cpu.eram_gen_now)
+			{
+				op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
+				not_e1 = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0xE0);
+				op2i(SLJIT_AND32, SLJIT_R1, SLJIT_R1, 0x1E);
+				not_e2 = sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0x0A);
+				sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 0x1FFFFFF);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)cpu.eram);
+				sljit_emit_op1(C, mv, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 0, SLJIT_R2, 0);
+				sljit_emit_op2(C, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 12);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)&cpu.eram_gen_now);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R3), 0);
+				sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R3), 0);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, (sljit_sw)&cpu.eram_gen);
+				sljit_emit_op1(C, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R3), 0);
+				sljit_emit_op1(C, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 2, SLJIT_R2, 0);
+				done_e = sljit_emit_jump(C, SLJIT_JUMP);
+				sljit_label *not_e = sljit_emit_label(C);
+				sljit_set_label(not_e1, not_e);
+				sljit_set_label(not_e2, not_e);
+			}
+			// the store queues (0xE0-0xE3): into the CPU's queue, as the board does
+			op2i(SLJIT_LSHR32, SLJIT_R1, SLJIT_R0, 24);
+			op2i(SLJIT_SUB32, SLJIT_R1, SLJIT_R1, 0xE0);
+			sljit_jump *not_sq = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 4);
+			sljit_emit_op2(C, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 63 & ~(size - 1));
+			sljit_emit_op2(C, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, o_sq);
+			sljit_emit_op1(C, mv, SLJIT_MEM2(SLJIT_S0, SLJIT_R1), 0, SLJIT_R2, 0);
+			sljit_jump *done2 = sljit_emit_jump(C, SLJIT_JUMP);
+			sljit_set_label(not_sq, sljit_emit_label(C));
+			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R0, 0);
+			sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu);
+			flush();
+			call(SLJIT_ARGS3V(P, 32, 32), size == 1 ? (void *)h_w8 : size == 2 ? (void *)h_w16 : (void *)h_w32);
+			reload();
+			sljit_label *done = back;
+			if (back) sljit_set_label(sljit_emit_jump(C, SLJIT_JUMP), back);
+			else done = sljit_emit_label(C);
+			if (clean) sljit_set_label(clean, done);
+			sljit_set_label(done1, done);
+			sljit_set_label(done2, done);
+			if (done_e) sljit_set_label(done_e, done);
+		};
+		if (p_ool) cold.push_back(slow_path); else slow_path();
 	}
 
 	// ---- the native forms ----
@@ -753,6 +861,12 @@ struct Gen
 			}
 			break;
 		case 0x9:   // mov.w @(disp,PC),Rn
+			if (p_lit && Cpu::in_ram(pc + 4 + (op & 0xFF) * 2))
+			{
+				sljit_emit_op1(C, SLJIT_MOV_S16, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S1), (sljit_sw)((pc + 4 + (op & 0xFF) * 2) & 0x1FFFFFF));
+				st(R(n), SLJIT_R0);
+				return false;
+			}
 			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_IMM, imm(pc + 4 + (op & 0xFF) * 2));
 			mem_read(2, true);
 			st(R(n), SLJIT_R0);
@@ -790,6 +904,12 @@ struct Gen
 			break;
 		}
 		case 0xD:   // mov.l @(disp,PC),Rn
+			if (p_lit && Cpu::in_ram(((pc + 4) & ~3u) + (op & 0xFF) * 4))
+			{
+				sljit_emit_op1(C, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S1), (sljit_sw)((((pc + 4) & ~3u) + (op & 0xFF) * 4) & 0x1FFFFFF));
+				st(R(n), SLJIT_R0);
+				return false;
+			}
 			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R0, 0, SLJIT_IMM, imm(((pc + 4) & ~3u) + (op & 0xFF) * 4));
 			mem_read(4, false);
 			st(R(n), SLJIT_R0);
@@ -938,7 +1058,9 @@ struct Gen
 	{
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S0, 0);
 		sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, n);
+		keep_counters();
 		call(SLJIT_ARGS2V(P, 32), fn);
+		take_counters();
 	}
 	void fbin(sljit_s32 o, int n, int m)
 	{
@@ -1075,7 +1197,7 @@ struct Gen
 			if (sz) { ld(SLJIT_R0, PAIR(m) + 4); st(PAIR(n) + 4, SLJIT_R0); }
 			return;
 		case 0xE: { sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S0, 0); sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R1, 0, SLJIT_IMM, n);
-			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, m); call(SLJIT_ARGS3V(P, 32, 32), (void *)h_fmac); return; }
+			sljit_emit_op1(C, SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, m); keep_counters(); call(SLJIT_ARGS3V(P, 32, 32), (void *)h_fmac); take_counters(); return; }
 		case 0xD:
 			switch ((op >> 4) & 0xF)
 			{
@@ -1096,7 +1218,7 @@ struct Gen
 			case 0xE: fcall1((void *)h_fipr, n); return;
 			case 0xF:
 				if (op == 0xF3FD) { ld(SLJIT_R0, o_fpscr); op2i(SLJIT_XOR32, SLJIT_R0, SLJIT_R0, sh4::FPSCR_SZ); st(o_fpscr, SLJIT_R0); return; }
-				if (op == 0xFBFD) { sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu); call(SLJIT_ARGS1V(P), (void *)h_frchg); return; }
+				if (op == 0xFBFD) { sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)&cpu); keep_counters(); call(SLJIT_ARGS1V(P), (void *)h_frchg); take_counters(); return; }
 				fcall1((op & 0x0300) == 0x0100 ? (void *)h_ftrv : (void *)h_fsca, n);
 				return;
 			}
@@ -1104,7 +1226,7 @@ struct Gen
 	}
 
 	// An FPU form natively, with its guard; false if it isn't one
-	bool fp(u32 off, u16 op)
+	bool fp(u32 off, u16 op, bool next_follows)
 	{
 		const int k = fp_kind(op);
 		if (k == F_NO) return false;
@@ -1133,9 +1255,15 @@ struct Gen
 		else
 			fbody(op, false);
 		timing(op);
-		tail(off + 2, false, stores);
-		sljit_set_label(slow, sljit_emit_label(C));
-		helper(off, op, false);
+		if (!p_ool)
+		{
+			tail(off + 2, false, stores);
+			sljit_set_label(slow, sljit_emit_label(C));
+			helper(off, op, false);
+			return true;
+		}
+		tail(off + 2, next_follows, stores);
+		cold.push_back([=, this] { sljit_set_label(slow, sljit_emit_label(C)); helper(off, op, false); });
 		return true;
 	}
 
@@ -1157,7 +1285,7 @@ struct Gen
 		if (native_only && !skipped(op))
 		{
 			if (!nobranch && branch(off, op, next_follows)) { natives++; return; }
-			if (!nofp && fp(off, op)) { natives++; return; }
+			if (!nofp && fp(off, op, next_follows)) { natives++; return; }
 			if (simple(op))
 			{
 				called = false;
@@ -1185,6 +1313,165 @@ struct Gen
 		helper(off, op, next_follows);
 	}
 
+	// ---- PROTOTYPE: the fast runs ----
+	std::vector<sljit_label *> fastlab;
+	sljit_label *target_label(u32 off) { return fastlab[(off - lo) >> 1] ? fastlab[(off - lo) >> 1] : lab[(off - lo) >> 1]; }
+	void go(u32 next)   // on to the instruction at next: its fast run, its exact code, or out
+	{
+		if (compiled(next)) to_label.push_back({sljit_emit_jump(C, SLJIT_JUMP), next});
+		else { sti(o_pc, mirror | next); to_exit.push_back(sljit_emit_jump(C, SLJIT_JUMP)); }
+	}
+	size_t fast_runs = 0, fast_insns = 0;
+	void emit_fast(const std::vector<u32> &addrs, const std::set<u32> &spin_heads)
+	{
+		fastlab.assign((hi - lo) / 2, nullptr);
+		// where a run must begin: a direct branch's target, and after anything that ends one
+		std::set<u32> heads;
+		for (u32 b : addrs)
+		{
+			const u16 op = op_at(ram, b);
+			if ((op & 0xF900) == 0x8900) heads.insert(b + 4 + (u32)(simm8(op) * 2));
+			if ((op >> 12) == 0xA || (op >> 12) == 0xB) { s32 d = op & 0xFFF; if (d & 0x800) d -= 0x1000; heads.insert(b + 4 + (u32)(d * 2)); }
+		}
+		auto is_branch = [](u16 op) {
+			return (op & 0xF900) == 0x8900 || (op >> 12) == 0xA || (op >> 12) == 0xB || op == 0x000B || (op & 0xF0FF) == 0x400B
+				|| (op & 0xF0FF) == 0x402B || (op & 0xF0FF) == 0x0023 || (op & 0xF0FF) == 0x0003;
+		};
+		auto has_slot = [](u16 op) { return (op & 0xFD00) != 0x8900; };
+		struct Run { u32 head; std::vector<u32> offs; u32 br = 0; bool has_br = false; u32 next; };
+		std::vector<Run> runs;
+		for (size_t i = 0; i < addrs.size();)
+		{
+			Run r;
+			r.head = addrs[i];
+			size_t j = i;
+			for (; j < addrs.size(); j++)
+			{
+				const u32 off = addrs[j];
+				const u16 op = op_at(ram, off);
+				if (j > i && (addrs[j - 1] + 2 != off || heads.count(off))) break;   // (a gap, or another run's head)
+				if (spin_heads.count(off)) break;
+				if (is_branch(op))
+				{
+					if (has_slot(op) && !(compiled(off + 2) && fast_ok(op_at(ram, off + 2)))) break;
+					r.br = off, r.has_br = true;
+					j += has_slot(op) && j + 1 < addrs.size() && addrs[j + 1] == off + 2 ? 2 : 1;
+					break;
+				}
+				if (!fast_ok(op)) break;
+				r.offs.push_back(off);
+			}
+			r.next = j < addrs.size() ? addrs[j] : 0;
+			if (!r.offs.empty() || r.has_br) { runs.push_back(r); i = std::max(j, i + 1); }
+			else i++;   // (nothing fast at this one: its exact code only)
+		}
+		for (Run &r : runs)
+		{
+			std::vector<u16> ops;
+			for (u32 off : r.offs) ops.push_back(op_at(ram, off));
+			const u16 bop = r.has_br ? op_at(ram, r.br) : 0;
+			const u16 sop = r.has_br && has_slot(bop) ? op_at(ram, r.br + 2) : 0;
+			std::vector<u16> all = ops;   // (the dearest path: the slot too)
+			if (r.has_br) { if (has_slot(bop)) all.push_back(sop); all.push_back(bop); }
+			int mem = 0;
+			for (u16 op : all) mem += op_timing[op].memop ? 1 : 0;
+			fastlab[(r.head - lo) >> 1] = sljit_emit_label(C);
+			sljit_label *exact = lab[(r.head - lo) >> 1];
+			// the guard: the slice can't end in here, no memory instruction charged
+			sljit_set_label(sljit_emit_cmp(C, SLJIT_SIG_LESS_EQUAL | SLJIT_32, CC, 0, SLJIT_IMM, max_cost(all)), exact);
+			if (mem)
+			{
+				sljit_emit_op2(C, SLJIT_SUB32, SLJIT_R0, 0, mo_r(), mo_w(), SLJIT_IMM, 3);
+				sljit_set_label(sljit_emit_cmp(C, SLJIT_GREATER | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, (sljit_sw)(0x7FFFFFFF - 3 - mem)), exact);
+			}
+			fast_runs++;
+			fast_insns += all.size();
+			// the bodies; a memory check's way out: the state exact up to that instruction, then its exact code
+			std::vector<u16> done;
+			auto body_at = [&](u32 off, u16 op, u32 redo) {
+				std::vector<sljit_jump *> outs;
+				fast_cold = &outs;
+				body(off, op);
+				fast_cold = nullptr;
+				if (outs.empty()) return;
+				const std::vector<u16> before = done;
+				cold.push_back([this, outs, before, redo] {
+					sljit_label *l = sljit_emit_label(C);
+					for (sljit_jump *j : outs) sljit_set_label(j, l);
+					materialize(before);
+					sljit_set_label(sljit_emit_jump(C, SLJIT_JUMP), lab[(redo - lo) >> 1]);
+				});
+			};
+			for (size_t k = 0; k < r.offs.size(); k++)
+			{
+				body_at(r.offs[k], ops[k], r.offs[k]);
+				done.push_back(ops[k]);
+			}
+			if (!r.has_br)
+			{
+				materialize(done);
+				if (r.next == r.offs.back() + 2 || compiled(r.offs.back() + 2)) go(r.offs.back() + 2);
+				else { sti(o_pc, mirror | (r.offs.back() + 2)); to_exit.push_back(sljit_emit_jump(C, SLJIT_JUMP)); }
+				continue;
+			}
+			const u32 off = r.br, pc = mirror | off;
+			const int n = n_of(bop);
+			if ((bop & 0xFD00) == 0x8900)   // bt, bf
+			{
+				std::vector<u16> with = done;
+				with.push_back(bop);
+				materialize(with);
+				ld(SLJIT_R0, o_t);
+				const bool on_t = ((bop >> 8) & 0xF) == 0x9;
+				sljit_jump *taken = sljit_emit_cmp(C, on_t ? SLJIT_NOT_EQUAL | SLJIT_32 : SLJIT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+				go(off + 2);
+				sljit_set_label(taken, sljit_emit_label(C));
+				go(off + 4 + (u32)(simm8(bop) * 2));
+			}
+			else if ((bop & 0xFD00) == 0x8D00)   // bt/s, bf/s: the slot only when taken
+			{
+				const bool on_t = ((bop >> 8) & 0xF) == 0xD;
+				ld(SLJIT_R0, o_t);
+				sljit_jump *taken = sljit_emit_cmp(C, on_t ? SLJIT_NOT_EQUAL | SLJIT_32 : SLJIT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+				std::vector<u16> nt = done;
+				nt.push_back(bop);
+				materialize(nt);
+				go(off + 2);
+				sljit_set_label(taken, sljit_emit_label(C));
+				body_at(off + 2, sop, off);
+				std::vector<u16> tk = done;
+				tk.push_back(sop); tk.push_back(bop);
+				materialize(tk);
+				go(off + 4 + (u32)(simm8(bop) * 2));
+			}
+			else if ((bop >> 12) == 0xA || (bop >> 12) == 0xB)   // bra, bsr
+			{
+				s32 d = bop & 0xFFF;
+				if (d & 0x800) d -= 0x1000;
+				body_at(off + 2, sop, off);
+				std::vector<u16> tk = done;
+				tk.push_back(sop); tk.push_back(bop);
+				materialize(tk);
+				if ((bop >> 12) == 0xB) sti(o_pr, pc + 4);
+				go(off + 4 + (u32)(d * 2));
+			}
+			else   // rts, jsr, jmp, braf, bsrf
+			{
+				const bool rts = bop == 0x000B, jsr = (bop & 0xF0FF) == 0x400B, jmp = (bop & 0xF0FF) == 0x402B, bsrf = (bop & 0xF0FF) == 0x0003;
+				if (rts) ld(SLJIT_S2, o_pr);
+				else if (jsr || jmp) ld(SLJIT_S2, R(n));
+				else { ld(SLJIT_S2, R(n)); op2i(SLJIT_ADD32, SLJIT_S2, SLJIT_S2, pc + 4); }
+				body_at(off + 2, sop, off);
+				std::vector<u16> tk = done;
+				tk.push_back(sop); tk.push_back(bop);
+				materialize(tk);
+				if (jsr || bsrf) sti(o_pr, pc + 4);
+				st(o_pc, SLJIT_S2);
+				to_dispatch.push_back(sljit_emit_jump(C, SLJIT_JUMP));   // (the slice can't be over: the guard)
+			}
+		}
+	}
+
 	void *result = nullptr;
 	bool build(const std::vector<u32> &addrs, Stats &stats)
 	{
@@ -1195,7 +1482,7 @@ struct Gen
 		// entry(state, label): RAM's base in S1, then straight to the instruction's code
 		// S0 the state, S1 RAM's base, S2 an indirect branch's target, S3 a pre-decrement store's address
 		// (S4-S7: the counters, see flush)
-		sljit_emit_enter(C, 0, SLJIT_ARGS2V(P, W), 4 | SLJIT_ENTER_FLOAT(2), SAVEDS, 0);
+		sljit_emit_enter(C, 0, SLJIT_ARGS2V(P, W), (SCRATCH_COUNTERS ? 7 : 4) | SLJIT_ENTER_FLOAT(2), SAVEDS, 0);
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S1, 0);
 		sljit_emit_op1(C, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, (sljit_sw)ram);
 		reload();
@@ -1264,6 +1551,15 @@ struct Gen
 		sljit_set_label(none1, exit);
 		sljit_set_label(none2, exit);
 		sljit_set_label(none3, exit);
+		if (p_run)
+		{
+			std::set<u32> sh;
+			for (auto &[t, sp] : heads) sh.insert(t);
+			emit_fast(addrs, sh);
+		}
+		else fastlab.assign((hi - lo) / 2, nullptr);
+		sljit_label *hot_end = sljit_emit_label(C);
+		for (size_t i = 0; i < cold.size(); i++) cold[i]();   // (a cold path may add stubs, exits and dispatches: before those are bound)
 		for (const Stub &s : stubs)
 		{
 			sljit_set_label(s.from, sljit_emit_label(C));
@@ -1272,7 +1568,7 @@ struct Gen
 		}
 		for (sljit_jump *j : to_exit) sljit_set_label(j, exit);
 		for (sljit_jump *j : to_dispatch) sljit_set_label(j, dispatch);
-		for (auto &[j, t] : to_label) sljit_set_label(j, lab[(t - lo) >> 1]);
+		for (auto &[j, t] : to_label) sljit_set_label(j, target_label(t));
 		void *code = sljit_generate_code(C, 0, nullptr);
 		if (!code)
 		{
@@ -1280,8 +1576,10 @@ struct Gen
 			return false;
 		}
 		stats.code_bytes = sljit_get_generated_code_size(C);
+		if (getenv("P_SIZES")) fprintf(stderr, "rec: hot part %zu bytes of %zu\n", (size_t)(sljit_get_label_addr(hot_end) - (sljit_uw)code), (size_t)stats.code_bytes);
 		for (u32 off : addrs)
-			rec.label.set((off - lo) >> 1, sljit_get_label_addr(lab[(off - lo) >> 1]));
+			rec.label.set((off - lo) >> 1, sljit_get_label_addr(target_label(off)));
+		if (getenv("P_SIZES")) fprintf(stderr, "rec: %zu fast runs, %zu instructions in them\n", fast_runs, fast_insns);
 		// (VF4_REC_SYMS=FILE: each instruction's native address and its SH-4 address, for reading a profiler's samples
 		// of the native code; appended, one build after another)
 		if (const char *syms = getenv("VF4_REC_SYMS"))
