@@ -50,6 +50,7 @@ public:
 	// stays sharp, and lowers it again after
 	void alone(bool on);   // the fighter on a plain backdrop, the stage neither drawn nor built
 	void detail(int scale);
+	uint32_t fields() const;   // (the fields run at Ready so far, each drawn)
 	// The textures drawn, for finding which a look changes (swatches.cpp's masks): tap(true) keeps each texture word's
 	// last, tapped() a copy, untap() forgets them (a look asked for after it: only its own come back)
 	void tap(bool on);
@@ -79,6 +80,10 @@ public:
 	int scale = 2;       // (drawing resolution, set before open)
 	int shape = 0;       // (shapes.h: the picture's shape, wider than 4:3 with the game's widescreen patch; before open)
 	bool gpu = true;     // (Metal where there is one)
+	// Where the select's save and what's learnt of the way to a fight are kept for the next time the program's started, and
+	// what it's for (the build, the game's files): another's is made again. "": not kept
+	std::string keep_file, keep_key;
+	bool unpaced = false;     // (before open: run as fast as it goes, not at the game's pace: the swatches', which nobody watches)
 	bool looked_at = false;   // (before open: it's on the screen while not held, Customize's; the swatches' never is: its thread stays background work)
 	// Before open, where the window's own SDL_GPUDevice draws the game: the pictures drawn on it too, each into a
 	// texture make_surface gives (texture_of: its SDL_GPUTexture), and shown from there. Without, each is copied out

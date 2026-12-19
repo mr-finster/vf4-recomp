@@ -86,6 +86,10 @@ static std::map<std::string, std::weak_ptr<std::vector<uint8_t>>> images;
 
 bool Cart::load(const std::string &game_zip)
 {
+	// (the zip read for the set let go once it's loaded, however it went: a cart's zip is 141 MB, kept whole for the rest of
+	// the session as the last zip read. Customize's and the wide view's boards read it again for their own load, from the
+	// system's file cache: an independent performance audit, 18 Dec)
+	struct Forget { ~Forget() { zip_forget(); } } forget;
 	gdrom = gdrom_is_set(game_zip);
 	m2 = false;
 	top.clear();

@@ -123,6 +123,7 @@ RML_SRC = $(wildcard third_party/rmlui/Source/Core/*.cpp third_party/rmlui/Sourc
 RML_CFLAGS = -DRMLUI_STATIC_LIB -DRMLUI_FONT_ENGINE_FREETYPE -DRMLUI_SDL_VERSION_MAJOR=3 -Ithird_party/rmlui/Include -Ithird_party/rmlui/Backends
 $(OBJ)/third_party/rmlui/%.o: CXXFLAGS += $(RML_CFLAGS) $(FT_CFLAGS) $(SDL_CFLAGS) -w
 $(OBJ)/src/host/%.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
+$(OBJ)/src/host/vf4_preview.o: CXXFLAGS += $(ZSTD_CFLAGS)
 # The menus (shared with VF1-VF3 Recomp: menu, i18n; this game's strings: text, lang/)
 HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/wide_view.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
 	src/host/online.cpp src/host/online_room.cpp src/host/lan_list.cpp src/host/links.cpp $(NETPLAY)

@@ -4,6 +4,7 @@
 #include "../naomi2/vf4_patch.h"
 #include "../rec/sh4_rec.h"
 #include "../naomi2/shapes.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -227,22 +228,24 @@ void WideView::leave(const char *why)
 void WideView::before(Adapter &match, int shape, const uint16_t in[2], bool seen)
 {
 	if (!d || d->given_up) return;
-	bool behind = false, join = false, lasting = false;
+	bool behind = false, join = false, lasting = false, jumped = false;
 	{
 		std::lock_guard<std::mutex> g(d->m);
 		if (!d->ready) return;
 		if (d->joined)
 		{
 			behind = d->q.size() >= (d->showing >= 0 ? Impl::BEHIND : Impl::BEHIND_JOIN);
+			if (behind)   // (most of them a jump's, run unseen: they came faster than any machine plays, not this one's slowness)
+				jumped = size_t(std::count_if(d->q.begin(), d->q.end(), [](const Impl::Item &i) { return !i.seen; })) * 2 > d->q.size();
 			lasting = d->lasting;
 			join = seen && (d->resync || d->adapter->shape != shape);   // (or Picture shape changed)
 		}
 		if (d->broken) behind = join = false;
 	}
 	if (d->broken) { give_up("the match's state not taken"); return; }
-	if (behind && seen)   // (a jump's frames, run flat out unseen, aren't this machine's slowness)
+	if (behind && seen)
 	{
-		d->slow = match.frame - d->synced_at < 1200 ? d->slow + 1 : 1;
+		if (!jumped) d->slow = match.frame - d->synced_at < 1200 ? d->slow + 1 : 1;
 		if (d->slow >= 3) { give_up("this machine can't run the match twice at full speed"); return; }
 		if (d->showing >= 0) join = true, lasting = false;   // (joined again where the match is, the last picture up meanwhile)
 		else leave("behind");

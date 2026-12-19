@@ -414,6 +414,25 @@ int main(int argc, char **argv)
 				if (const uint32_t at = vf4_stage_at(board)) memcpy(&board.ram[at], &v, 4);
 			if (inner) inner();
 		};
+	// VF4_POKE8=OFF=VALUE,...: a byte of main RAM written each field from 1,100 on, as vf4shot's (a map's coverage of a
+	// whole arcade run: the opponents' health kept at 1, so a script of punches wins through to the last one)
+	if (const char *pk = getenv("VF4_POKE8"))
+	{
+		std::vector<std::pair<uint32_t, uint8_t>> pokes;
+		for (const char *q = pk; *q;)
+		{
+			char *e;
+			const uint32_t off = (uint32_t)strtoul(q, &e, 16);
+			if (*e != '=') break;
+			pokes.push_back({off % (uint32_t)board.ram.size(), (uint8_t)strtoul(e + 1, &e, 16)});
+			q = *e == ',' ? e + 1 : e;
+		}
+		board.on_field = [&board, inner = board.on_field, pokes, n = 0u]() mutable {
+			if (++n >= 1100)
+				for (const auto &pk : pokes) board.ram[pk.first] = pk.second;
+			if (inner) inner();
+		};
+	}
 	uint32_t field_count = 0;
 	if (fields)   // stop after N fields (keeping the state check, if any)
 		board.on_field = [&, inner = board.on_field] {

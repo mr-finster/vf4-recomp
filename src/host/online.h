@@ -329,7 +329,9 @@ private:
 	double online_asked = -1e18;   // (when, in ms)
 	bool reopening = false;  // (opening: the same room again, after a player who couldn't join)
 	int random_misses = 0;   // (random opponents in a row not reached)
-	vfnet::AutoDelay adelay;   // (Auto's input delay through a match)
+	// (Auto's state made new with VF4's field, not VF3's: the member's start and each reset (Online::begin, a match over))
+	static vfnet::AutoDelay fresh_adelay() { vfnet::AutoDelay a; a.frame_ms = vf4net::FRAME_MS; return a; }
+	vfnet::AutoDelay adelay = fresh_adelay();   // (Auto's input delay through a match; VF4's field, not VF3's: Online::config)
 	int round_ends_seen = 0;
 	uint32_t round_end_frame = 0;
 	bool both_in = false;   // (both have been in the game at once, as its RAM has it: start_wait's rematches)

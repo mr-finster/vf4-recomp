@@ -16,7 +16,10 @@
 #include <sys/qos.h>
 #endif
 
+#include "safe_write.h"
+#include <zstd.h>
 #include <algorithm>
+#include <map>
 #include <array>
 #include <deque>
 #include <set>
@@ -52,7 +55,11 @@ constexpr uint32_t CALL_FIELDS = 45;   // (its first fields: the round's call)
 // Fields into the loading by which the colours have made all they make (read at its 15th; the costume's textures in
 // video RAM done by the 40th, the materials in Elan RAM by the 30th, on Final Tuned's Sarah): a margin past that
 constexpr uint32_t MID = 160;   // (the least: later if the loading's own end, measured each load, is)
-constexpr size_t COLOURS_AT_MOST = 256 * 1024;   // (bytes: what colours make differ is 14-31 KB; more, saves out of step)
+// (bytes: what colours make differ is 14 KB to 255 in all, for most; or far more, but next to none of it in Elan RAM: the
+// textures they recolour, 555 KB of Lau's robe. Anything else, saves out of step. Till 17 Dec the first alone: Lau's and
+// Jeffry's every change was tried this way, then loaded whole. And not the second alone: Lei-Fei's shoes' in the first VF4
+// moves 18 KB of Elan RAM, right all the same, and loaded whole his robe has swung on and hides them)
+constexpr size_t COLOURS_AT_MOST = 256 * 1024, TEXTURES_AT_MOST = 1024 * 1024, TEXTURES_ELAN_AT_MOST = 8 * 1024;
 constexpr double FIELD_HZ = 59.76;
 constexpr float PI = 3.14159265f;
 } // namespace
@@ -87,6 +94,47 @@ struct Packed
 		if (!tail.empty()) memcpy(&flat[whole], tail.data(), tail.size());
 	}
 };
+
+// The select's save, the same for every board of one version and picture shape: the first to get there boots, the others take
+// it, and it's kept, packed, when the last board goes, so Customize opened again doesn't boot (3.5 s on a Mac). Each shape its
+// own: the game's 3D is culled to it, in RAM, so a save of another shape's isn't the one this board would have made (the
+// fighter's board is the window's shape, the swatches' 4:3). For the program's life: a board's thread may be at it as it quits
+// (id: a state's board, in its header: a kept one is no board's)
+void no_boards(u8 *state) { memset(state + 8, 0, 4); }
+struct Selects
+{
+	// The loading's save of the fighter last loaded, for the other board: it's after the same one, Customize's two
+	struct Load { int fighter = -1, costume = 0; bool vf1 = false; uint32_t at = 0, mid_len = 0; Packed save; };
+	// A costume's first fighter's (Impl::Base), its RAM as pages too
+	struct Learnt { bool have = false, vf1 = false; int fighter = -1; uint32_t at = 0; Packed save, probe; };
+	std::shared_ptr<const Load> load;
+	int loading_fighter = -1, loading_costume = 0;   // (a board on its way to one now, and which: only it takes its mark away)
+	bool loading_vf1 = false;
+	const void *loading_by = nullptr, *booting_by = nullptr;
+	Learnt learnt[2];
+	std::string file, key;                           // (Preview::keep_file, from the board that has one)
+	bool file_due = false, file_tried = false;       // (more to keep than the file has; the file looked at)
+	bool from_file = false;                          // (the select held came from the file, not this run's boot)
+	std::mutex m;
+	std::condition_variable cv;
+	std::string zip, booting;        // (the version and shape it's of, "" none yet; and booting to it now, "" none)
+	std::weak_ptr<const std::vector<u8>> live;
+	std::vector<char> packed;        // (zstd)
+	size_t size = 0;
+};
+// (a vector's memory given back: clear() keeps it)
+template <class T> void free_all(std::vector<T> &v) { std::vector<T>().swap(v); }
+Selects &selects(const std::string &id)
+{
+	static std::mutex m;
+	static auto *all = new std::map<std::string, std::unique_ptr<Selects>>;
+	std::lock_guard<std::mutex> g(m);
+	auto &k = (*all)[id];
+	if (!k) k = std::make_unique<Selects>();
+	return *k;
+}
+// (the same one: a weak and a strong hold of it)
+template <class T> bool same_one(const std::weak_ptr<T> &a, const std::shared_ptr<T> &b) { return b && !a.owner_before(b) && !b.owner_before(a); }
 
 struct Preview::Impl
 {
@@ -173,10 +221,19 @@ struct Preview::Impl
 	{
 		if (stage >= 0 && stage_at) { const int32_t v = stage; memcpy(&board->ram[stage_at], &v, 4); }
 	}
-	std::vector<u8> s_select;      // (whole: the others' pages are told from its)
+	std::shared_ptr<const std::vector<u8>> select_held;   // (whole: the others' pages are told from its; every board's the same one)
+	const std::vector<u8> &s_select() const { return *select_held; }
+	bool take_select(const std::string &zip);      // (true: had, and the board there; false: to be booted to, and given)
+	void give_select(const std::string &zip);
+	void learnt_to(int c), learnt_from();          // (the costumes' first fighters given to the others and the file, and had from them)
+	bool file_read(Selects &k, const std::string &zip);
+	void file_write(Selects &k);
+	void select_left(const std::string &zip);      // (this board going: packed if it's the last to hold it)
+	std::string sel_id;                             // (its version and shape: Selects's)
+	void drop_mark();                               // (its own mark of a fighter it's on its way to, taken away)
 	Packed s_ready, s_loading;
-	void keep(Packed &k) { std::vector<u8> flat; board->save_state(flat); k.pack(flat, s_select); }
-	void back(const Packed &k) { std::vector<u8> flat; k.unpack(flat, s_select); board->load_state(flat.data(), flat.size()); }
+	void keep(Packed &k) { std::vector<u8> flat; board->save_state(flat); k.pack(flat, s_select()); }
+	void back(const Packed &k) { std::vector<u8> flat; k.unpack(flat, s_select()); board->load_state(flat.data(), flat.size()); }
 	// Another fighter in a costume already loaded: not the way from the pick to the loading again (278 fields: the
 	// mode and versus screens), but the costume's first fighter's save at the loading (`save`, at `at`) with what
 	// this fighter's pick made otherwise: each byte of main RAM PROBE fields after the pick that differs from the
@@ -194,6 +251,25 @@ struct Preview::Impl
 	// saves there and at Ready were made with
 	uint32_t mid_len = MID;
 	std::vector<u8> s_mid;
+	uint32_t mid_at = 0;         // (the fields into the loading it's made at: mid_len, or fewer, below)
+	// Most fighters' colours are made long before the loading's end (by the 28th field of 160 one part of Akira's, the 44th
+	// all four), and a change replayed all of it, 0.28 s. So a way (a part, and from and to which kind of colour: as made, a
+	// value or an own one) learns from its first change, done all the way, where its bytes are and the last field they were
+	// written in; from then on it stops SETTLED fields past that, those bytes unchanged in the last half of them. Its first
+	// CHECKS short ones are done the full way as well and must leave Ready the same byte for byte; else, or still being
+	// written, the full way for good. Trusted, every RECHECK-th is checked again (a value of the same kind could write
+	// later than those seen). For the costume and items loaded: forgotten with them
+	struct Run { bool elan; uint32_t at, n; };
+	struct Way { std::vector<Run> where; uint32_t need = 0; int checked = 0, used = 0; bool never = false; };
+	std::array<Way, 4 * 9> ways;
+	static constexpr int CHECKS = 2, RECHECK = 4;
+	// The last few looks' Ready saves of the fighter loaded, the newest first: gone back to at once (an item tried and the
+	// one before it, the swatches' same looks seen from another side), not loaded again, 0.45 s. Colours alone aren't kept:
+	// they're as quick again
+	struct Again { Vf4Look look; int stage; uint32_t field; Packed ready; };
+	std::deque<Again> again;
+	static constexpr size_t AGAIN = 4;
+	static constexpr uint32_t SETTLED = 16;
 	Vf4Look mid_look, ready_look;
 	int mid_stage = -1, ready_stage = -1;
 	uint32_t ready_field = 0;
@@ -210,6 +286,8 @@ struct Preview::Impl
 	// (a PC that can't keep the pace: the in-betweens go first, then the detail, down to 2x; tried again the next time
 	// it's looked at)
 	int most_pictures = 4, most_scale = 12;
+	int sharp_pictures = 0, sharp_scale = 0, well = 0, tries = 0;   // (what they were before it got lighter, 0 not lighter; the counts in a row on time since; the times tried as before this visit)
+	std::atomic<uint32_t> shown_fields{0};   // (fields())
 	std::atomic<bool> want_tap{false};   // (tap())
 	std::atomic<float> side{0};                           // (across())
 	int shape = SHAPE_4_3;
@@ -291,7 +369,7 @@ struct Preview::Impl
 		ren.hide_near = hide_was[std::min(lag, hide_n - 1)];
 		ren.backdrop_at = side.load();
 	}
-	void loop();
+	void loop(const std::string &zip);
 	bool load(const std::string &zip, std::string &error);
 	void learn(int c, int fighter, bool vf1);
 	std::string error;   // (load's, for error())
@@ -417,7 +495,10 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 			x.ren.render(f, x.board->vram.data(), x.board->eram.data());
 			// (test, VF4PLAY_TEST_PREVIEW_SLOW=MS: each picture that much longer for each step of its detail)
 			static const double slow = getenv("VF4PLAY_TEST_PREVIEW_SLOW") ? atof(getenv("VF4PLAY_TEST_PREVIEW_SLOW")) : 0;
-			if (slow > 0 && x.p.looked_at) std::this_thread::sleep_for(std::chrono::microseconds((long long)(slow * 1e3 * x.ren.scale)));
+			// (MS:S: for the first S seconds of it only, a slow spell that passes)
+			static const double slow_for = [] { const char *e = getenv("VF4PLAY_TEST_PREVIEW_SLOW"); const char *c = e ? strchr(e, ':') : nullptr; return c ? atof(c + 1) : 1e9; }();
+			static const auto slow_from = clk::now();
+			if (slow > 0 && x.p.looked_at && std::chrono::duration<double>(clk::now() - slow_from).count() < slow_for) std::this_thread::sleep_for(std::chrono::microseconds((long long)(slow * 1e3 * x.ren.scale)));
 			if (dump && !x.ren.last_rtt)
 			{
 				static uint32_t dn = 0;
@@ -485,7 +566,9 @@ bool Preview::open(const std::string &zip, std::string &)
 			x.p.state_ = State::failed;
 			return;
 		}
-		x.loop();
+		x.sel_id = zip + "|shape " + std::to_string(x.shape);
+		x.loop(x.sel_id);
+		x.select_left(x.sel_id);
 		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: its loop left\n");
 		x.ren.drain();   // (nothing left for the GPU's thread to fill)
 		if (getenv("VF4_TEST_GPU_END")) fprintf(stderr, "preview end: drained\n");
@@ -580,6 +663,7 @@ float Preview::crop() const
 	return d->pic_crop;
 }
 
+uint32_t Preview::fields() const { return d->shown_fields.load(std::memory_order_relaxed); }
 void Preview::alone(bool on) { d->alone = on; }
 void Preview::detail(int scale) { d->want_scale = std::clamp(scale, 1, 12); }
 
@@ -659,7 +743,7 @@ bool Preview::Impl::carry(const Base &b, const std::vector<u8> &ram_then, std::v
 {
 	const size_t H = Board::STATE_HEADER;
 	if (ram_then.size() != b.probe.size() || b.save.size < H + ram_then.size()) return false;
-	b.save.unpack(out, s_select);
+	b.save.unpack(out, s_select());
 	size_t n = 0;
 	for (size_t q = 0; q < ram_then.size(); q += 4096)
 	{
@@ -693,18 +777,263 @@ void Preview::Impl::learn(int c, int fighter, bool vf1)
 	b.bad = loading_at != b.at || s_loading.size != b.save.size || !carry(b, probe, made);
 	if (!b.bad)
 	{
-		s_loading.unpack(now, s_select);
+		s_loading.unpack(now, s_select());
 		b.bad = memcmp(made.data() + H, now.data() + H, made.size() - H) != 0;
 	}
 	b.learned = !b.bad;
+	if (b.learned) learnt_to(c);
 	if (b.bad) b.save.clear(), b.probe.clear(), b.probe.shrink_to_fit();
 	probe.clear();
 	probe.shrink_to_fit();
 }
 
-void Preview::Impl::loop()
+bool Preview::Impl::take_select(const std::string &zip)
+{
+	Selects &k = selects(sel_id);
+	std::unique_lock<std::mutex> lk(k.m);
+	if (!p.keep_file.empty()) k.file = p.keep_file, k.key = p.keep_key;
+	for (;;)
+	{
+		if (k.zip == zip)
+		{
+			if ((select_held = k.live.lock())) break;
+			if (!k.packed.empty())
+			{
+				auto flat = std::make_shared<std::vector<u8>>(k.size);
+				const bool ok = ZSTD_decompress(flat->data(), k.size, k.packed.data(), k.packed.size()) == k.size;
+				free_all(k.packed);   // (packed again when the last board goes: not held twice meanwhile)
+				if (ok) { k.live = select_held = std::move(flat); break; }
+			}
+		}
+		if (k.booting.empty() && !k.file_tried && k.zip.empty() && !k.file.empty())
+		{
+			k.file_tried = true;
+			if (file_read(k, zip)) continue;
+		}
+		if (k.booting.empty()) { k.booting = zip, k.booting_by = this; return false; }
+		k.cv.wait_for(lk, std::chrono::milliseconds(50));
+		std::lock_guard<std::mutex> g(m);
+		if (quit) return true;   // (select_held empty: loop() ends)
+	}
+	lk.unlock();
+	if (!board->load_state(select_held->data(), select_held->size()))
+	{
+		// (not this board's kind of save after all: forgotten, the file too, and booted as if there were none)
+		fprintf(stderr, "preview: the select's save not taken: booted instead\n");
+		lk.lock();
+		if (same_one(k.live, select_held)) k.zip.clear(), k.live.reset(), free_all(k.packed), k.load.reset();
+		for (auto &l : k.learnt) l = {};
+		if (!k.file.empty()) remove(k.file.c_str());
+		select_held.reset();
+		board->reset();
+		field = 0;
+		lk.unlock();
+		return take_select(zip);   // (from the top: booted by this one, or another's boot taken; never this save again)
+	}
+	rec->resume_game();        // (the game's own program in RAM from here, as a match's state taken: wide_view.cpp)
+	rec->ensure(board->cpu);
+	field = save_at();
+	learnt_from();
+	return true;
+}
+
+void Preview::Impl::give_select(const std::string &zip)
+{
+	auto flat = std::make_shared<std::vector<u8>>();
+	board->save_state(*flat);
+	no_boards(flat->data());   // (every board's, and the file's)
+	select_held = flat;
+	Selects &k = selects(sel_id);
+	std::lock_guard<std::mutex> g(k.m);
+	k.zip = zip, k.live = select_held, k.from_file = false;
+	free_all(k.packed);
+	if (k.booting_by == this) k.booting.clear(), k.booting_by = nullptr;
+	k.load.reset();
+	for (auto &l : k.learnt) l = {};
+	k.file_due = true;
+	k.cv.notify_all();
+}
+
+void Preview::Impl::select_left(const std::string &zip)
+{
+	Selects &k = selects(sel_id);
+	std::lock_guard<std::mutex> g(k.m);
+	if (k.loading_by == this) k.loading_fighter = -1, k.loading_by = nullptr;
+	if (k.booting_by == this) k.booting.clear(), k.booting_by = nullptr;   // (left as it booted: the next one boots)
+	k.cv.notify_all();
+	if (!select_held) return;
+	const bool live = same_one(k.live, select_held);
+	if (live && k.packed.empty() && select_held.use_count() == 1)
+	{
+		const auto t0 = clk::now();
+		std::vector<char> z(ZSTD_compressBound(select_held->size()));
+		ZSTD_CCtx *cc = ZSTD_createCCtx();
+		ZSTD_CCtx_setParameter(cc, ZSTD_c_compressionLevel, 1), ZSTD_CCtx_setParameter(cc, ZSTD_c_checksumFlag, 1);
+		const size_t n = ZSTD_compress2(cc, z.data(), z.size(), select_held->data(), select_held->size());
+		ZSTD_freeCCtx(cc);
+		if (!ZSTD_isError(n)) k.size = select_held->size(), k.packed.assign(z.begin(), z.begin() + ptrdiff_t(n));
+		if (test_log) fprintf(stderr, "(test) the select's save kept: %.1f MB of %.1f, %.2f s\n", double(n) / 1e6, double(select_held->size()) / 1e6, std::chrono::duration<double>(clk::now() - t0).count());
+	}
+	if (live && k.file_due && !k.packed.empty() && select_held.use_count() == 1) file_write(k);
+	select_held.reset();
+}
+
+void Preview::Impl::drop_mark()
+{
+	Selects &k = selects(sel_id);
+	std::lock_guard<std::mutex> g(k.m);
+	if (k.loading_by == this) k.loading_fighter = -1, k.loading_by = nullptr, k.cv.notify_all();
+}
+
+void Preview::Impl::learnt_to(int c)
+{
+	const Base &b = bases[c];
+	const size_t H = Board::STATE_HEADER;
+	const std::vector<u8> was(s_select().begin() + ptrdiff_t(H), s_select().begin() + ptrdiff_t(H + b.probe.size()));
+	Selects::Learnt l;
+	l.have = true, l.vf1 = b.vf1, l.fighter = b.fighter, l.at = b.at, l.save = b.save;
+	l.probe.pack(b.probe, was);
+	Selects &k = selects(sel_id);
+	std::lock_guard<std::mutex> g(k.m);
+	if (!same_one(k.live, select_held) || k.learnt[c].have) return;
+	k.learnt[c] = std::move(l), k.file_due = true;
+}
+
+void Preview::Impl::learnt_from()
+{
+	Selects::Learnt l[2];
+	{
+		Selects &k = selects(sel_id);
+		std::lock_guard<std::mutex> g(k.m);
+		for (int c = 0; c < 2; c++) l[c] = k.learnt[c];
+	}
+	const size_t H = Board::STATE_HEADER;
+	std::vector<u8> was;
+	for (int c = 0; c < 2; c++)
+	{
+		if (!l[c].have) continue;
+		if (was.empty()) was.assign(s_select().begin() + ptrdiff_t(H), s_select().begin() + ptrdiff_t(H + board->ram.size()));
+		Base &b = bases[c];
+		b.save = std::move(l[c].save), l[c].probe.unpack(b.probe, was);
+		b.at = l[c].at, b.fighter = l[c].fighter, b.vf1 = l[c].vf1, b.learned = true, b.bad = false;
+	}
+}
+
+// The file: a line of what it's for, its sizes, then the select's save and the costumes' first fighters', each packed (zstd,
+// with its check). Anything amiss in it: booted as if there were none, and made again
+namespace {
+constexpr char FILE_MAGIC[8] = {'V', 'F', '4', 'S', 'E', 'L', '0', '1'};
+void put(std::vector<char> &o, const void *p, size_t n) { o.insert(o.end(), (const char *)p, (const char *)p + n); }
+void put_packed(std::vector<char> &o, const Packed &k)
+{
+	const uint64_t n[4] = {k.size, k.at.size(), k.pages.size(), k.tail.size()};
+	put(o, n, sizeof n);
+	put(o, k.at.data(), k.at.size() * 4), put(o, k.pages.data(), k.pages.size()), put(o, k.tail.data(), k.tail.size());
+}
+struct Cursor
+{
+	const std::vector<char> &v;
+	size_t at = 0;
+	bool get(void *p, size_t n) { if (n > v.size() - at) return false; memcpy(p, v.data() + at, n); at += n; return true; }
+	// (one of `size` bytes, unpacked over a base of `base`: its whole pages all within both, each in it once)
+	bool packed(Packed &k, size_t size, size_t base)
+	{
+		uint64_t n[4];
+		if (!get(n, sizeof n) || n[0] != size || n[3] > size || (n[0] - n[3]) % 4096 || n[0] - n[3] > base || n[1] > (n[0] - n[3]) / 4096 || n[2] != n[1] * 4096) return false;
+		if (n[1] * 4 + n[2] + n[3] > v.size() - at) return false;   // (the bytes there before any's made room for)
+		k.size = size_t(n[0]), k.at.resize(size_t(n[1])), k.pages.resize(size_t(n[2])), k.tail.resize(size_t(n[3]));
+		if (!get(k.at.data(), k.at.size() * 4) || !get(k.pages.data(), k.pages.size()) || !get(k.tail.data(), k.tail.size())) return false;
+		const size_t whole = (k.size - k.tail.size()) / 4096;
+		for (size_t i = 0; i < k.at.size(); i++)
+			if (k.at[i] >= whole || (i && k.at[i] <= k.at[i - 1])) return false;   // (in order, as pack() makes them)
+		return true;
+	}
+};
+} // namespace
+
+bool Preview::Impl::file_read(Selects &k, const std::string &zip)
+{
+	const size_t fixed = board->fixed_state_size();
+	FILE *f = fopen(k.file.c_str(), "rb");
+	if (!f) return false;
+	std::vector<char> v;
+	char buf[65536];
+	// (never more than a select's twice: a file that's grown wrong isn't read into memory whole)
+	for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0 && v.size() <= fixed * 2;) v.insert(v.end(), buf, buf + n);
+	fclose(f);
+	if (v.size() > fixed * 2) return false;
+	Cursor c{v};
+	char magic[8];
+	uint64_t n[4];   // (the key's, the select's whole, it packed, the rest's packed)
+	if (!c.get(magic, 8) || memcmp(magic, FILE_MAGIC, 8) || !c.get(n, sizeof n) || n[0] > 8192) return false;
+	std::string key(size_t(n[0]), '\0');
+	if (!c.get(key.data(), key.size()) || key != k.key + "|" + zip || n[2] > v.size() || n[3] > v.size() || c.at + n[2] + n[3] != v.size()) return false;
+	if (n[1] < fixed || n[1] > fixed * 2 || ZSTD_getFrameContentSize(v.data() + c.at, size_t(n[2])) != n[1]) return false;
+	auto flat = std::make_shared<std::vector<u8>>(size_t(n[1]));
+	if (ZSTD_decompress(flat->data(), flat->size(), v.data() + c.at, size_t(n[2])) != flat->size()) return false;
+	std::vector<char> rest;
+	{
+		const unsigned long long whole = ZSTD_getFrameContentSize(v.data() + c.at + n[2], size_t(n[3]));
+		if (whole > (256ull << 20)) return false;   // (or not known, or no frame)
+		rest.resize(size_t(whole));
+		if (ZSTD_decompress(rest.data(), rest.size(), v.data() + c.at + n[2], size_t(n[3])) != rest.size()) return false;
+	}
+	Selects::Learnt l[2];
+	Cursor r{rest};
+	for (auto &x : l)
+	{
+		int32_t w[4];
+		if (!r.get(w, sizeof w)) return false;
+		if (!(x.have = w[0] != 0)) continue;
+		x.vf1 = w[1] != 0, x.fighter = w[2], x.at = uint32_t(w[3]);
+		uint64_t size;
+		if (x.fighter < 0 || x.fighter >= VF4_FIGHTERS || x.at > save_at() + GAVE_UP) return false;
+		if (!r.get(&size, 8) || size < fixed || size > fixed * 2 || !r.packed(x.save, size_t(size), size_t(n[1])) || !r.packed(x.probe, board->ram.size(), board->ram.size())) return false;
+	}
+	k.zip = zip, k.live = select_held = flat, k.file_due = false, k.from_file = true;
+	k.size = flat->size();
+	free_all(k.packed);   // (packed again when the last board goes, as a booted one's)
+	for (int i = 0; i < 2; i++) k.learnt[i] = std::move(l[i]);
+	fprintf(stderr, "customize: the start kept from before, %.1f MB\n", double(v.size()) / 1e6);
+	return true;
+}
+
+void Preview::Impl::file_write(Selects &k)
+{
+	if (k.file.empty()) return;
+	k.file_due = false;
+	std::vector<char> rest;
+	for (auto &x : k.learnt)
+	{
+		const int32_t w[4] = {x.have, x.vf1, x.fighter, int32_t(x.at)};
+		put(rest, w, sizeof w);
+		if (!x.have) continue;
+		if (!x.save.at.empty() && x.save.at[0] == 0) no_boards(x.save.pages.data());
+		const uint64_t size = x.save.size;
+		put(rest, &size, 8), put_packed(rest, x.save), put_packed(rest, x.probe);
+	}
+	std::vector<char> z(ZSTD_compressBound(rest.size()));
+	ZSTD_CCtx *cc = ZSTD_createCCtx();
+	ZSTD_CCtx_setParameter(cc, ZSTD_c_compressionLevel, 1), ZSTD_CCtx_setParameter(cc, ZSTD_c_checksumFlag, 1);
+	const size_t zn = ZSTD_compress2(cc, z.data(), z.size(), rest.data(), rest.size());
+	ZSTD_freeCCtx(cc);
+	const std::string tmp = k.file + ".new";
+	FILE *f = ZSTD_isError(zn) ? nullptr : fopen(tmp.c_str(), "wb");
+	if (!f) return;
+	const std::string key = k.key + "|" + k.zip;   // (the build and files, and the version and shape it's of)
+	const uint64_t n[4] = {key.size(), k.size, k.packed.size(), zn};
+	fwrite(FILE_MAGIC, 1, 8, f), fwrite(n, 1, sizeof n, f), fwrite(key.data(), 1, key.size(), f);
+	fwrite(k.packed.data(), 1, k.packed.size(), f), fwrite(z.data(), 1, zn, f);
+	const bool ok = close_and_replace(f, tmp, k.file);
+	fprintf(stderr, "customize: the start kept for the next time, %.1f MB%s\n", double(k.packed.size() + zn) / 1e6, ok ? "" : " (not written)");
+}
+
+void Preview::Impl::loop(const std::string &zip)
 {
 	// The boot to the select, unseen and as fast as it goes, then the save
+	const auto boot_t0 = clk::now();
+	const bool had = take_select(zip);
+	if (had && !select_held) return;   // (quit while waiting)
 	while (field < save_at())
 	{
 		{
@@ -722,7 +1051,8 @@ void Preview::Impl::loop()
 		}
 		run_field(b);
 	}
-	board->save_state(s_select);
+	if (!had) give_select(zip);
+	if (test_log) fprintf(stderr, "(test) %s: at the select in %.2f s\n", p.looked_at ? "preview" : "swatches", std::chrono::duration<double>(clk::now() - boot_t0).count());
 	for (;;)
 	{
 		int fighter, costume;
@@ -759,83 +1089,265 @@ void Preview::Impl::loop()
 		for (int k = 0; k < 4 && fast; k++)   // (a colour to or from "as made" that's known to make more than colours)
 			if (made_up(look, k) != made_up(ready_look, k) && from_as_made.count(fighter * 8 + costume * 4 + k)) fast = false;
 		draw = false;
+		const bool others = same && !s_ready.empty() && !(colourless(look) == colourless(ready_look) && ready_stage == stage);   // (the shown one to be kept)
+		if (const auto k = std::find_if(again.begin(), again.end(), [&](const Again &a) { return a.look == look && a.stage == stage; });
+		    same && mid_len >= MID && (k != again.end() || (!s_ready.empty() && look == ready_look && stage == ready_stage)))
+		{
+			if (k != again.end() && !(look == ready_look && stage == ready_stage && !s_ready.empty()))
+			{
+				Again a = std::move(*k);
+				again.erase(k);
+				if (others) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), ways = {};
+				s_ready = std::move(a.ready), ready_field = a.field, ready_look = look, ready_stage = stage;
+			}
+			back(s_ready);
+			field = ready_field;
+			if (test_log) fprintf(stderr, "(test) %s: a look gone back to\n", p.looked_at ? "preview" : "swatches");
+			fast = true;
+		}
+		else
+		{
+		if (others) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), s_ready.clear();
+		while (again.size() > AGAIN) again.pop_back();
+		const auto fast_t0 = clk::now();
+		double fast_ms[4] = {};
+		auto lap = [&](int i) { fast_ms[i] = std::chrono::duration<double, std::milli>(clk::now() - fast_t0).count(); };
 		if (fast)
 		{
-			// (from the loading's save to MID: as the replay below does there, the look written and the stage)
-			auto to_mid = [&](const Vf4Look &l) {
+			// What a run with the new look leaves different, `len` fields into the loading, from one with the look shown: the
+			// bytes copied into Ready's save (as rc8, at mid_len; shorter where it's been seen to give the same)
+			struct Delta { std::vector<Run> runs; std::vector<u8> bytes; size_t vram = 0, elan = 0; uint32_t len = 0; };
+			std::vector<u32> marks;          // (the last replay's: each field's Board::mark)
+			std::vector<uint32_t> last_of;   // (and the last field each watched run changed in; 0 none)
+			uint32_t last_written = 0;       // (the latest of them)
+			auto replay = [&](const Vf4Look &l, uint32_t len, const std::vector<Run> *watch) {
 				std::array<Vf4Look, VF4_FIGHTERS> ls{};
 				ls[size_t(fighter)] = l;
 				back(s_loading);
-				for (field = loading_at; field < loading_at + mid_len; )
+				marks.clear();
+				last_of.assign(watch ? watch->size() : 0, 0);
+				last_written = 0;
+				std::vector<u8> now, was;
+				auto read = [&](std::vector<u8> &out) {
+					out.clear();
+					for (const Run &q : *watch) { const u8 *at = (q.elan ? board->eram : board->vram).data() + q.at; out.insert(out.end(), at, at + q.n); }
+				};
+				if (watch) read(was);
+				for (field = loading_at; field < loading_at + len;)
 				{
 					vf4_custom_patch(*board, ls.data());
 					put_stage();
+					marks.push_back(board->mark());
 					run_field(0);
+					if (!watch) continue;
+					read(now);
+					if (now == was) continue;
+					last_written = field - loading_at;
+					size_t at = 0;
+					for (size_t i = 0; i < watch->size(); at += (*watch)[i++].n)
+						if (memcmp(&now[at], &was[at], (*watch)[i].n)) last_of[i] = last_written;
+					was.swap(now);
 				}
 			};
-			// the bytes the new colours made differently, against MID's save (its memories whole, at their places in it)
-			struct Run { bool elan; uint32_t at, n; };
-			std::vector<Run> runs;
-			std::vector<u8> bytes;
-			auto collect = [&](const std::vector<u8> &now, const u8 *was, bool elan) {
-				for (size_t q = 0; q < now.size(); q += 4096)
-				{
-					if (!memcmp(&now[q], was + q, 4096)) continue;
-					for (size_t i = q, end = q + 4096; i < end;)
-					{
-						if (now[i] == was[i]) { i++; continue; }
-						size_t j = i;
-						while (j < end && now[j] != was[j]) j++;
-						runs.push_back({elan, uint32_t(i), uint32_t(j - i)});
-						bytes.insert(bytes.end(), now.begin() + ptrdiff_t(i), now.begin() + ptrdiff_t(j));
-						i = j;
-					}
-				}
-			};
+			bool at_end = true;   // (the board where the last replay left it: not once same_in_ready's been back to Ready)
 			const size_t vram_in = Board::STATE_HEADER + board->ram.size() + board->aram.size(), eram_in = vram_in + board->vram.size();
-			if (s_mid.empty() || mid_look != ready_look || mid_stage != stage)
+			auto delta = [&](uint32_t len, const std::vector<Run> *watch, Delta &d) {
+				if (s_mid.empty() || mid_look != ready_look || mid_stage != stage || mid_at != len)   // (the look shown's save there)
+				{
+					replay(ready_look, len, nullptr);
+					board->save_state(s_mid);
+					mid_look = ready_look, mid_stage = stage, mid_at = len;
+				}
+				replay(look, len, watch);
+				at_end = true;
+				d = Delta{};
+				d.len = len;
+				auto collect = [&](const std::vector<u8> &now, const u8 *was, bool elan) {
+					for (size_t q = 0; q < now.size(); q += 4096)
+					{
+						if (!memcmp(&now[q], was + q, 4096)) continue;
+						for (size_t i = q, end = q + 4096; i < end;)
+						{
+							if (now[i] == was[i]) { i++; continue; }
+							size_t j = i;
+							while (j < end && now[j] != was[j]) j++;
+							d.runs.push_back({elan, uint32_t(i), uint32_t(j - i)});
+							d.bytes.insert(d.bytes.end(), now.begin() + ptrdiff_t(i), now.begin() + ptrdiff_t(j));
+							(elan ? d.elan : d.vram) += j - i;
+							i = j;
+						}
+					}
+				};
+				collect(board->vram, s_mid.data() + vram_in, false);
+				collect(board->eram, s_mid.data() + eram_in, true);
+			};
+			// (two Deltas the same in Ready: each put in a copy of its video and Elan RAM)
+			auto same_in_ready = [&](const Delta &x, const Delta &y) {
+				at_end = false;
+				back(s_ready);
+				std::vector<u8> vx = board->vram, ex = board->eram, vy = board->vram, ey = board->eram;
+				auto put = [](const Delta &d, std::vector<u8> &v, std::vector<u8> &e) {
+					size_t at = 0;
+					for (const Run &r : d.runs) { memcpy((r.elan ? e : v).data() + r.at, d.bytes.data() + at, r.n); at += r.n; }
+				};
+				put(x, vx, ex), put(y, vy, ey);
+				return vx == vy && ex == ey;
+			};
+			auto sorted = [](std::vector<Run> &v) {
+				std::sort(v.begin(), v.end(), [](const Run &a, const Run &b) { return a.elan != b.elan ? a.elan < b.elan : a.at != b.at ? a.at < b.at : a.n < b.n; });
+				v.erase(std::unique(v.begin(), v.end(), [](const Run &a, const Run &b) { return a.elan == b.elan && a.at == b.at && a.n == b.n; }), v.end());
+			};
+			// the ways this change takes: each part changed, from and to which kind of colour (as made, a value, an own one)
+			auto kind = [](const Vf4Look &l, int k) { return l.rgb[k] ? 2 : l.colour[k] ? 1 : 0; };
+			std::vector<int> mine;
+			for (int k = 0; k < 4; k++)
+				if (look.colour[k] != ready_look.colour[k] || look.rgb[k] != ready_look.rgb[k]) mine.push_back(k * 9 + kind(ready_look, k) * 3 + kind(look, k));
+			bool known = !mine.empty(), trusted = true;
+			uint32_t len = 0;
+			std::vector<Run> watched;
+			for (int w : mine)
 			{
-				to_mid(ready_look);
-				board->save_state(s_mid);
-				mid_look = ready_look;
-				mid_stage = stage;
+				const Way &x = ways[size_t(w)];
+				known = known && !x.never && x.need && x.need < mid_len;
+				trusted = trusted && x.checked >= CHECKS;
+				len = std::max(len, x.need);
+				watched.insert(watched.end(), x.where.begin(), x.where.end());
 			}
-			to_mid(look);
-			collect(board->vram, s_mid.data() + vram_in, false);
-			collect(board->eram, s_mid.data() + eram_in, true);
-			if (bytes.size() > COLOURS_AT_MOST)   // (far more than colours make: the full way instead, and remembered)
+			sorted(watched);
+			bool recheck = false;
+			if (known && trusted)
+				for (int w : mine) recheck = ++ways[size_t(w)].used % RECHECK == 0 || recheck;
+			auto never = [&](const char *why) {
+				for (int w : mine) ways[size_t(w)].never = true;
+				if (test_log) fprintf(stderr, "(test) colours alone: the short way not for parts %d..: %s\n", mine.empty() ? -1 : mine[0], why);
+			};
+			Delta d;
+			bool done = false;
+			if (known)
 			{
+				delta(len, &watched, d);
+				if (last_written + SETTLED / 2 > len) never("still being written");   // (then the full way, below)
+				else if (trusted && !recheck) done = true;
+				else
+				{
+					// (not yet seen to give the same as the full way, CHECKS times, or due again: both, and the full way's taken)
+					Delta full;
+					delta(mid_len, nullptr, full);
+					if (same_in_ready(d, full)) { for (int w : mine) ways[size_t(w)].checked++; }
+					else never("not the same as the full way");
+					d = std::move(full);
+					done = true;
+				}
+			}
+			if (!done)
+			{
+				// the full way; and what it says of where and by when this change's bytes are written, for the next time
+				const bool refine = !mine.empty() && std::all_of(mine.begin(), mine.end(), [&](int w) { return !ways[size_t(w)].never && ways[size_t(w)].need >= mid_len; });
+				delta(mid_len, refine ? &watched : nullptr, d);
+				for (int w : mine)
+				{
+					Way &x = ways[size_t(w)];
+					if (x.never || (x.need && !refine) || d.runs.empty()) continue;
+					if (!refine)   // (by the pages written: when each was last, among the fields' marks)
+					{
+						uint32_t by = 0;
+						for (const Run &q : d.runs)
+							for (uint32_t o = q.at & ~4095u; o < q.at + q.n; o += 4096)
+							{
+								const u32 g = q.elan ? board->eram_page_at(o) : board->vram_page_at(o);
+								by = std::max(by, uint32_t(std::upper_bound(marks.begin(), marks.end(), g - 1) - marks.begin()));
+							}
+						x.where = d.runs, x.need = by + SETTLED;   // (past the loading's end: watched byte by byte next time)
+					}
+					else   // (by the bytes: those that go on changing to its end, a light's, left out; none left, never)
+					{
+						std::vector<Run> still;
+						uint32_t by = 0;
+						for (size_t i = 0; i < watched.size(); i++)
+							if (last_of[i] && last_of[i] + 4 <= mid_len) still.push_back(watched[i]), by = std::max(by, last_of[i]);
+						if (still.empty() || by + SETTLED >= mid_len) x.never = true;
+						else x.where = std::move(still), x.need = by + SETTLED;
+					}
+					if (test_log) fprintf(stderr, "(test) colours alone: way %d %s\n", w, x.never ? "never short" : ("by field " + std::to_string(x.need)).c_str());
+				}
+			}
+			const bool too_much = d.vram + d.elan > COLOURS_AT_MOST && (d.vram > TEXTURES_AT_MOST || d.elan > TEXTURES_ELAN_AT_MOST);
+			if (too_much)   // (far more than colours make: the full way instead, and remembered)
+			{
+				if (test_log) fprintf(stderr, "(test) colours alone: too much differs, video %zu, Elan %zu\n", d.vram, d.elan);
+				// (the part it's known of: with several to or from "as made" at once it could be any of them. All marked, Lei-Fei's
+				// shoes' picture came the full way while the plain look's hadn't, his robe further on in its swing, and their
+				// colour was lost)
+				int which = -1, many = 0;
 				for (int k = 0; k < 4; k++)
-					if (made_up(look, k) != made_up(ready_look, k)) from_as_made.insert(fighter * 8 + costume * 4 + k);
+					if (made_up(look, k) != made_up(ready_look, k)) which = k, many++;
+				if (many == 1) from_as_made.insert(fighter * 8 + costume * 4 + which);
 				fast = false;
 			}
 			else
 			{
-				board->save_state(s_mid);   // (the new colours' save at MID, for the next change)
-				mid_look = look;
+				// (the board's at the new look's end of the last replay: its save there, for the next change)
+				if (at_end && d.len == mid_at) board->save_state(s_mid), mid_look = look;
+				else s_mid.clear();
 				back(s_ready);
 				size_t at = 0;
-				for (const Run &r : runs)
+				for (const Run &r : d.runs)
 				{
-					if (r.elan) board->poke_eram(r.at, bytes.data() + at, r.n);
-					else board->poke_vram(r.at, bytes.data() + at, r.n);
+					if (r.elan) board->poke_eram(r.at, d.bytes.data() + at, r.n);
+					else board->poke_vram(r.at, d.bytes.data() + at, r.n);
 					at += r.n;
 				}
 				keep(s_ready);
 				field = ready_field;
 				ready_look = look;
+				lap(3);
+				if (test_log) fprintf(stderr, "(test) colours alone: %.0f ms, %u fields%s\n", fast_ms[3], d.len, d.len < mid_len ? ", the short way" : "");
 			}
 		}
 		if (!fast)
 		{
 			const auto way_t0 = clk::now();
+			ways = {};
+			if (!same) again.clear();
 			Base &base = bases[costume ? 1 : 0];
 			bool short_way = !same && base.learned && base.vf1 == look.vf1;
-			bool changed = false;
-			if (short_way)
+			bool changed = false, had_load = false;
+			// (the other board's loading of the same fighter taken, waited for if it's on its way there now)
+			auto theirs = [&]() -> std::shared_ptr<const Selects::Load> {
+				Selects &k = selects(sel_id);
+				std::unique_lock<std::mutex> lk(k.m);
+				for (int i = 0; i < 300; i++)
+				{
+					if (!same_one(k.live, select_held)) return nullptr;
+					if (k.load && k.load->fighter == fighter && k.load->costume == costume && k.load->vf1 == look.vf1) return k.load;
+					// (none on its way there, or this board's own mark left from a request it didn't finish: this one marks it)
+					if (k.loading_by == this || k.loading_by == nullptr || k.loading_fighter != fighter || k.loading_costume != costume || k.loading_vf1 != look.vf1)
+					{
+						if (k.loading_by == this || k.loading_by == nullptr)
+							k.loading_fighter = fighter, k.loading_costume = costume, k.loading_vf1 = look.vf1, k.loading_by = this;
+						return nullptr;
+					}
+					k.cv.wait_for(lk, std::chrono::milliseconds(10));
+					std::lock_guard<std::mutex> g(m);
+					if (quit || want_gen != gen) return nullptr;
+				}
+				return nullptr;
+			};
+			if (const auto l = same ? nullptr : theirs())
+			{
+				s_loading = l->save;
+				back(s_loading);
+				keep(s_loading);   // (made this board's own: the next back() puts back only the pages written since, not all 88 MB compared)
+				field = loading_at = l->at;
+				mid_len = l->mid_len;
+				s_mid.clear();
+				loaded_fighter = fighter, loaded_costume = costume, loaded_vf1 = look.vf1;
+				short_way = had_load = true;
+			}
+			if (short_way && !had_load)
 			{
 				// the pick, and PROBE fields past it: the bytes it sets read, and put in the costume's save at the loading
-				board->load_state(s_select.data(), s_select.size());
+				board->load_state(s_select().data(), s_select().size());
 				for (field = save_at(); field < pick_at() + PROBE;)
 				{
 					uint8_t *r = board->ram.data();
@@ -859,7 +1371,7 @@ void Preview::Impl::loop()
 			}
 			if (short_way) {}
 			else if (same) back(s_loading), field = loading_at;
-			else board->load_state(s_select.data(), s_select.size()), field = save_at(), s_loading.clear(), s_mid.clear();
+			else board->load_state(s_select().data(), s_select().size()), field = save_at(), s_loading.clear(), s_mid.clear();
 			const bool from_loading = same || short_way;
 			bool past_mode = !mode_screen || from_loading, on_mode = false;   // (the save's made past it)
 			while (phase() != READY || field < pick_at() + 10 || !past_mode)
@@ -875,6 +1387,7 @@ void Preview::Impl::loop()
 					board->save_state(s_mid);
 					mid_look = look;
 					mid_stage = stage;
+					mid_at = mid_len;
 				}
 				if (field <= pick_at() + 8)
 				{
@@ -888,7 +1401,16 @@ void Preview::Impl::loop()
 					else if (on_mode) past_mode = true;   // (Normal taken: the fight's own count from here)
 				}
 				if (picked && past_mode && !s_loading.empty() && field > loading_at && phase() != LOADING && mid_len == 0)
+				{
 					mid_len = std::max(MID, field - loading_at);   // (the loading done: the colours' save is made there)
+					auto l = std::make_shared<Selects::Load>();
+					l->fighter = fighter, l->costume = costume, l->vf1 = look.vf1, l->at = loading_at, l->mid_len = mid_len, l->save = s_loading;
+					Selects &k = selects(sel_id);
+					std::lock_guard<std::mutex> g(k.m);
+					if (same_one(k.live, select_held)) k.load = std::move(l);
+					if (k.loading_by == this) k.loading_fighter = -1, k.loading_by = nullptr;
+					k.cv.notify_all();
+				}
 				if (picked && past_mode && s_loading.empty() && phase() == LOADING)   // (the pick made: the save the next look starts from)
 				{
 					keep(s_loading);
@@ -918,7 +1440,19 @@ void Preview::Impl::loop()
 				run_field(b);
 				if (!from_loading && field == pick_at() + PROBE && !bases[costume ? 1 : 0].learned && !bases[costume ? 1 : 0].bad) probe = board->ram;
 			}
-			if (changed) continue;
+			if (changed) { drop_mark(); continue; }
+			if (field > save_at() + GAVE_UP)   // (a kept start that doesn't go this way: not used again; this run's own boot isn't blamed)
+			{
+				Selects &k = selects(sel_id);
+				std::lock_guard<std::mutex> g(k.m);
+				if (k.loading_by == this) k.loading_fighter = -1, k.loading_by = nullptr;
+				if (k.from_file && same_one(k.live, select_held))
+				{
+					k.zip.clear(), free_all(k.packed), k.live.reset(), k.load.reset(), k.from_file = false;
+					for (auto &l : k.learnt) l = {};
+					if (!k.file.empty()) remove(k.file.c_str());
+				}
+			}
 			if (field > save_at() + GAVE_UP) { p.state_ = State::failed; s_loading.clear(); s_mid.clear(); continue; }
 			// (past the round's call, "Round 1" flown in big over it: a picture the HUD's hiding leaves, being most of it)
 			for (const uint32_t call_over = field + CALL_FIELDS; field < call_over && phase() == READY;)
@@ -930,14 +1464,15 @@ void Preview::Impl::loop()
 			}
 			keep(s_ready);
 			if (getenv("VF4_TEST_STATE_SHARE"))   // (tests: what the kept states hold now, as pages of their own)
-				fprintf(stderr, "states: a whole one %zu pages; Ready's own %zu, the loading's %zu, the costumes' firsts' %zu and %zu\n", s_select.size() / 4096,
+				fprintf(stderr, "states: a whole one %zu pages; Ready's own %zu, the loading's %zu, the costumes' firsts' %zu and %zu\n", s_select().size() / 4096,
 				        s_ready.at.size(), s_loading.at.size(), bases[0].save.at.size(), bases[1].save.at.size());
 			if (test_log)
-				fprintf(stderr, "(test) preview: to Ready%s in %.2f s\n", short_way ? " the short way" : same ? " from the loading" : "",
+				fprintf(stderr, "(test) %s: to Ready%s in %.2f s\n", p.looked_at ? "preview" : "swatches", had_load ? " from the other board's loading" : short_way ? " the short way" : same ? " from the loading" : "",
 				        std::chrono::duration<double>(clk::now() - way_t0).count());
 			ready_field = field;
 			ready_look = look;
 			ready_stage = stage;
+		}
 		}
 		if (!listed)
 		{
@@ -973,6 +1508,7 @@ void Preview::Impl::loop()
 				if (held)
 				{
 					most_pictures = 4, most_scale = 12, paced = -1, behind = 0;
+					sharp_pictures = sharp_scale = well = tries = 0;
 					cv.wait(g, [&] { return quit || !held || want_gen != gen; });
 					next = clk::now();
 				}
@@ -1016,7 +1552,8 @@ void Preview::Impl::loop()
 					since = clk::now(), n = 0, busy = 0, render_s = 0, build_ms = 0, gpu_ms = 0;
 				}
 			}
-			if (field <= show_from) { next = clk::now(); continue; }   // (the fields before the first picture: as fast as they go)
+			shown_fields.fetch_add(1, std::memory_order_relaxed);
+			if (field <= show_from || p.unpaced) { next = clk::now(); continue; }   // (the fields before the first picture: as fast as they go)
 			// (a second and a half of fields over 1/20 longer than it should be, three times in a row: one step lighter, then
 			// one more each time it still is. Once alone is the first pictures' shaders being made, or the swatches' board booting)
 			if (p.looked_at && !scale_fixed)
@@ -1024,11 +1561,24 @@ void Preview::Impl::loop()
 				if (paced < 0) paced = 0, paced_from = clk::now();
 				else if (++paced == 90)
 				{
-					if (std::chrono::duration<double>(clk::now() - paced_from).count() <= 90 / FIELD_HZ * 1.05) behind = 0;
-					else if (++behind >= 3 && (ren.scale > 2 || std::min(pictures.load(), most_pictures) > 1))
+					if (std::chrono::duration<double>(clk::now() - paced_from).count() <= 90 / FIELD_HZ * 1.05)
 					{
+						// (lighter, and on time for 9 s: as it was again, twice a visit at most. An item's loading had it lighter
+						// on a PC that keeps up well, blurred till Customize was left (a tester, rc8))
+						behind = 0;
+						if (sharp_scale && ++well >= 6 && tries < 2)
+						{
+							most_pictures = sharp_pictures, most_scale = sharp_scale;
+							sharp_pictures = sharp_scale = well = 0, tries++;
+							fprintf(stderr, "customize: the fighter drawn as sharp as before again\n");
+						}
+					}
+					else if (well = 0; ++behind >= 3 && (ren.scale > 2 || std::min(pictures.load(), most_pictures) > 1))
+					{
+						if (!sharp_scale) sharp_pictures = most_pictures, sharp_scale = most_scale;
 						if (std::min(pictures.load(), most_pictures) > 1) most_pictures = 1;
 						else most_scale = std::max(2, ren.scale * 2 / 3);
+						fprintf(stderr, "customize: behind, the fighter drawn lighter: %d picture(s) a field, %dx at most\n", most_pictures, most_scale);
 						if (test_log) fprintf(stderr, "(test) preview: behind, now at most %d a field and %dx\n", most_pictures, most_scale);
 					}
 					paced = 0, paced_from = clk::now();

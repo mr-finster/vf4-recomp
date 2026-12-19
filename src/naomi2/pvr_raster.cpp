@@ -671,16 +671,17 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	// Windows, and these are used a few hundred thousand times a picture)
 	struct Work
 	{
-		std::vector<u32> ids, head, over, indeg, first, out, slots, after, fill;
+		std::vector<u32> ids, head, over, indeg, first, out, slots, after, before, waiting, fill, weight, seen, lowest, group, held;
+		std::vector<int> gain;
+		std::vector<std::pair<int, u32>> best;
 		std::vector<F> fr;
-		std::vector<u64> edges, ready;
-		std::vector<u8> done;
+		std::vector<u64> edges;
 		std::vector<Pair> uniq;
 		std::vector<Tri> moved;
 	};
 	static thread_local Work work;
 	Work &w = work;
-	auto &[ids, head, over, indeg, first, out, slots, after, fill, fr, edges, ready, done, uniq, moved] = w;
+	auto &[ids, head, over, indeg, first, out, slots, after, before, waiting, fill, weight, seen, lowest, group, held, gain, best, fr, edges, uniq, moved] = w;
 	ids.clear();
 	// (the larger a triangle, the sparser it's looked at: over 1000 of the game's pixels, a stage's water or glass, on
 	// every fourth each way; over 60 on every second; hair's are smaller, on every one. All on every one took a frame's
@@ -776,6 +777,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	// (each pair once, with how many pixels want it: a table, the same pair at the next pixel most often. Kept one a pixel
 	// and sorted, a frame's took 2 to 4 ms, and slower PCs dropped pictures on rc6)
 	edges.clear();
+	weight.clear();
 	// (slots: a place in uniq, one more; 0 free. A power of two, at most half full)
 	uniq.clear();
 	if (slots.size() < 4096) slots.resize(4096);
@@ -833,46 +835,86 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 			if (p.count < other || (p.count == other && (e >> 32) > (u32)e)) { twoway++; continue; }
 		}
 		edges.push_back(e);
+		weight.push_back(p.count);
 	}
-	// the triangles in an order that keeps every pair (the lowest place in the key's order first among those free to
-	// go); stuck (a ring): the lowest left goes anyway
-	indeg.assign(n, 0);
+	// the triangles in an order that keeps every pair: the key's, each one's that must come before it brought forward to
+	// just before it (and theirs before them). Not the other way, one that has to wait put off till they've come: those
+	// after it went ahead of it meanwhile, with nothing to say they shouldn't, a large one being looked at on every
+	// fourth pixel only. A light behind a head waited for the wall behind it, and bits of the head's beard and hair,
+	// seen in no pair with it, were drawn first and the light over them: holes (two testers, rc7 and rc8).
+	// Those that go round in a ring, or rings in rings (locks of a beard through one another), come out together
+	// (Tarjan's strongly connected components, which come in just this order), among themselves in the one that puts
+	// the fewest of their pixels wrong as near as a greedy choice gets: the most pixels over others, the fewest under
 	first.assign(n + 1, 0);
-	for (u64 e : edges) { indeg[(u32)e]++; first[(e >> 32) + 1]++; }
+	for (u64 e : edges) first[(e >> 32) + 1]++;
 	for (u32 i = 1; i <= n; i++) first[i] += first[i - 1];
-	// (after: each triangle's later ones, from first[] on)
-	after.resize(edges.size());
+	after.resize(edges.size());   // (by the one that comes first, so each one's list below is in the key's order)
 	fill.assign(first.begin(), first.end());
-	for (u64 e : edges) after[fill[e >> 32]++] = (u32)e;
-	done.assign(n, 0);
+	for (size_t i = 0; i < edges.size(); i++) after[fill[edges[i] >> 32]++] = (u32)i;
+	indeg.assign(n + 1, 0);   // (where each one's list of those before it starts)
+	for (u64 e : edges) indeg[(u32)e + 1]++;
+	for (u32 i = 1; i <= n; i++) indeg[i] += indeg[i - 1];
+	before.resize(edges.size());
+	fill.assign(indeg.begin(), indeg.end());
+	for (u32 k = 0; k < n; k++)
+		for (u32 e = first[k]; e < first[k + 1]; e++) before[fill[(u32)edges[after[e]]]++] = k;
+	seen.assign(n, 0);   // (when each was come to, one more; 0 not yet, ~0 out)
+	lowest.assign(n, 0);
+	group.assign(n, 0);
+	gain.resize(n);
+	fill.assign(indeg.begin(), indeg.end());   // (how far each one's list is seen to)
 	out.clear();
-	// (those free to go, a bit each, and the lowest word that may have one)
-	ready.assign((n + 63) / 64, 0);
-	size_t low = 0;
-	for (u32 i = 0; i < n; i++) if (!indeg[i]) ready[i >> 6] |= 1ull << (i & 63);
-	u32 scan = 0, forced = 0;
-	while (out.size() < n)
+	held.clear();
+	u32 forced = 0, when = 0;
+	for (u32 k = 0; k < n; k++)
 	{
-		u32 k;
-		while (low < ready.size() && !ready[low]) low++;
-		if (low < ready.size())
+		if (seen[k]) continue;
+		waiting.assign(1, k);
+		held.push_back(k);
+		seen[k] = lowest[k] = ++when;
+		while (!waiting.empty())
 		{
-			k = u32(low * 64) + (u32)std::countr_zero(ready[low]);
-			ready[low] &= ready[low] - 1;
-			if (done[k]) continue;
-		}
-		else
-		{
-			while (done[scan]) scan++;
-			k = scan;
-			forced++;
-		}
-		done[k] = 1;
-		out.push_back(k);
-		for (u32 e = first[k]; e < first[k + 1]; e++)
-		{
-			const u32 to = after[e];
-			if (!done[to] && --indeg[to] == 0) ready[to >> 6] |= 1ull << (to & 63), low = std::min<size_t>(low, to >> 6);
+			const u32 at = waiting.back();
+			if (fill[at] < indeg[at + 1])
+			{
+				const u32 b = before[fill[at]++];
+				if (!seen[b]) { seen[b] = lowest[b] = ++when; waiting.push_back(b); held.push_back(b); }
+				else if (seen[b] != ~0u) lowest[at] = std::min(lowest[at], seen[b]);
+				continue;
+			}
+			waiting.pop_back();
+			if (!waiting.empty()) lowest[waiting.back()] = std::min(lowest[waiting.back()], lowest[at]);
+			if (lowest[at] != seen[at]) continue;
+			size_t from = held.size();
+			do from--; while (held[from] != at);
+			if (held.size() - from == 1) { seen[at] = ~0u; out.push_back(at); held.pop_back(); continue; }
+			// (a ring: each one's pixels over the others left less those under them, the most first)
+			const u32 ring = at + 1;
+			forced += (u32)(held.size() - from);
+			for (size_t i = from; i < held.size(); i++) group[held[i]] = ring;
+			best.clear();
+			for (size_t i = from; i < held.size(); i++) gain[held[i]] = 0;
+			for (size_t i = from; i < held.size(); i++)
+				for (u32 e = first[held[i]]; e < first[held[i] + 1]; e++)
+					if (const u32 to = (u32)edges[after[e]]; group[to] == ring)
+						gain[held[i]] += (int)weight[after[e]], gain[to] -= (int)weight[after[e]];
+			auto less = [](const std::pair<int, u32> &a, const std::pair<int, u32> &b) { return a.first != b.first ? a.first < b.first : a.second > b.second; };
+			for (size_t i = from; i < held.size(); i++) best.push_back({gain[held[i]], held[i]});
+			std::make_heap(best.begin(), best.end(), less);
+			while (!best.empty())
+			{
+				std::pop_heap(best.begin(), best.end(), less);
+				const auto [g, v] = best.back();
+				best.pop_back();
+				if (group[v] != ring || gain[v] != g) continue;   // (out, or its count changed since)
+				group[v] = 0;
+				seen[v] = ~0u;
+				out.push_back(v);
+				for (u32 e = first[v]; e < first[v + 1]; e++)   // (those over it have one fewer to wait for)
+					if (const u32 to = (u32)edges[after[e]]; group[to] == ring)
+						gain[to] += (int)weight[after[e]], best.push_back({gain[to], to}), std::push_heap(best.begin(), best.end(), less);
+			}
+			held.resize(from);
 		}
 	}
 	moved.resize(n);

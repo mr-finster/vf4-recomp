@@ -63,7 +63,9 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 		at = nl + 1;
 		const char *line = ln.c_str();
 		if (sscanf(line, "swatches %d", &format) == 1) continue;
-		if (format != FORMAT) break;
+		// (7's read too, and kept till each is measured again: own colors are drawn by the masks, so a match after an update
+		// had none of them till Customize had been opened on every fighter)
+		if (format != FORMAT && format != FORMAT_BEFORE) break;
 		if (strncmp(line, "mask ", 5) == 0)
 		{
 			int p = -1, n = 0;
@@ -144,6 +146,7 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 		for (auto &part : s.colour) for (int v = 0; v < per; v++) ok = ok && next(part[size_t(v)]);
 		for (int32_t &v : s.hair) ok = ok && next(v);
 		for (int32_t &v : s.eyes) ok = ok && next(v);
+		s.old = format != FORMAT;
 		if (ok) sets_[fi * 2 + c] = s, last = fi * 2 + c, last_under = -1;
 	}
 	for (const auto &[key, s] : sets_) tell_made(key, s);
@@ -167,7 +170,7 @@ bool Book::get(int fighter, int costume, Set &out)
 		std::lock_guard<std::mutex> g(m_);
 		shown_ = key;
 		const auto it = sets_.find(key);
-		if (it != sets_.end() && !it->second.partial) { out = it->second; return true; }
+		if (it != sets_.end() && made(key)) { out = it->second; return true; }
 		// (a partial one, its colors only, shown meanwhile: made whole if it isn't being now, say it was left)
 		if (!(busy_ && job_ == key))
 		{
@@ -254,7 +257,7 @@ bool Book::all_made()
 bool Book::made(int key) const
 {
 	const auto it = sets_.find(key);
-	return it != sets_.end() && !it->second.partial;
+	return it != sets_.end() && !it->second.partial && !it->second.old;
 }
 
 void Book::rest(bool now)
@@ -290,11 +293,14 @@ void Book::save()
 	FILE *f = fopen(tmp.c_str(), "w");
 	if (!f) return;
 	auto put = [f](int32_t v) { if (v < 0) fprintf(f, " -"); else fprintf(f, " %06X", unsigned(v)); };
-	fprintf(f, "swatches %d\n", FORMAT);
+	for (const bool old : {false, true})   // (those still as format 7 had them, under its own number, last)
+	{
+	if (old && std::none_of(all.begin(), all.end(), [](const auto &a) { return a.second.old; })) break;
+	fprintf(f, "swatches %d\n", old ? FORMAT_BEFORE : FORMAT);
 	if (colours_ != 16) fprintf(f, "colours %d\n", colours_);
 	for (const auto &[key, s] : all)
 	{
-		if (s.partial) continue;
+		if (s.partial || s.old != old) continue;
 		fprintf(f, "%d %d", key / 2, key % 2);
 		for (const auto &part : s.colour) for (int v = 0; v < colours_; v++) put(part[size_t(v)]);
 		for (int32_t v : s.hair) put(v);
@@ -339,6 +345,7 @@ void Book::save()
 			fprintf(f, "under %d %d %d %d\n", key / 2, key % 2, at / 256, at % 256);
 			masks(m);
 		}
+	}
 	}
 	close_and_replace(f, tmp, path_);
 }
@@ -415,6 +422,7 @@ void Book::run()
 		{
 			fprintf(stderr, "swatches: a board started\n");
 			auto pv = std::make_unique<vf4preview::Preview>();
+			pv->unpaced = true;
 			pv->scale = 1;   // (640 x 480: enough to average a part's pixels)
 			std::string err;
 			if (!pv->open(zip_, err)) { fprintf(stderr, "swatches: no board (%s)\n", err.c_str()); return; }
@@ -485,6 +493,8 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 	// a look's first picture (the same moment of the stance for every look, so only what the look changes differs)
 	auto shot = [&](const Vf4Look &l, std::vector<uint32_t> &px) {
 		const uint64_t gen = pv_->want(fighter, costume, l);
+		static const bool log = getenv("VF4PLAY_TEST_LOG") != nullptr;
+		const auto t0 = clk::now();
 		const auto give_up = clk::now() + std::chrono::seconds(40);
 		for (;;)
 		{
@@ -493,9 +503,21 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 				if (quit_) return false;
 				if (urgent()) { left_ = true; return false; }   // (asked for meanwhile: that first, this later)
 			}
-			if (pv_->first_picture_of(gen, px, w, h)) return true;
+			if (pv_->first_picture_of(gen, px, w, h))
+			{
+				// (tests: VF4PLAY_TEST_SWATCH_DUMP=folder: each look's picture, by its colours, hair and eyes)
+				if (static const char *dump = getenv("VF4PLAY_TEST_SWATCH_DUMP"); dump)
+				{
+					static int nth = 0;
+					char nm[600];
+					snprintf(nm, sizeof nm, "%s/%03d-%d%d-%d.%d.%d.%d-h%d-e%d.ppm", dump, nth++, fighter, costume, l.colour[0], l.colour[1], l.colour[2], l.colour[3], l.hair, l.eye);
+					if (FILE *f = fopen(nm, "wb")) { fprintf(f, "P6 %d %d 255\n", w, h); for (uint32_t c : px) { const uint8_t b[3] = {uint8_t(c), uint8_t(c >> 8), uint8_t(c >> 16)}; fwrite(b, 1, 3, f); } fclose(f); }
+				}
+				if (log) fprintf(stderr, "(test) swatches: a look's picture in %.0f ms\n", std::chrono::duration<double, std::milli>(clk::now() - t0).count());
+				return true;
+			}
 			if (pv_->state() == vf4preview::Preview::State::failed || clk::now() > give_up) return false;
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	};
 	auto diff = [](uint32_t a, uint32_t b) {
@@ -517,7 +539,9 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 	// of the look before it's drawn in its last fields are among them)
 	auto drawn = [&] {
 		pv_->untap();
-		std::this_thread::sleep_for(std::chrono::milliseconds(250));
+		// (15 of them, a quarter of a second at the game's pace, which this board isn't held to; no longer than that)
+		const uint32_t from = pv_->fields();
+		for (const auto until = clk::now() + std::chrono::milliseconds(250); pv_->fields() - from < 16 && clk::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		std::unordered_map<uint64_t, naomi2::TappedTex> by;   // (by content: each load puts them where it likes)
 		for (auto &kv : pv_->tapped()) by[kv.second.content] = kv.second;
 		return by;
@@ -542,6 +566,16 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		// in the same place, for each value; value 8 shifts them all, or failing that value 3)
 		// (value 8's picture kept: the part's pixels, below, come from it too)
 		std::array<std::vector<uint32_t>, 4> eight;
+		// (and first of all every part at once: one of the pictures wanted below, and the preview learns from it by when
+		// all four parts' colours are made, so every one after is the short way, 0.15 s and not 0.33)
+		std::vector<std::vector<uint32_t>> values(static_cast<size_t>(colours_));
+		auto all_parts = [&](int v) {
+			if (!values[size_t(v)].empty()) return true;
+			Vf4Look l;
+			for (auto &c : l.colour) c = uint8_t(v);
+			return shot(l, values[size_t(v)]) && values[size_t(v)].size() == bare.size();
+		};
+		if (!all_parts(std::min(8, colours_ - 1))) return false;
 		pv_->tap(true);
 		for (int k = 0; k < 4; k++)
 			for (const int v : {8, 3})
@@ -585,14 +619,41 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 			for (size_t i = 0; i < px.size(); i++)
 				if (const int d = diff(px[i], bare[i]); d > best[i]) { best[i] = d; part[i] = uint8_t(k); }
 		}
-		for (int k = 0; k < 4; k++) out.colour[size_t(k)][0] = mean(bare, part, uint8_t(k));
+		// (a pixel of a part's has another color from one value to the next. One that only moved, loose cloth a little
+		// further on in its swing than in the plain look's picture, is the same in them all: left out. Averaged in, a
+		// small part came out one grey for every value (Lei-Fei's shoes in the first VF4, a tester), and a color with
+		// no effect showed a row of dots all alike instead of saying so (Sarah's second))
+		// (the colors of the values there so far)
+		auto colours_of = [&](Set &to) {
+			std::vector<uint8_t> its = part;
+			for (size_t i = 0; i < its.size(); i++)
+			{
+				if (its[i] == 255) continue;
+				int most = 0;
+				for (int v = 2; v < colours_; v++) if (!values[size_t(v)].empty()) most = std::max(most, diff(values[size_t(v)][i], values[1][i]));
+				if (most <= CHANGED) its[i] = 255;
+			}
+			for (int k = 0; k < 4; k++)
+			{
+				to.colour[size_t(k)][0] = mean(bare, its, uint8_t(k));
+				for (int v = 1; v < colours_; v++) if (!values[size_t(v)].empty()) to.colour[size_t(k)][size_t(v)] = mean(values[size_t(v)], its, uint8_t(k));
+			}
+		};
 		for (int v = 1; v < colours_; v++)
 		{
-			Vf4Look l;
-			for (auto &c : l.colour) c = uint8_t(v);
-			if (!shot(l, px) || px.size() != bare.size()) return false;
-			for (int k = 0; k < 4; k++) out.colour[size_t(k)][size_t(v)] = mean(px, part, uint8_t(k));
+			if (!all_parts(v)) return false;
+			if (v < 3 || v == colours_ - 1) continue;
+			// (shown on the chips as they come, one after another, not all at the end; not over a set made before)
+			Set so_far;
+			colours_of(so_far);
+			so_far.partial = so_far.making = true;
+			std::lock_guard<std::mutex> g(m_);
+			const auto it = sets_.find(fighter * 2 + costume);
+			if (it != sets_.end() && (!it->second.partial || !it->second.making)) continue;   // (one made, or one with all its colors: never one with fewer)
+			sets_[fighter * 2 + costume] = std::move(so_far);
+			done_++;
 		}
+		colours_of(out);
 	}
 	// hair and eyes: the pixels any of their values change, averaged in each. Drawn 5 times as fine, and from in front:
 	// from the side at 640 x 480 the eyes were a few pixels, too few to tell (Sarah's, Jeffry's and Lau's eye colors
@@ -889,6 +950,13 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		{
 			std::lock_guard<std::mutex> g(m_);
 			Set &p = sets_[fighter * 2 + costume];
+			if (p.old)   // (a format 7 one: its hair and eyes are right, and its items' masks)
+			{
+				out.hair = p.hair, out.eyes = p.eyes, out.under = std::move(p.under);
+				for (size_t i = 0; i < 2; i++) out.masks[i] = std::move(p.masks[i]);
+				p = out;
+				return true;
+			}
 			p = out;
 			p.partial = true;
 		}

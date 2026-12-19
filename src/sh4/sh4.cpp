@@ -1073,13 +1073,33 @@ void Cpu::op_fpu(u16 op)
 // fsca's table: sin(i * 2pi / 65536) for i < 32768; the second half is the first negated (as on the SH-4)
 
 namespace {
+// (made with +, -, * and / alone, not the platform's std::sin: Windows' sin is the UCRT's, Microsoft's own, and a
+// value rounded the other way there would have put a Windows player's game out of step with a Mac's or Linux's online.
+// Contraction is off for src/sh4 (the Makefile's SH4_FLAGS), so this is the same on every machine; checked equal, all
+// 32,768 values, to macOS's and glibc's (x86-64 and ARM64) tables as they were: an independent performance audit, 18 Dec)
+double own_sin(int i)   // sin(i * pi / 32768), 0 <= i <= 32768
+{
+	if (i > 16384) i = 32768 - i;                    // sin(pi - x) = sin(x)
+	const bool by_cos = i > 8192;                    // past pi/4: cos(pi/2 - x)
+	const int k = by_cos ? 16384 - i : i;            // x = k pi / 32768, at most pi/4
+	const double x = k * (3.14159265358979323846 / 32768.0), x2 = x * x;
+	double term = by_cos ? 1.0 : x, sum = term;
+	for (int n = by_cos ? 1 : 2; n < 40; n++)        // the Taylor series till its terms are nothing
+	{
+		const double d = by_cos ? double(2 * n - 1) * double(2 * n) : double(2 * n - 2) * double(2 * n - 1);
+		term = -term * x2 / d;
+		sum += term;
+		if (std::fabs(term) < 1e-40) break;
+	}
+	return sum;
+}
 float sin_half[0x8000];
 struct FscaInit
 {
 	FscaInit()
 	{
 		for (int i = 0; i < 0x8000; i++)
-			sin_half[i] = (float)std::sin(i * (3.14159265358979323846 / 32768.0));
+			sin_half[i] = (float)own_sin(i);
 	}
 } fsca_init;
 } // namespace

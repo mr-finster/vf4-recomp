@@ -809,7 +809,7 @@ menu_page page(Host &h)
 			bool have = h.swatch && h.swatch(f, costume, sw);
 			auto hex = [](int32_t c) { char b[8]; snprintf(b, sizeof b, "%06X", unsigned(c) & 0xFFFFFF); return std::string(b); };
 			auto row = [&](const std::string &label, int first, int count, bool wide, const int32_t *colours, int part = -1) {
-				bool any = !have;
+				bool any = !have || sw.making;
 				for (int v = 0; have && v < count; v++) any = any || colours[v] >= 0;
 				r += "<div class=\"cu-chiprow" + std::string(wide ? " wide" : "") + (count > 16 ? " many" : "") + (any ? "" : " unused") + "\"><div class=\"cu-chiplabel\"><div class=\"cu-chipname\">" + E(label) + "</div>";
 				if (!any) r += "<div class=\"cu-unused\">" + E(tr::CU_NO_EFFECT) + "</div>";

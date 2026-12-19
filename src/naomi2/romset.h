@@ -9,6 +9,7 @@ namespace naomi2 {
 
 // One file from a zip, found by name (stored or deflated). Empty on failure; err says why.
 std::vector<uint8_t> zip_read(const std::string &zip, const std::string &name, std::string &err);
+void zip_forget();   // the last zip read, kept for the next file from it, let go
 
 struct RomSet
 {

@@ -91,6 +91,11 @@ public:
 	// A state's first bytes are this board's alone (which board, since which reset, which save): two boards in the
 	// same state have the same bytes after them, and only those are compared or hashed
 	static constexpr size_t STATE_HEADER = 24;
+	// When video and Elan RAM's pages were last written, for a board looked at from outside: mark(), then later a page's
+	// number over it says it was written since (the saves' own numbers: a mark is as a save that copied nothing)
+	u32 mark() { return snap_gen++; }
+	u32 vram_page_at(u32 off) const { return vram_gen[off >> 12]; }
+	u32 eram_page_at(u32 off) const { return eram_gen[off >> 12]; }
 	size_t fixed_state_size() const { return STATE_HEADER + ram.size() + aram.size() + vram.size() + eram.size(); }
 	// Saves copy the memories by the 4 KB pages written since the buffer's last save (each page's save generation
 	// when last written); main RAM through the recompiler's watch (sh4::Recompiler::arm_watch), whole without one

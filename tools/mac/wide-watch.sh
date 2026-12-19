@@ -28,13 +28,14 @@ C="$E $X VF4PLAY_SIZE=1260x540 VF4PLAY_SHOTS=${SH#,} VF4PLAY_NAME=CCC VF4PLAY_RO
 NAME=vf4-wide-$$; CW=0
 case ${PKG:-} in
   *.zip) (cd "$OUT" && unzip -q "$PKG" -d pkg); W="$(dirname "$(find "$OUT/pkg" -maxdepth 3 -name 'VirtuaFighter4.exe' | head -1)")"
+    WAS=" $(pgrep -f "^VirtuaFighter4.exe" | tr '\n' ' ')"   # (those open already: never closed below)
     (cd "$W" && exec env $C VF4_DATA="$OUT/c" WINEDEBUG=-all wine VirtuaFighter4.exe --game "Z:$ROMS/$G.zip" > "$OUT/c/out.txt" 2>&1) & PC=$!; CW=1;;
   *.tar.gz) mkdir -p "$OUT/pkg"; tar -xzf "$PKG" -C "$OUT/pkg"
     docker run --rm --name "$NAME" --platform "${PLATFORM:-linux/amd64}" -v "$OUT/pkg:/w" -v "$OUT/c:/d" -v "$ROMS:/roms:ro" ${CA:+-v "$CA:/etc/ssl/certs/ca-certificates.crt:ro"} "${IMAGE:-registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest}" \
       bash -c "cd /w/* && exec env $C SDL_VIDEO_DRIVER=offscreen EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 VF4_DATA=/d ./VirtuaFighter4 --game /roms/$G.zip > /d/out.txt 2>&1" > /dev/null 2>&1 & PC=$!; CW=2;;
   *) (cd "$OUT/c" && exec env $C VF4_DATA="$OUT/c" "$B" --game "$ROMS/$G.zip" > out.txt 2>&1) & PC=$!;;
 esac
-sleep "$ON"; sleep 20; [ $CW = 2 ] && docker stop -t 3 "$NAME" > /dev/null 2>&1; [ $CW = 1 ] && { pkill -f "$OUT/pkg" 2>/dev/null; pkill -f "^VirtuaFighter4.exe" 2>/dev/null; }
+sleep "$ON"; sleep 20; [ $CW = 2 ] && docker stop -t 3 "$NAME" > /dev/null 2>&1; [ $CW = 1 ] && { pkill -f "$OUT/pkg" 2>/dev/null; for q in $(pgrep -f "^VirtuaFighter4.exe"); do case "$WAS" in *" $q "*) ;; *) kill $q 2>/dev/null;; esac; done; }
 kill $PA $PB $PC 2>/dev/null; sleep 4
 find "$OUT/pkg" -name "wide-*.bmp" -exec mv {} "$OUT/" \; 2>/dev/null; /bin/rm -rf "${OUT:?}/pkg"   # (a package writes them where it runs)
 L="$OUT/c/log.txt"; mv "$OUT"/c/wide-*.bmp "$OUT/" 2>/dev/null

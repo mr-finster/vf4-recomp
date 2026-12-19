@@ -1,6 +1,8 @@
 #include "board.h"
 #include "state_io.h"
 
+#include <atomic>
+#include <random>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -66,7 +68,11 @@ Board::Board(std::vector<u8> bios_rom, const std::vector<u8> &serial_contents, c
 	aica.ram_gen_now = &snap_gen;
 	aica.sound.ram_gen = aram_gen.data();
 	aica.sound.ram_gen_now = &snap_gen;
-	snap_id = (u32)(uintptr_t)this ^ 0x5F4A3C21u;
+	// (which board a state is from: a number of its own each. By its address, till 17 Dec: a board made where one had been
+	// let go took that one's states for its own, only the pages written since put back. From a number of this start of the
+	// program's: one sent by another computer is never this one's)
+	static std::atomic<u32> boards{std::random_device{}()};
+	do snap_id = ++boards; while (!snap_id);   // (0: no board's, a state kept in a file)
 	ta.ram = &ram;
 	ta.dmac_sar2 = [this] { return onchip.dmac.at(0x20); };
 	ta.init();

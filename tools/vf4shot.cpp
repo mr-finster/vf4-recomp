@@ -990,6 +990,7 @@ int main(int argc, char **argv)
 				if (FILE *f = fopen(card_file[p].c_str(), "rb")) { fread(c.data, 1, 128, f); fclose(f); }
 				c.inserted = true;
 			}
+		vf4_first_mode_patch(board, !getenv("VF4_NO_FIRST_MODE"));
 		if (getenv("VF4_DURAL")) vf4_dural_patch(board, atoi(getenv("VF4_DURAL")) & 3);   // (Cheats > Dural: 1 player 1, 2 player 2, 3 both)
 		if (const char *rf = getenv("VF4_RED_FACE")) vf4_red_face_patch(board, atoi(rf) != 0);   // (Game > Shun's red face)
 		if (const char *dl = getenv("VF4_DETAIL_LOW")) vf4_detail_patch(board, atoi(dl) != 0);   // (Display > Quality > Background detail)

@@ -32,7 +32,8 @@ namespace vf4net {
 // game's memory; and a room's Picture shape 4:3, which an older build's guest would widen)
 // (34, rc8, the owner's yes on 17 Dec: the cards' rank counted as each match ends and put in the game as the next fight
 // loads, the points sent with each record: the card is in the game's memory, and the saved state grew)
-inline constexpr const char *NET_VERSION = "vf4-online-34";
+// (35, after rc8: Lion's shaved head on Type B put right in the game's own table, the same on both sides)
+inline constexpr const char *NET_VERSION = "vf4-online-35";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back

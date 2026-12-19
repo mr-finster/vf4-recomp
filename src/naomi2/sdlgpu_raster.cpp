@@ -81,6 +81,20 @@ struct PS
 	bool zwrite, shadow, blend_plain;
 };
 struct Run { u32 first, count, poly; };
+// (two polygons drawn as one run: everything a run's draw takes from its polygon the same, byte for byte, the pass apart
+// (set as it's drawn). A run broke at every polygon, so a model of many polygons with one material was a draw each:
+// an independent performance audit, 18 Dec. The run's draw uses its first polygon's, the same, so the picture is too)
+static bool same_draw(const PS &a, const PS &b)
+{
+	if (a.tex != b.tex || a.depth_mode != b.depth_mode || a.zwrite != b.zwrite || a.shadow != b.shadow ||
+	    a.blend_plain != b.blend_plain || a.clip_mode != b.clip_mode)
+		return false;
+	if (a.clip_mode == 2 && (a.sx0 != b.sx0 || a.sy0 != b.sy0 || a.sx1 != b.sx1 || a.sy1 != b.sy1))
+		return false;
+	GPoly x = a.g, y = b.g;
+	x.pass = y.pass = 0;
+	return memcmp(&x, &y, sizeof x) == 0;
+}
 
 enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY, S_SHADOW_FOG };
 enum Kind { K_POLY, K_MV, K_SHADOW };
@@ -797,7 +811,9 @@ private:
 					continue;
 				if (s.clip_mode == 2 && (s.sx0 >= std::min(s.sx1, width) || s.sy0 >= std::min(s.sy1, height)))
 					continue;
-				if (!rs.empty() && rs.back().poly == t.poly && rs.back().first + rs.back().count == idx.size())
+				static const bool per_poly = getenv("VF4_GPU_RUN_PER_POLY") != nullptr;   // (test: a run a polygon, as before)
+				if (!rs.empty() && rs.back().first + rs.back().count == idx.size() &&
+				    (rs.back().poly == t.poly || (!per_poly && same_draw(ps[rs.back().poly], ps[t.poly]))))
 					rs.back().count += 3;
 				else
 					rs.push_back({(u32)idx.size(), 3, t.poly});
@@ -858,8 +874,10 @@ private:
 		}
 		Slot &sl = slots[si];
 		const u32 dbytes = (u32)out_w * out_h * 4;
-		sl.down = ensure_tb(sl.down, sl.downcap, dbytes, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
-		if (!vbuf || !ibuf || !mvbuf || !lbuf || !sbuf || !up || !sl.down)
+		// (the picture's way back to the CPU only where it goes back: drawn into the window's texture it never does, and the
+		// three slots' buffers were the picture's size each, 60 MB at 4x: an independent performance audit, 18 Dec)
+		if (!opt.target) sl.down = ensure_tb(sl.down, sl.downcap, dbytes, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
+		if (!vbuf || !ibuf || !mvbuf || !lbuf || !sbuf || !up || (!opt.target && !sl.down))
 		{
 			fprintf(stderr, "sdl gpu: buffers: %s\n", SDL_GetError());
 			return;

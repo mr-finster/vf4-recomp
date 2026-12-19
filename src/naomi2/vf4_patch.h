@@ -51,6 +51,8 @@ bool vf4_dural_patch(Board &board, int players);
 // VF.NET card flow; off, it's put back. The first VF4 always reddens it, so has nothing to patch. Call every field (the
 // code's in RAM from the boot). True while the code's found in place.
 bool vf4_red_face_patch(Board &board, bool on);
+// The first VF4's disc: a 2D list's first piece drawn in its own mode, as in every later version (offline, each field)
+bool vf4_first_mode_patch(Board &board, bool on);
 // Display > Quality > Background detail: Low leaves out the audience and the falling leaves (Final Tuned, Evolution)
 bool vf4_detail_patch(Board &board, bool low);
 

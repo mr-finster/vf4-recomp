@@ -294,7 +294,7 @@ void Renderer::advance(const Ta::Frame &frame, const uint8_t *eram)
 			b.ta_stream(frame.ta.data(), frame.ta.size());
 		if (!frame.elan.empty())
 			b.elan_stream(frame.elan.data(), frame.elan.size());
-		b.finish(4);
+		b.finish(lit_threads);
 		std::swap(st->motion, st->motion_next);
 		st->motion_ok = true;
 		st->pre_frame = nullptr;
@@ -406,7 +406,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	const rend::ElanPersist kept = st->persist;
 	size_t mv_ta = 0;   // shadow volumes after this are the Elan's (3D)
 	auto build = [&](rend::SceneBuilder &b) {
-		if (!last_rtt && blend >= 1)
+		if (!last_rtt && blend >= 1 && keep_motion)   // (not kept with no in-betweens to make: Renderer::keep_motion)
 		{
 			st->motion_next.clear();
 			b.record = &st->motion_next;
@@ -425,7 +425,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		mv_ta = sc.mvtris.size();
 		if (!frame.elan.empty())
 			b.elan_stream(frame.elan.data(), frame.elan.size());
-		b.finish(4);   // the deferred lighting, on four threads
+		b.finish(lit_threads);   // the deferred lighting, on lit_threads (4, or fewer on a smaller machine)
 	};
 	// An in-between: the frame built whole first (from the same lasting state; once, for each of its in-betweens and
 	// the call that draws it), and the in-between made from it: its 3D moved back toward the last frame drawn whole
@@ -448,7 +448,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		st->pre_mv_ta = st->pre_scene.mvtris.size();
 		if (!frame.elan.empty())
 			b2.elan_stream(frame.elan.data(), frame.elan.size());
-		b2.finish(4);
+		b2.finish(lit_threads);
 		st->pre_elan_polys = b2.elan_polys;
 		st->pre_ta_polys = b2.ta_polys;
 		st->pre_frame = &frame;
@@ -460,6 +460,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		// (a quarter or more of the lists matched having jumped is a cut: the frame itself)
 		const rend::Tween &tw = st->tween;
 		if (between && tw.jumped * 4 >= tw.blended + tw.jumped && tw.jumped > 0) between = false;
+		tweens++;
+		if (between) tweens_blended++;
 		rend::SceneBuilder::between(st->pre_scene, tw, between ? std::max(0.f, blend) : 1.f, sc, 4);
 		mv_ta = st->pre_mv_ta;
 		elan_polys = st->pre_elan_polys;
@@ -495,6 +497,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		std::swap(st->motion, st->motion_next);
 		st->motion_ok = true;
 	}
+	else if (!last_rtt && blend >= 1 && !keep_motion)
+		st->motion_ok = false;   // (none kept of this frame: the next in-between, if they're turned on, blends from nothing old)
 	if (blend < 1 && !last_rtt)
 		st->persist = kept;
 	const size_t bg_first = sc.polys.size();   // (the background plane's polygon, after the game's)
@@ -702,6 +706,73 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				v.v += v.v < (b.v0 + b.v1) / 2 ? av : -av;
 			}
 			for (u32 vi : mine) root[vi] = NONE, slot[vi] = NONE;   // (as found, for the next scene)
+		}
+	}
+	// (tests: VF4_LIST2D=1, each textured 2D polygon of each frame drawn: its texture's address, its box on the screen)
+	if (static const bool list2d = getenv("VF4_LIST2D") != nullptr; list2d && !last_rtt)
+	{
+		std::vector<float> bx(sc.polys.size() * 4);
+		for (size_t i = 0; i < sc.polys.size(); i++) bx[i * 4] = bx[i * 4 + 1] = 1e30f, bx[i * 4 + 2] = bx[i * 4 + 3] = -1e30f;
+		for (const auto &list : sc.tris)
+			for (const rend::Tri &t : list)
+				for (u32 vi : t.v)
+				{
+					float *q = &bx[t.poly * 4];
+					q[0] = std::min(q[0], sc.verts[vi].x), q[1] = std::min(q[1], sc.verts[vi].y);
+					q[2] = std::max(q[2], sc.verts[vi].x), q[3] = std::max(q[3], sc.verts[vi].y);
+				}
+		for (size_t i = 0; i < sc.polys.size(); i++)
+		{
+			const rend::Poly &p = sc.polys[i];
+			if (p.elan3d || !p.texture || bx[i * 4] > 1e29f) continue;
+			fprintf(stderr, "2d %zu list %u tex %06X tcw %08X tsp %08X box %.0f,%.0f-%.0f,%.0f\n", i, unsigned(p.list), (p.tcw & 0x1FFFFF) << 3, p.tcw, p.tsp,
+			        bx[i * 4], bx[i * 4 + 1], bx[i * 4 + 2], bx[i * 4 + 3]);
+		}
+	}
+	// The first VF4 with a card in: Shun's drink count (the gourd, then its "x N" in the HUD's font) is drawn where the
+	// card's name plate goes, over "PLAYER 1" and its RING NAME bar (a tester, issue 6; the later versions put the plate
+	// elsewhere). The gourd and the count's pieces moved down to just below the plate, in that frame's 2D only.
+	if (gourd_below_plate && !last_rtt)
+	{
+		constexpr u32 GOURD = 0x10148000, FONT = 0x40143100, PLATE_BAR = 0x10127100;
+		auto box = [&](u32 poly, float &x0, float &y0, float &x1, float &y1) {
+			x0 = y0 = 1e30f, x1 = y1 = -1e30f;
+			for (const auto &list : sc.tris)
+				for (const rend::Tri &t : list)
+					if (t.poly == poly)
+						for (u32 vi : t.v)
+							x0 = std::min(x0, sc.verts[vi].x), y0 = std::min(y0, sc.verts[vi].y), x1 = std::max(x1, sc.verts[vi].x), y1 = std::max(y1, sc.verts[vi].y);
+			return x0 < 1e29f;
+		};
+		for (u32 g = 0; g < sc.polys.size(); g++)
+		{
+			const rend::Poly &pg = sc.polys[g];
+			float gx0, gy0, gx1, gy1;
+			if (pg.elan3d || !pg.texture || pg.tcw != GOURD || !box(g, gx0, gy0, gx1, gy1)) continue;
+			float below = -1;   // (the plate's bottom, where one of its bars covers the gourd)
+			for (u32 q = 0; q < sc.polys.size(); q++)
+			{
+				float x0, y0, x1, y1;
+				if (sc.polys[q].elan3d || sc.polys[q].tcw != PLATE_BAR || !box(q, x0, y0, x1, y1)) continue;
+				if (x0 < gx1 && x1 > gx0 && y0 < gy1 && y1 > gy0) below = std::max(below, y1);
+			}
+			if (below < 0) continue;
+			const float dy = below + 4 - gy0;
+			std::vector<u32> moved{g};   // (the count: the font's pieces just after it, on its row, beside it)
+			for (u32 q = g + 1; q < sc.polys.size() && q <= g + 12; q++)
+			{
+				float x0, y0, x1, y1;
+				if (sc.polys[q].elan3d || sc.polys[q].tcw != FONT || !box(q, x0, y0, x1, y1)) break;
+				if (y0 < gy0 - 4 || y1 > gy1 + 4 || x0 < gx0 || x1 > gx1 + 48) break;
+				moved.push_back(q);
+			}
+			std::vector<u32> vs;
+			for (const auto &list : sc.tris)
+				for (const rend::Tri &t : list)
+					if (std::find(moved.begin(), moved.end(), t.poly) != moved.end()) vs.insert(vs.end(), t.v, t.v + 3);
+			std::sort(vs.begin(), vs.end());
+			vs.erase(std::unique(vs.begin(), vs.end()), vs.end());
+			for (u32 vi : vs) sc.verts[vi].y += dy;
 		}
 	}
 	// HUD off: in a frame with the Elan's 3D, the TA's textured 2D (the energy bars, timer, names, round calls) left

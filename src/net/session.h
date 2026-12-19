@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <string>
 #include <utility>
@@ -252,6 +253,17 @@ private:
 	// checksums: this side's and the other's, by frame
 	uint32_t next_check = 0;
 	struct { bool on = false; uint32_t frame = 0; int part = 0; uint64_t h = 0; } hashing;   // (one in parts)
+	// (the checkpoint's hash on a thread of its own, the parts combined as above, so the value is the same: 4 parts of
+	// 23 MB on the game's thread, a few ms each on a slower PC, every 2 s. Its slot is never saved over while it runs:
+	// hash_wait first. Declared after ring, so it's waited for before the ring goes. VF4NET_HASH_ON_STEP=1: as before.
+	// An independent performance audit, 18 Dec)
+	std::future<uint64_t> hash_job;
+	bool hash_async = true;
+	void hash_wait(uint32_t slot);   // a save into slot about to happen: the hash running on it finished first
+	void keep_hash(uint32_t frame, uint64_t h);   // this side's hash of a checkpoint, kept to send and compare
+	// VF4NET_TEST_DESYNC=N (tests): the guest's hashes from frame N on made wrong, a desync as the two sides see one
+	uint32_t test_desync_at = UINT32_MAX;
+	bool test_no_thread = false;   // VF4NET_TEST_NO_THREAD=1 (tests): the hash's thread refused, as std::async can
 	static constexpr int HASH_PARTS = 4;
 	std::map<uint32_t, uint64_t> my_hash, their_hash;
 

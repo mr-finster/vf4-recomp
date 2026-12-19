@@ -27,12 +27,12 @@ seed() { # game: a data folder with that game's save and its default looks, made
   rm -f "$D"/log*.txt "$D/running.pid" "$D/settings.ini" "$D/looks.ini"
 }
 case_() { # name, game, A's folder (s lived in, f fresh), B's, A's settings, B's settings, [quick]
-  local name=$1 g=$2 sa=$3 sb=$4 xa=$5 xb=$6 quick=${7:-} L=$M/$1 w hit=
+  local PA PB name=$1 g=$2 sa=$3 sb=$4 xa=$5 xb=$6 quick=${7:-} L=$M/$1 w hit=
   if [ -n "$ONLY" ]; then for w in $ONLY; do case $name in *$w*) hit=1;; esac; done; [ -n "$hit" ] || return; fi
   rm -rf "${L:?}"; mkdir -p "$L/a" "$L/b"; seed "$g"
   [ "$sa" = s ] && cp -R "$M/seed-$g/." "$L/a/"; [ "$sb" = s ] && cp -R "$M/seed-$g/." "$L/b/"
   local PORT=$((18700 + RANDOM % 200))
-  (cd "$LOBBY" && exec node test/serve.mjs src/index.js $PORT SWITCH_ROOMS2=on > "$L/lobby.log" 2>&1) &
+  (cd "$LOBBY" && exec node test/serve.mjs src/index.js $PORT SWITCH_ROOMS2=on > "$L/lobby.log" 2>&1) & local PL=$!
   sleep 2
   printf 'online_lobby = http://127.0.0.1:%s\nroms = %s/\n%s\n' $PORT "$ROMS" "$xa" > "$L/a/settings.ini"
   printf 'online_lobby = http://127.0.0.1:%s\nroms = %s/\n%s\n' $PORT "$ROMS" "$xb" > "$L/b/settings.ini"
@@ -40,16 +40,16 @@ case_() { # name, game, A's folder (s lived in, f fresh), B's, A's settings, B's
   local SH="" t; for t in 37000 62000 66000 70500 74000; do SH="$SH,${t}:s${t}.bmp"; done; SH=${SH#,}
   local E="VF4PLAY_TEST_CARDS_SAY=1 VF4PLAY_HIDDEN=1 SDL_AUDIO_DRIVER=dummy VF4_TEST_VS_ROUNDS=1 VF4PLAY_NO_DIALOGS=1 VF4PLAY_ROOM2_READY=now VF4PLAY_TEST_MS=1 VF4PLAY_SIZE=960x540"
   if [ "$quick" = quick ]; then
-    (cd "$L/a" && exec env $E VF4PLAY_FIGHT_ANY=1 VF4_DATA=$L/a VF4PLAY_NAME=AAA VF4PLAY_RANDOM=1 VF4PLAY_ROOM2_FIGHT=win VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/a.out" 2>&1) &
+    (cd "$L/a" && exec env $E VF4PLAY_FIGHT_ANY=1 VF4_DATA=$L/a VF4PLAY_NAME=AAA VF4PLAY_RANDOM=1 VF4PLAY_ROOM2_FIGHT=win VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/a.out" 2>&1) & PA=$!
     sleep 3
-    (cd "$L/b" && exec env $E VF4PLAY_FIGHT_ANY=1 VF4_DATA=$L/b VF4PLAY_NAME=BBB VF4PLAY_RANDOM=1 VF4PLAY_ROOM2_FIGHT=lose VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/b.out" 2>&1) &
+    (cd "$L/b" && exec env $E VF4PLAY_FIGHT_ANY=1 VF4_DATA=$L/b VF4PLAY_NAME=BBB VF4PLAY_RANDOM=1 VF4PLAY_ROOM2_FIGHT=lose VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/b.out" 2>&1) & PB=$!
   else
-    (cd "$L/a" && exec env $E VF4_DATA=$L/a VF4PLAY_NAME=AAA VF4PLAY_ROOM2_CREATE=1 VF4PLAY_ROOM2_FIGHT=win VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/a.out" 2>&1) &
+    (cd "$L/a" && exec env $E VF4_DATA=$L/a VF4PLAY_NAME=AAA VF4PLAY_ROOM2_CREATE=1 VF4PLAY_ROOM2_FIGHT=win VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/a.out" 2>&1) & PA=$!
     local CODE="" i; for i in $(seq 1 40); do CODE=$(grep -aho "created room [A-Z0-9-]\{5,9\}" "$L/a/log.txt" "$L/a.out" 2>/dev/null | head -1 | awk '{print $3}'); [ -n "$CODE" ] && break; sleep 1; done
-    (cd "$L/b" && exec env $E VF4_DATA=$L/b VF4PLAY_NAME=BBB VF4PLAY_ROOM2_ENTER=$CODE VF4PLAY_ROOM2_FIGHT=lose VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/b.out" 2>&1) &
+    (cd "$L/b" && exec env $E VF4_DATA=$L/b VF4PLAY_NAME=BBB VF4PLAY_ROOM2_ENTER=$CODE VF4PLAY_ROOM2_FIGHT=lose VF4PLAY_SHOTS="$SH" "$B" --game "$ROMS/$g.zip" > "$L/b.out" 2>&1) & PB=$!
   fi
   sleep 78
-  pkill -f "build/bin/vf4play --game"; sleep 2; pkill -f "serve.mjs src/index.js $PORT"
+  kill $PA $PB 2>/dev/null; sleep 2; kill $PL 2>/dev/null   # (its own alone: never another game open on this Mac)
   local p; for p in a b; do
     echo "$name $p: $(grep -a "match's cards" "$L/$p/log.txt" 2>/dev/null | head -1 | sed 's/online: //') | out of step: $(grep -ai 'desync\|out of step' "$L/$p/log.txt" 2>/dev/null | grep -avc 'the desync check') | readers: $(grep -a "(test) cards" "$L/$p/log.txt" 2>/dev/null | tail -1 | sed 's/(test) cards: //') | shots $(ls "$L/$p"/*.bmp 2>/dev/null | wc -l | tr -d ' ')" >> "$M/results.txt"
   done
@@ -74,6 +74,12 @@ case_ 12-ft-quick-match $FT s s "$EN" "$EN" quick
 case_ 13-ft-drawn-over-vs-arcade-style $FT s s "language = en
 card_style = 2" "language = en
 card_style = 1"
+# Arcade > Country: an online match is Export's on both sides, whatever each one's own (no out of step)
+case_ 31-ft-region-japan-vs-export $FT s s "language = en
+region = japan" "$EN"
+case_ 32-evo-region-japan-vs-usa $EV s s "language = en
+region = japan" "language = en
+region = usa"
 # the card text's language: the two players' when they share one (two Japanese menus: the game's own), else English
 case_ 21-lang-ja-vs-en $FT s s "language = ja" "$EN"
 case_ 22-lang-es-vs-ko $FT s s "language = es" "language = ko"

@@ -163,7 +163,7 @@ in the log every start and once on screen (DATA_* strings, as VF1-VF3's). Linux 
 program (the Linux download has one) keeps everything there, else `~/.local/share/VF4 Recomp`. `userdata.txt` or
 `portable.txt` beside the program or in the folder above choose. A portable folder's first start brings the user data
 folder's settings.ini, looks.ini, unlocks.ini, gamecontrollerdb.txt and each version's eeprom.bin and sram.bin (all or
-none, each to a temporary name, checked, renamed in, settings.ini last); never swatches.txt (a cache), the logs or
+none, each to a temporary name, checked, renamed in, settings.ini last); never swatches.txt or customize.bin (caches), the logs or
 roms/, whose sets are read where they are. `VF4_DATA` names the data folder (tests) and `VF4_SYSTEM_DATA` stands in for
 the user data folder. Checked in the game on a Mac: a new folder, one brought over (volume, looks and an EEPROM; the
 cache and roms left), userdata.txt and a read-only folder. On the command line `--scale N`, `--cpu-render` and
@@ -234,9 +234,19 @@ cache and roms left), userdata.txt and a read-only folder. On the command line `
   `vf4run --sram FILE`; with the network on, the reference's NetDIMM answers the game's network commands and ours
   doesn't, from field 776). The boot, a coin, Vanessa picked and her first round: 5,200 fields identical. The Evo
   disc's switches sit where Final Tuned's do, and the card patch now knows it (it had no Evo disc entry).
-- Region: every version runs on the export BIOS. The Evolution disc is marked for Japan only, so its header's region
-  byte is set in memory to let it run there; on the Japan BIOS it would show a 10 s "only in Japan" warning (and its
-  card icons). `VF4_JAPAN_BIOS=1` brings the Japan BIOS back for it.
+- Region: Arcade > Country (as VF3's; settings.ini `region = japan|usa|export`, Export by default) picks the BIOS from
+  naomi2.zip and marks the game's header for it; the game starts again when the menu closes. Japan's own 10 s "only in
+  Japan" warning is kept in the unseen boot the PC way (as VF3's notices; the SEGA logo by field 1350 on Final Tuned,
+  1400 on the first VF4's cart: the unseen boot runs to 1500 there), seen in Arcade mode; USA and Export have none.
+  Japan shows the game's Japanese text (Final Tuned's select and route screens). Evolution's cart isn't a Japan
+  release: its header's regions (0x428) are USA, Export, Korea and Australia (0x1E), so a Japan board refuses it; with
+  Japan's bit added it plays to Start and stops there, black, its card panel up, card or none, the card and network
+  patches off too (16 Nov, 18 Dec). Japan isn't offered on it, Export is played (the setting kept for the other
+  versions). The first VF4's cart (0xFE) hasn't Japan's bit either but plays in Japan right through: offered. Final
+  Tuned and the first VF4's disc are marked for every region, the Evolution disc for Japan only. An online match is Export's on both sides whatever
+  each one's own (export_region at the match's begin, own_region at its end). Every version still runs on the export
+  BIOS by default; the Evolution disc is marked for Japan only, so its header's region byte is set in memory to let it
+  run there. `VF4_JAPAN_BIOS=1` brings the Japan BIOS back for it.
 - Menus: in the same places as VF1-VF3 Recomp's: Display is three pages (Picture: shape, window size, fullscreen, HUD,
   Show FPS; Quality: render scale, 3D renderer, smooth motion, V-Sync, frame limit; Screen filter and colors), each
   row of Display showing what it's set to; Controls comes before Cheats on the main page, and Log file is Game's last.

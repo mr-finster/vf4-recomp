@@ -194,3 +194,5 @@ the same as the fold: what's left of the gain is the one-bit pairing test.
   table. The ARM7 driver has no loop to skip: none of 2.5 M slices comes back to the same state.
 - Cheaper wait-loop proof checks (the state compare is 690 bytes).
 - A `vf4lock` tool (interpreter and recompiled boards side by side, every slice) for faster bisecting.
+
+A whole arcade run (17 Dec): tools/scripts/arcade-run.txt with VF4_POKE8 and `--unmapped`, added by tools/recomp/addseeds.py; docs/HANDOVER.md has the addresses.

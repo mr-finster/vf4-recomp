@@ -393,6 +393,29 @@ bool vf4_red_face_patch(Board &board, bool on)
 	return true;
 }
 
+// The first VF4's disc: the routine that draws a list of 2D pieces (0x054EA0; the big calls, Game Over's letters) took
+// the drawing mode as already the first piece's own, and set it for the later ones only. The card's pictures set it
+// before, so a cabinet with its cards on never showed it; with them off, the final Game Over's letters flew in dark
+// and the G stayed so (GitHub issue 6). The cart, Evolution and Final Tuned start from no mode at all (mov #0): the
+// disc does too now.
+bool vf4_first_mode_patch(Board &board, bool on)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138 || memcmp(&rom[0x134], "BDM", 4) != 0) return false;
+	constexpr uint32_t at = 0x54EC8;   // mov.b @r1,r8 between "mov r2,r1; add #2,r1" and "mov #0,r9; mov.w @r2,r1"
+	static const uint16_t BEFORE[2] = {0x6123, 0x7102}, AFTER[2] = {0xE900, 0x6121};
+	const uint8_t *r = board.ram.data();
+	if (memcmp(r + at - 4, BEFORE, 4) != 0 || memcmp(r + at + 2, AFTER, 4) != 0) return false;
+	uint16_t op;
+	memcpy(&op, r + at, 2);
+	const uint16_t want = on ? 0xE800 : 0x6810;   // (mov #0,r8; the disc's mov.b @r1,r8)
+	if (op == want) return true;
+	if (op != 0xE800 && op != 0x6810) return false;
+	ram_set(board, at, &want, uint32_t(2));
+	if (board.cpu.rec) board.cpu.rec->code_written(at & ~3u, 4);
+	return true;
+}
+
 // Display > Quality > Background detail, Low (Final Tuned's disc, Evolution's disc and cart): the routines that only
 // draw a stage's audience and its falling leaves return at once (rts; mov #0,r0), as the other VF4 recomp's Low does
 // (its section 132: what the game works out about them goes on in other routines). Evolution's are Final Tuned's
@@ -655,6 +678,7 @@ int vf4_custom_colours(const Board &board)
 {
 	// (Final Tuned's 5 bits a color: 19 of them, each fighter's own, 20 and on drawn as made; seen in the preview)
 	const CustomAt *c = custom_at(board);
+	if (first_vf4(board)) return 11;   // (the first VF4: ten, 11 to 15 drawn as made, every fighter's; measured, 17 Dec)
 	return c && c->colour_bits == 5 ? 20 : 16;
 }
 
@@ -684,6 +708,7 @@ std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place
 		if (e[0] != place) continue;
 		if (c->item_entry == 28)
 		{
+			if (fighter == 8 && c->look_base + i + 1 == 205) continue;   // (Lion's: no model of its own, only the short hair under a cap, no pixel of it on either costume from any side)
 			if (first_vf4_has(e, 0) || first_vf4_has(e, 1)) out.push_back(uint8_t(c->look_base + i + 1));
 			continue;
 		}
@@ -691,8 +716,8 @@ std::vector<uint8_t> vf4_custom_items(const Board &board, int fighter, int place
 		// (15 Dec, the owner's yes: an entry only the table's second set has a model for was in no list, never
 		// offered: Pai's crests, Jacky's back prints, Kage's tail, Wolf's wrist wear, Brad's head gear, Lau's and
 		// Lion's cut hair. Each drawn in the preview on its one costume (vf4_items_not_on says which). Not Goh's 30,
-		// nor Lion's in Evolution (a shaved head): neither changes a pixel on either costume from any side)
-		const bool second = !first && c->item_entry >= 12 && c->costume_swap && e[2] != 0xFF && rd32(e, 8) != 0 && !((fighter == 14 || fighter == 8) && i + 1 == 30);
+		// which changes no pixel on either costume from any side; Lion's in Evolution did neither, till shaved_head below)
+		const bool second = !first && c->item_entry >= 12 && c->costume_swap && e[2] != 0xFF && rd32(e, 8) != 0 && !(fighter == 14 && i + 1 == 30);
 		if (first || second) out.push_back(uint8_t(c->look_base + i + 1));
 	}
 	return out;
@@ -722,11 +747,11 @@ std::vector<uint8_t> vf4_items_not_on(const Board &board, int fighter, int costu
 			// (Pai's costumes the other way round in the table, as Final Tuned's swap byte has hers: each of her ten drawn in
 			// the preview on the other one. Wolf's, swapped there too, has none here that tells)
 			const int mine = fighter == 5 ? 1 - costume : costume;
-			if (e[0] <= 3 && !first_vf4_has(e, mine) && first_vf4_has(e, 1 - mine)) out.push_back(uint8_t(c->look_base + i + 1));
+			if (e[0] <= 3 && !(fighter == 8 && c->look_base + i + 1 == 205) && !first_vf4_has(e, mine) && first_vf4_has(e, 1 - mine)) out.push_back(uint8_t(c->look_base + i + 1));
 			continue;
 		}
 		const bool has[2] = {e[1] != 0xFF && rd32(e, 4) != 0, e[2] != 0xFF && rd32(e, 8) != 0};
-		if (e[0] > 3 || (!has[0] && !has[1]) || (!has[0] && (fighter == 14 || fighter == 8) && i + 1 == 30)) continue;   // (not in the lists at all)
+		if (e[0] > 3 || (!has[0] && !has[1]) || (!has[0] && fighter == 14 && i + 1 == 30)) continue;   // (not in the lists at all)
 		if (!has[set]) out.push_back(uint8_t(c->look_base + i + 1));
 	}
 	return out;
@@ -988,6 +1013,21 @@ void vf4_custom_made(int fighter, int costume, int part, int32_t rgb)
 
 uint64_t vf4_custom_made_changes() { return made_changes.load(); }
 
+// Lion's shaved head on Type B (item 30, Final Tuned's and Evolution's discs). A model's first byte says how it's worn: 0 in
+// the hair's place, as every hair item's, 1 over it, as bunny ears. His Type B one alone has 1, a slip in the game's own
+// table: the shaved head was drawn inside his hair, nothing to see (a tester, 17 Dec). 0, as his Type A's.
+static void shaved_head(Board &board, bool on)
+{
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138) return;
+	const bool ft = memcmp(&rom[0x134], "BHX", 4) == 0;
+	if (!ft && memcmp(&rom[0x134], "BFB", 4) != 0) return;
+	const uint32_t at = ft ? 0x2C970C : 0x2857C8, was = 0xFFFFFF01, now = 0xFFFFFF00, model = ft ? 0x00A8000D : 0x00A8000C;
+	const uint8_t *r = board.ram.data();
+	if (rd32(r, at + 4) != model || (rd32(r, at) != was && rd32(r, at) != now)) return;
+	if (const uint32_t want = on ? now : was; rd32(r, at) != want) ram_set(board, at, &want, uint32_t(4));
+}
+
 bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere)
 {
 	const CustomAt *c = custom_at(board);
@@ -1005,6 +1045,7 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 			ram_set(board, uint32_t(p.at), &want, 4);
 			if (board.cpu.rec) board.cpu.rec->code_written(p.at, 4);
 		}
+	shaved_head(board, looks != nullptr);
 	own_colours(board, looks, looks2, same_everywhere);
 	if (!looks) return true;
 	for (int pl = 0; pl < 2; pl++)

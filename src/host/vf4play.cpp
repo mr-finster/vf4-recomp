@@ -153,6 +153,7 @@ extern "C" void __gcov_dump(void);
 #include <array>
 #include <deque>
 #include <filesystem>
+#include "../naomi2/gdrom.h"
 #include <functional>
 #include <map>
 #include <random>
@@ -187,7 +188,7 @@ std::string home()
 // used, userdata.txt or portable.txt beside the program or above it to choose. What a portable folder's first start
 // brings from the user data folder, VF4's files: settings.ini (its ROM folder and zips absolute, or relative to the
 // current folder as ever: no key to rewrite), looks.ini, unlocks.ini, a player's gamecontrollerdb.txt, each version's
-// EEPROM and battery RAM. Not swatches.txt (a cache, made again), the logs or roms/ (read in place: old_roms).
+// EEPROM and battery RAM. Not swatches.txt or customize.bin (caches, made again), the logs or roms/ (read in place: old_roms).
 data_folder::Choice where_data()
 {
 	// (the user data folder was "VF4 Recomp" till 2 Dec: renamed "Virtua Fighter 4 Recomp" as VF1-VF3's, the old one
@@ -297,6 +298,7 @@ struct Config
 	// testers at 120 felt it. Kept as smooth_motion_on: the old smooth_motion = 1 was in every settings file, chosen or not
 	bool smooth = false;
 	bool hud = true;                    // Display > HUD: the game's 2D over a fight drawn
+	int region = naomi2::RomSet::EXPORT;   // Arcade > Country (RomSet's: Japan, USA, Export): its BIOS; online always Export
 	bool card_panels = true;            // Card > Card panels: the names, ranks and records where the arcade showed a VF.NET card's
 	// Card > Card style (Final Tuned, offline): 0 the game's own panels, from a card of the player's in its reader that
 	// follows the select's cursor (vf4_cards_patch); 1 the same, the card one fighter's, as the arcade's (the cursor held
@@ -431,6 +433,9 @@ struct Config
 		flag("soft_highlights", soft_highlights);
 		flag("hud", hud);
 		flag("card_panels", card_panels);
+		if (auto it = kv.find("region"); it != kv.end())
+			for (int g = 0; g < naomi2::RomSet::REGIONS; g++)
+				if (it->second == naomi2::region_name(g)) region = g;
 		str("vs_rounds_3", vs_rounds_3);
 		str("vs_time_45", vs_time_45);
 		// (written "1 vf4tuned vf4evo ...": the 1 first so rc1, which reads a number, sees it done. rc1's own "1" for the
@@ -561,6 +566,7 @@ struct Config
 		if (!update_seen.empty()) fprintf(f, "update_seen = %s\n", update_seen.c_str());
 		if (dural) fprintf(f, "cheat_dural = %d\n", dural);
 		fprintf(f, "red_face = %d\n", int(red_face));
+		fprintf(f, "region = %s\n", naomi2::region_name(region));
 		fprintf(f, "detail_low = %d\n", int(detail_low));
 		fprintf(f, "gpu_lighting = %d\n", int(gpu_lighting));
 		fprintf(f, "upscale_sharp = %d\n", int(upscale_sharp));
@@ -1387,6 +1393,38 @@ int main(int argc, char **argv)
 	const uint64_t rom_hash = vfnet::hash64(board->cart.rom.data(), board->cart.rom.size());
 	if (roms.fit_region(board->cart.rom))
 		board->bios = roms.bios;
+	// Arcade > Country, as VF3's: the Japan or USA BIOS (naomi2.zip's) and the game's header marked for it; an online
+	// match's boards are always Export's (both sides alike: own_region / export_region), this player's own back after
+	const std::vector<u8> export_bios = board->bios;
+	const u8 export_header = board->cart.rom[0x428];
+	// (Evolution's cart isn't a Japan release: its header's regions are USA, Export, Korea and Australia (0x1E), so a
+	// Japan board refuses it; with Japan's bit added it plays on to Start and stops there, black, its card panel up,
+	// card or none (16 Nov, 18 Dec). Not offered there: Export played, the setting kept for the other versions. The
+	// first VF4's cart (0xFE) hasn't Japan's bit either, but plays in Japan right through: offered)
+	const bool no_japan = std::string(ver->set) == "vf4evoct";
+	// (the first VF4, disc and cart: Shun's drink count moved off a card's name plate, Renderer::gourd_below_plate)
+	static bool gourd_fix = false;
+	gourd_fix = std::string(ver->set) == "vf4" || std::string(ver->set) == "vf4cart";
+	auto region_played = [&] { return cfg.region == RomSet::JAPAN && no_japan ? int(RomSet::EXPORT) : cfg.region; };
+	int region_on = RomSet::EXPORT;   // (the BIOS on the board now: the Japan warning's boot hold goes by it)
+	// (the header written only if it differs: mine() copies the whole image while Customize's or the wide view's boards
+	// share it, 256 MB and more)
+	auto export_region = [&] {
+		board->bios = export_bios;
+		if (board->cart.rom[0x428] != export_header) board->cart.rom.mine()[0x428] = export_header;
+		region_on = RomSet::EXPORT;
+	};
+	auto own_region = [&] {
+		const int g = region_played();
+		if (g == RomSet::EXPORT) { export_region(); return; }
+		if (roms.set_region(board->cart.rom, g)) board->bios = roms.bios, region_on = g;
+		else export_region(), fprintf(stderr, "Country: %s's BIOS not in naomi2.zip, Export's kept\n", naomi2::region_name(g));
+	};
+	if (cfg.region != RomSet::EXPORT)
+	{
+		own_region();
+		fprintf(stderr, "Country: %s%s\n", naomi2::region_name(cfg.region), region_played() != cfg.region ? " (not on this version: Export)" : "");
+	}
 	// The board's clock: this computer's local time at each power-on, as VF1-VF3 Recomp's (the one-player game takes
 	// its opponents and stages by the day of the month); online, the host's (vf4_netplay.cpp). VF4_CLOCK=fixed: the
 	// reference's 1970-01-01, for tests run from boot that must match.
@@ -2152,7 +2190,9 @@ int main(int argc, char **argv)
 	// dropped, until the game's program is in RAM (the header's first load: 0x360 its ROM offset, RAM address and
 	// length); the game's own first frames are the first shown. A cap of 1,800 fields if that's never seen.
 	std::atomic<bool> booting{!cfg.arcade && !show_boot};   // (--show-boot: the boot shown the PC way too, as VF1-VF3's)
+	bool test_boot_stall = getenv("VF4PLAY_TEST_BOOT_STALL") != nullptr;   // (tests: the first boot never sees the game: the retry)
 	auto game_loaded = [&] {
+		if (test_boot_stall) return false;
 		const std::vector<u8> &rom = board->cart.rom;
 		u32 off, ram, len;
 		memcpy(&off, &rom[0x360], 4);
@@ -2181,7 +2221,17 @@ int main(int argc, char **argv)
 
 	// Drawing: frames from the core, in order; images out, in order
 	Renderer renderer;
-	renderer.threads = 4;
+	// (the drawing's helpers, the rows' bands and the deferred lighting: 4, fewer where the machine has fewer than 6 hardware
+	// threads, two kept for the game's thread and the drawing's own. A 2-core, 4-thread PC (a tester's Pentium Gold, issue
+	// 26) ran 4 helpers against those two; the pictures are the same whatever the count. VF4PLAY_DRAW_THREADS=N to choose:
+	// an independent performance audit, 18 Dec)
+	{
+		const int hw = int(std::thread::hardware_concurrency());
+		int n = hw > 0 ? std::clamp(hw - 2, 1, 4) : 4;
+		if (const char *t = getenv("VF4PLAY_DRAW_THREADS")) n = std::clamp(atoi(t), 1, 16);
+		renderer.threads = renderer.lit_threads = n;
+		fprintf(stderr, "vf4play: the drawing's helper threads: %d (%d hardware threads here)\n", n, hw);
+	}
 	board->ta.capture = true;
 	// (the free camera while the game runs, as VF1-VF3's: each frame's job carries it; under mtx)
 	bool fc_live_on = false;
@@ -2273,6 +2323,11 @@ int main(int argc, char **argv)
 	std::deque<Img> images;
 	std::vector<Img> spare_images;
 	double t_draw = 0, t_core = 0, t_show = 0, t_built = 0, t_raster = 0, t_lit = 0;
+	// (of t_core, the frames handed to the drawing (take_frame: the copy, the lock, a recording's or the boot's wait): the
+	// stat line's core said apart from it, else a slower PC's report couldn't say whether the game or the drawing was slow.
+	// The core thread's own: added under mtx with t_core)
+	double t_hand = 0;
+	std::atomic<double> hand_field{0.0};   // (the wide view's board hands its frames over from its own thread too)
 	uint64_t t_decoded = 0;   // (the drawing's parts, for testers' logs)
 	u64 shown = 0, repeated = 0, dropped = 0, presents = 0;   // (presents: pictures put on the screen)
 	// The core and drawing threads as interactive work, so macOS keeps them on the performance cores
@@ -2403,6 +2458,11 @@ int main(int argc, char **argv)
 			renderer.widescreen_patched = src.ws_patched;   // (its 3D widened by the frame's aspect: shown at the window's own shape, a match's narrower one its middle)
 			renderer.patched_aspect = src.ws_aspect;   // (paused, the window resized under Fit: the frame's own, not the window's now)
 			renderer.hide_2d = !a_hud;
+			renderer.gourd_below_plate = gourd_fix;
+			static const bool keep_motion_always = getenv("VF4PLAY_TEST_KEEP_MOTION") != nullptr;   // (test: as before)
+			// (in-betweens being drawn: more than one picture a field, or the pictures on the display's grid (a_pic_rate), where
+			// a 75 or 90 Hz screen has a_pictures 1 and still draws in-betweens: the code review's, 19 Dec)
+			renderer.keep_motion = a_pic_rate.load() > 0 || a_pictures.load() > 1 || keep_motion_always;   // (in-betweens being drawn: smooth motion on, the screen fast enough)
 			if (job->warm)
 			{   // (the boot's frame: as many pictures as the display may hold, each drawn and waited for here, then
 				// kept for the pictures to come; nothing of the frame is kept, nor shown)
@@ -2645,6 +2705,8 @@ int main(int argc, char **argv)
 	// (a frame to the drawing: the player's board's, or a watched match's second board's, its own thread's: wide_view.h;
 	// patched, to_shape, to_aspect: how wide the game's 3D in it is; jump: not one of motion from the frame before)
 	auto take_frame = [&](const Ta::Frame &f, Board *board, bool patched, int to_shape, float to_aspect, bool jump, bool warm) {
+		const auto hand0 = clk::now();
+		struct Handed { std::atomic<double> &to; clk::time_point t0; ~Handed() { to.fetch_add(std::chrono::duration<double>(clk::now() - t0).count()); } } handed{hand_field, hand0};
 		std::unique_lock<std::mutex> lk(mtx);
 		// The drawing behind, the game doesn't wait for it, as VF1-VF3's keep the game's speed with fewer pictures: the
 		// core waiting for the drawing slowed the game itself (45-58 fields a second at 6x on the harbour), and its sound
@@ -2804,6 +2866,7 @@ int main(int argc, char **argv)
 		vf4_region_patch(*board);
 		vf4_challenger_prompt_patch(*board, !a_card_text && !online.playing());   // (a Japanese menu: the game's own Japanese)
 		vf4_red_face_patch(*board, a_red_face);
+		vf4_first_mode_patch(*board, !online.playing());   // (online: the disc's own code, the same on both)
 		vf4_detail_patch(*board, a_detail_low && !online.playing());   // (online: always Full)
 		{   // (Cheats > Infinite time and energy: offline, this field runner's)
 			static Vf4Training training;
@@ -2993,17 +3056,20 @@ int main(int argc, char **argv)
 					if (st.number == v) stage = std::string("; stage ") + st.id;
 			}
 		if (const unsigned long long lg = let_go.exchange(0)) stage = "; behind its clock, " + std::to_string(lg) + " field(s) let go" + stage;
-		fprintf(stderr, "%s%lld fields, %.1f per second; per field: core %.1f ms, drawing %.1f ms (own thread: built %.1f (lighting %.1f), rastered %.1f, at %dx, %llu texture(s) decoded), showing "
-		        "%.1f ms; frames shown %llu, repeated %llu (late %llu, sound short %llu, over %llu, steps held %llu), dropped %llu, skipped %llu, presents %llu (%d a field%s); sound %.0f samples a field, %.1f fields queued, ran dry %d%s\n",
-		        online.playing() ? "[online] " : rec && rec->enabled() ? "[recompiled] " : "", (long long)fields, 1.0 / s, t_core / 600 * 1000,
+		std::string tween_said;   // (smooth motion's in-betweens, and how many of them blended: none said while there are none)
+		if (const unsigned long long tw = renderer.tweens.exchange(0), tb = renderer.tweens_blended.exchange(0); tw)
+			tween_said = "; in-betweens " + std::to_string(tw) + ", blended " + std::to_string(tb);
+		fprintf(stderr, "%s%lld fields, %.1f per second; per field: core %.1f ms (handing over %.1f), drawing %.1f ms (own thread: built %.1f (lighting %.1f), rastered %.1f, at %dx, %llu texture(s) decoded), showing "
+		        "%.1f ms; frames shown %llu, repeated %llu (late %llu, sound short %llu, over %llu, steps held %llu), dropped %llu, skipped %llu, presents %llu (%d a field%s); sound %.0f samples a field, %.1f fields queued, ran dry %d%s%s\n",
+		        online.playing() ? "[online] " : rec && rec->enabled() ? "[recompiled] " : "", (long long)fields, 1.0 / s, t_core / 600 * 1000, t_hand / 600 * 1000,
 		        t_draw / 600 * 1000, t_built / 600 * 1000, t_lit / 600 * 1000, t_raster / 600 * 1000, a_scale.load(), (unsigned long long)t_decoded, t_show / 600 * 1000, (unsigned long long)shown, (unsigned long long)repeated,
 		        (unsigned long long)late_pics.exchange(0), (unsigned long long)sound_short.exchange(0), (unsigned long long)sound_over.exchange(0), (unsigned long long)catch_capped.exchange(0),
 		        (unsigned long long)dropped, (unsigned long long)pictures_skipped, (unsigned long long)presents, a_pictures.load(), smooth_busy ? ", busy" : "",
 		        sound_samples / 600.0,
-		        audio ? SDL_GetAudioStreamQueued(audio) / 4.0 / 735.0 : 0.0, sound_dry.exchange(0), stage.c_str());
+		        audio ? SDL_GetAudioStreamQueued(audio) / 4.0 / 735.0 : 0.0, sound_dry.exchange(0), stage.c_str(), tween_said.c_str());
 		sound_samples = 0;
 		pictures_skipped = 0;
-		t_core = t_draw = t_show = t_built = t_raster = t_lit = 0;
+		t_core = t_draw = t_show = t_built = t_raster = t_lit = t_hand = 0;
 		t_decoded = 0;
 		shown = repeated = dropped = presents = 0;
 	};
@@ -3144,7 +3210,36 @@ int main(int argc, char **argv)
 				warm_state = {};
 				warm_at = -2;   // (done: the boot ends below)
 			}
-			const bool boot_over = booting && !card_restart && !(defaults_waiting && fields < 3000) && (game_loaded() || fields >= 1800);
+			// (the unseen boot at its cap with the game's program still not in RAM: started again, as clean as the first
+			// start's restart, twice at most; after that shown as it is. 18 Dec: once, the first VF4's disc on a brand new
+			// folder, under heavy load here, the arcade's system menu came up and stayed; not seen again in six tries)
+			static int boot_retries = 0;
+			if (booting && !card_restart && fields >= 1800 && !game_loaded() && boot_retries < 2 && !(defaults_waiting && fields < 3000))
+			{
+				boot_retries++;
+				test_boot_stall = false;
+				u8 ee[128], sr[sizeof board->sram];
+				memcpy(ee, board->maple.eeprom, sizeof ee);
+				memcpy(sr, board->sram, sizeof sr);
+				board->reset();
+				memcpy(board->maple.eeprom, ee, sizeof ee);
+				memcpy(board->sram, sr, sizeof sr);
+				if (rec)
+				{
+					u32 entry = rec->game_entry;
+					rec = std::make_unique<sh4rec::Rec>(*map);
+					rec->game_entry = entry;
+					board->cpu.rec = rec.get();
+				}
+				fprintf(stderr, "vf4play: the game not in RAM after %lld fields of its boot: started again (%d of 2)\n", (long long)fields, boot_retries);
+				fields = 0;
+				warm_at = -1, warm_state = {};
+				continue;
+			}
+			// (Arcade > Country's Japan: the game's own 10 s "only in Japan" warning kept unseen too, as VF3's notices are: the
+			// SEGA logo by field 1350 on Final Tuned, 1400 on the first VF4's cart; USA and Export have none)
+			const bool notice_over = region_on != RomSet::JAPAN || fields >= 1500;
+			const bool boot_over = booting && !card_restart && !(defaults_waiting && fields < 3000) && (game_loaded() || fields >= 1800) && notice_over;
 			if (boot_over && warm_on && warm_at == -1 && rec && game_loaded())
 			{
 				board->save_state(warm_state);
@@ -3154,6 +3249,7 @@ int main(int argc, char **argv)
 			if (boot_over && (warm_at == -2 || !warm_on || !rec || (warm_at == -1 && !game_loaded())))
 			{
 				warm_at = -1;   // (a reset's boot: again)
+				boot_retries = 0;   // (a later boot (a reset, Country) may retry again)
 				defaults_waiting = false;   // (none made in this boot: never in a later one (a reset's), over a choice made since)
 				std::lock_guard<std::mutex> lk(mtx);
 				booting = false;
@@ -3224,6 +3320,7 @@ int main(int argc, char **argv)
 				fprintf(stderr, "hitch: field %llu's game step took %.0f ms\n", (unsigned long long)fields, dc * 1000);
 			std::lock_guard<std::mutex> lk(mtx);
 			t_core += dc;
+			t_hand += hand_field.exchange(0.0);
 			if (quit_after && fields >= quit_after)
 			{
 				quit = true;
@@ -3395,8 +3492,9 @@ int main(int argc, char **argv)
 	// it starts)
 	int arcade_set[SETTING_COUNT] = {};
 	bool arcade_have = false, arcade_changed = false;
+	int region_want = cfg.region;   // (Arcade > Country as chosen: the game starts again with it when the menu closes)
 	auto sync_sound = [&] {
-		if (!menu.is_open() && arcade_changed && !match_on && !nvram_away) { if (reset_now) reset_now(); return; }
+		if (!menu.is_open() && (arcade_changed || region_want != cfg.region) && !match_on && !nvram_away) { if (reset_now) reset_now(); return; }
 		if (!audio) return;
 		if ((menu.is_open() || p_paused) && !match_on && !nvram_away) SDL_PauseAudioStreamDevice(audio); else SDL_ResumeAudioStreamDevice(audio);   // (a match goes on under the menu)
 	};
@@ -4095,6 +4193,22 @@ int main(int argc, char **argv)
 			preview_seq = 0;
 			auto pv = std::make_unique<vf4preview::Preview>();
 			pv->looked_at = true;
+			// (its start kept for the next time, for this build and these files alone; a build from changed sources says the
+			// same of itself each time: not kept)
+			if (!strstr(VF4_VERSION, "dirty") || getenv("VF4PLAY_TEST_KEEP_START"))
+			{
+				pv->keep_file = game_dir + "/customize.bin";
+				pv->keep_key = Config::BUILD;
+				std::error_code ec;
+				for (const std::string &f : {zip, games::folder_of(zip) + "naomi2.zip", board->cart.gdrom ? naomi2::gdrom_disc_path(zip) : std::string()})
+					if (!f.empty())
+					{
+						const auto path = std::filesystem::u8path(f);
+						const auto size = std::filesystem::file_size(path, ec);
+						const auto when = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+						pv->keep_key += "|" + f + "|" + std::to_string(size) + "|" + std::to_string((long long)when);
+					}
+			}
 			pv->scale = preview_detail = 2;   // (raised for close views: Preview::detail)
 			if (const char *sc = getenv("VF4PLAY_PREVIEW_SCALE")) pv->scale = std::clamp(atoi(sc), 1, 12), preview_detail_fixed = true;   // (test: big shots drawn larger, made smaller on the screen)
 			{   // (the window's shape, the picture filling it behind the screen's panel)
@@ -4228,8 +4342,23 @@ int main(int argc, char **argv)
 			choice(tr::A_VS_FINISH, tr::A_VS_FINISH_HELP, VS_FINISH, [](int v) {
 				return v == 0 ? std::string(tr::OFF) : v == 1 ? std::string(tr::N_ONE_WIN) : tr::fill(tr::N_WINS, {{"n", std::to_string(v)}});
 			});
-			p.note = tr::A_RESTART_NOTE;
 		}
+		// Country, as VF3's (its row last of the game's settings): the region's BIOS; offline only (an online match is
+		// Export's on both sides), so not while one's on
+		{
+			static const tr::text COUNTRY[] = {tr::A_JAPAN, tr::A_USA, tr::A_EXPORT};
+			// (shown as played: Evolution's cart's Japan is Export there, the setting kept for the other versions till changed)
+			auto shown = [&] { return no_japan && region_want == RomSet::JAPAN ? int(RomSet::EXPORT) : region_want; };
+			p.items.push_back({tr::A_COUNTRY, tr::A_COUNTRY_HELP,
+			                   [shown] { return std::string(COUNTRY[std::clamp(shown(), 0, int(RomSet::REGIONS) - 1)]); },
+			                   [&, shown](int d) {
+				                   if (match_on || nvram_away) return;
+				                   const int n = std::clamp(shown() + d, no_japan ? int(RomSet::USA) : 0, int(RomSet::REGIONS) - 1);
+				                   // (back on what's played now: the setting as it was, no restart, a Japan kept for the others)
+				                   if (n != shown()) region_want = n == region_played() ? cfg.region : n;
+			                   }});
+		}
+		p.note = tr::A_RESTART_NOTE;
 		// Service menu, as VF1-VF3's: the arcade's test menu (the test button, once the game is past its boot), driven
 		// with Down and Start
 		p.items.push_back({tr::A_SERVICE, tr::A_SERVICE_HELP, {}, {}, [&] { p_paused = false; menu.close(); sync_sound(); test_pending = true; }});
@@ -5172,6 +5301,11 @@ int main(int argc, char **argv)
 			nvram_away = true;
 			online.adapter.own_eeprom = own_eeprom, online.adapter.own_sram = own_sram;   // (a room's next blob from these)
 		}
+		if (region_played() != RomSet::EXPORT && board->bios != export_bios)   // (every side's board Export's: Arcade > Country is offline's)
+		{
+			export_region();
+			fprintf(stderr, "Country: Export for online (%s again after)\n", naomi2::region_name(region_played()));
+		}
 		{
 			std::lock_guard<std::mutex> lk(mtx);
 			booting = false;   // (a solo boot under way when the match came: the match's own boot is the one now)
@@ -5410,6 +5544,7 @@ int main(int argc, char **argv)
 			memcpy(ee, board->maple.eeprom, sizeof ee);
 			memcpy(sr, board->sram, sizeof sr);
 			own_clock();   // (this computer's again, after an online match's host's)
+			own_region();
 			board->reset();
 			memcpy(board->maple.eeprom, ee, sizeof ee);
 			memcpy(board->sram, sr, sizeof sr);
@@ -5449,6 +5584,13 @@ int main(int argc, char **argv)
 		if (arcade_changed && vf4_settings_write(*board, arcade_set))
 			fprintf(stderr, "Arcade: the game's settings changed, saved for its start\n");
 		arcade_changed = arcade_have = false;
+		if (region_want != cfg.region)
+		{
+			cfg.region = region_want;
+			cfg_dirty = true;
+			own_region();
+			fprintf(stderr, "Country: %s, for this start on\n", naomi2::region_name(cfg.region));
+		}
 		save_file(game_dir + "/eeprom.bin", board->maple.eeprom, sizeof board->maple.eeprom);
 		save_file(game_dir + "/sram.bin", board->sram, sizeof board->sram);
 		u8 ee[128], sr[sizeof board->sram];
@@ -5496,6 +5638,14 @@ int main(int argc, char **argv)
 	Online::Phase online_was = Online::Phase::off;
 	std::string online_code_was;
 	uint64_t online_refresh_t = 0;
+	// A match found (a room's call, a match joined), as VF1-VF3's chime.h: the window flashed in the Dock or the
+	// taskbar if it's not the one in front (a player waiting in another window), till it's chosen. (Their chime, the
+	// game's coin sound made by its sound board, none here yet.) Hidden tests' windows: never
+	auto match_found_flash = [&] {
+		static const bool hidden = getenv("VF4PLAY_HIDDEN") != nullptr;
+		if (hidden) { fprintf(stderr, "online: a match found: the window not flashed (hidden)\n"); return; }
+		if (win && !(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_FlashWindow(win, SDL_FLASH_UNTIL_FOCUSED);
+	};
 	auto online_pass = [&] {
 		online.poll(double(SDL_GetTicksNS()) / 1e6);
 		wide_pass();
@@ -5503,6 +5653,7 @@ int main(int argc, char **argv)
 		while (online.next_notice(n))
 		{
 			if (n.kind == Online::Notice::called) {   // (a Rooms 2 room's line: this player's turn, the ready check: as a match found)
+				match_found_flash();
 				fprintf(stderr, "online: %s\n", Online::log_masked(n.text.en()).c_str());
 				continue;
 			}
@@ -5524,6 +5675,7 @@ int main(int argc, char **argv)
 			if (n.kind == Online::Notice::joined || n.kind == Online::Notice::watching)
 			{
 				const bool watching = n.kind == Online::Notice::watching;
+				if (!watching) match_found_flash();
 				match_on = true;
 				p_paused = false;   // (a match starts unpaused, as VF1-VF3's: main.cpp 4596)
 				step_carry = 0;
@@ -5912,7 +6064,7 @@ int main(int argc, char **argv)
 	std::string title_now;
 	struct T9 { uint64_t t0 = 0; int64_t field0 = -1, pics0 = 0; } t9;
 	bool shot_pending = false;
-	int shot_n = 0;   // (new pictures put on the screen: smooth motion's in-betweens count, repeats don't)
+	int shot_n = 0;   // (the last screenshot number tried: F12's vf4_NNNN.png)
 	static const bool hidden_window = getenv("VF4PLAY_HIDDEN") != nullptr;
 	while (running)
 	{
@@ -6282,7 +6434,10 @@ int main(int argc, char **argv)
 				if (vf4_custom_moves(*board) && crossed(unlocks::MOVES_RANK))
 					menu.show_unlock({"2", tr::get(tr::CU_MOVES), tr::get(tr::UN_CARD_UNLOCKED),
 					                  std::string(tr::get(tr::CU_MOVES)) + " · " + tr::fill(tr::CU_OPTION_N, {{"n", "2"}}), who, false}, 5);
-				for (uint8_t it : e.items) item_card(ev.r.fighter, it, ev.lists);
+				// (the carts: earned all the same, for the disc versions, but not said: they can't be worn there, and a tester
+				// went looking for them in Customize, 17 Dec)
+				if (vf4_custom_items_work(*board))
+					for (uint8_t it : e.items) item_card(ev.r.fighter, it, ev.lists);
 			}
 			// (testers, 13 Dec: in a room a player's rank and wins on the other's screen, and the ranks the game's ranking
 			// matches go by, stayed as they were when the Online page was last opened: match after match played against a
@@ -7029,6 +7184,11 @@ int main(int argc, char **argv)
 			// its catching up's; a recording's each waited for.)
 			if (!match_on && !online.watching() && !lockstep && !booting && !ff)
 				if (const int64_t f = a_field.load(); ticks - f > 3 && !getenv("VF4PLAY_NO_DEBT_CAP")) let_go += (unsigned long long)(ticks - f - 3), ticks = f + 3;
+			// (the core told now that its fields are due, not after the wait for a picture below: it slept through that wait,
+			// up to half a refresh a field, so on a PC whose drawing is the slow part the game and the drawing took turns
+			// instead of running together (an independent performance audit, 18 Dec). VF4PLAY_TEST_LATE_WAKE=1: as before)
+			static const bool late_wake = getenv("VF4PLAY_TEST_LATE_WAKE") != nullptr;
+			if (!late_wake) cv.notify_all();
 			// a picture due and not drawn yet: up to half a refresh waited for it, so it's shown now rather than a
 			// refresh later
 			if (lockstep && subs > 0 && !booting)   // (the field run and whatever it drew, drawn)
@@ -7225,9 +7385,12 @@ int main(int argc, char **argv)
 				std::filesystem::create_directories(dir, ec);
 				char name[32];
 				do snprintf(name, sizeof name, "/vf4_%04d.png", ++shot_n);
-				while (std::filesystem::exists(dir + name, ec) && shot_n < 9999);
+				while (std::filesystem::exists(dir + name, ec) && shot_n < 99999);   // (past 9999, five digits: vf4_10000.png)
+				// (the last one there, never written over: the 9999th was, every time after, as VF1-VF3's review found)
+				const bool free_name = !std::filesystem::exists(dir + name, ec);
+				if (!free_name) fprintf(stderr, "screenshot: none taken, Screenshots has no free name left\n");
 				const SDL_Rect area{int(std::lround(dst.x)), int(std::lround(dst.y)), int(std::lround(dst.w)), int(std::lround(dst.h))};
-				if (SDL_Surface *su = SDL_RenderReadPixels(ren, &area))
+				if (SDL_Surface *su = free_name ? SDL_RenderReadPixels(ren, &area) : nullptr)
 				{
 					if (SDL_SavePNG(su, (dir + name).c_str())) fprintf(stderr, "screenshot %s\n", (dir + name).c_str());
 					else fprintf(stderr, "screenshot: %s\n", SDL_GetError());

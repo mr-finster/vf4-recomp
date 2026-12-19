@@ -534,6 +534,19 @@ int main(int argc, char **argv)
 			fflush(stdout);
 		}
 	}
+	// (one side ended, a desync: the other polled on a while, so what its player's told is seen too, a desync or the
+	// connection lost; the time its disconnect needs and a little more)
+	if ((sa.state() == vfnet::Session::State::ended) != (sb.state() == vfnet::Session::State::ended) &&
+	    (sa.end_reason() == vfnet::Session::End::desync || sb.end_reason() == vfnet::Session::End::desync)) {
+		vfnet::Session &o = sa.state() == vfnet::Session::State::ended ? sb : sa;
+		const bool oa = &o == &sa;
+		for (const double until = t + 20000; o.state() != vfnet::Session::State::ended && t < until; t += 1.0) {
+			wire.now = t;
+			o.poll(t);
+			double &nx = oa ? next_a : next_b;
+			if (t >= nx) { o.step(oa ? pa.next(o.frame()) : pb.next(o.frame())); nx += oa ? fa : fb; }
+		}
+	}
 	auto why = [](vfnet::Session::End e) {
 		switch (e)
 		{

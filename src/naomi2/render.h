@@ -12,6 +12,7 @@
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#include <atomic>
 
 namespace naomi2 {
 
@@ -29,6 +30,7 @@ public:
 
 	// Options
 	int threads = 1;               // threads drawing bands of rows
+	int lit_threads = 4;           // threads for the scene's deferred lighting (the host sets it from the machine)
 	bool modifier_volumes = true;  // shadows
 	int scale = 1;                 // drawing resolution: 2 = 1280 x 960 (or 1708 x 960 in 16:9), etc.
 	int aa = 1;                    // antialiasing on the GPU (SDL's GPU API): drawn aa x aa larger and averaged (1: off)
@@ -46,6 +48,14 @@ public:
 	bool widescreen_patched = false;
 	float patched_aspect = 0;          // (the aspect the frame's 3D was squeezed for, if not the shape's now: Fit's window resized since)   // the game's aspect is the shape's (vf4_patch.h): its 3D is widened to match (16:9: by 4/3)
 	bool hide_2d = false;          // Display > HUD off: in a frame with 3D, the 2D the game puts over it isn't drawn
+	bool gourd_below_plate = false;   // the first VF4: Shun's drink count moved below a card's name plate it lands on
+	// smooth motion's record of a frame drawn whole (each list's vertices, by key) made only while in-betweens are being
+	// drawn: three map entries and a copy of every list's vertices each frame, on the drawing thread, for nothing with
+	// smooth motion off (an independent performance audit, 18 Dec). The host's to set
+	bool keep_motion = true;
+	// (smooth motion's in-between pictures drawn, and of them how many blended toward the frame before, not drawn as the
+	// frame itself (a cut, or no frame kept to blend from): the host's stat line says them)
+	std::atomic<unsigned long long> tweens{0}, tweens_blended{0};
 	bool hide_2d_all = false;      // (with it, vf4shot's: a frame's 2D over its 3D left out even where it covers most of it)
 	// Left out of the 3D: what stands within r across the floor of (x, z) in view space (the customize preview's
 	// opponent, where its own camera puts them)

@@ -14,15 +14,27 @@ uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 } // namespace
 
+namespace {
+std::mutex zip_mutex;
+std::string zip_cached_name;
+std::vector<uint8_t> zip_cached;
+}
+
+void zip_forget()
+{
+	std::lock_guard<std::mutex> g(zip_mutex);
+	zip_cached_name.clear();
+	std::vector<uint8_t>().swap(zip_cached);   // (its memory given back, not only emptied)
+}
+
 std::vector<uint8_t> zip_read(const std::string &zip, const std::string &name, std::string &err)
 {
 	std::vector<uint8_t> out;
 	// The last zip read is kept, since a set is read file by file (one read at a time: Customize's preview and its
 	// swatches' board may load at once, on threads of their own, and one's read would otherwise swap the other's zip)
-	static std::mutex m;
-	std::lock_guard<std::mutex> g(m);
-	static std::string cached_name;
-	static std::vector<uint8_t> z;
+	std::lock_guard<std::mutex> g(zip_mutex);
+	std::string &cached_name = zip_cached_name;
+	std::vector<uint8_t> &z = zip_cached;
 	if (cached_name != zip)
 	{
 		cached_name.clear();

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #ifndef SLJIT_CONFIG_AUTO
 #define SLJIT_CONFIG_AUTO 1
 #endif
@@ -225,22 +226,33 @@ void AicaSound::init()
 {
 	if (getenv("VF4_DSP_NOJIT"))
 		dsp_jit_after = -1;
-	// Built the reference's way, in double (float for the pitch LFO), so the integers come out the same
-	for (int i = 1; i < 16; i++)
-		volume_lut[i] = (s32)((1 << 15) / pow(2.0, (15 - i) / 2.0));
-	for (int i = 0; i < 256; i++)
-		att_lut[i] = (s32)((1 << 15) / pow(2.0, i / 16.0));
-	for (int i = 0; i < 64; i++)
+	// The tables as numbers (aica_tables.inc), the same on every platform: made from the formulas below on one, so a
+	// maths library rounding a value across an integer (Windows' UCRT, say) can't make one player's sound chip differ
+	// from another's online (an independent performance audit's question, 18 Dec)
+	// (once for the program: the game's board, Customize's preview and its swatches' each init on their own threads, and each
+	// wrote these shared tables again, the same bytes but at the same time: the code review's, 19 Dec)
+	static std::once_flag tables_once;
+	std::call_once(tables_once, [] {
+	#include "aica_tables.inc"
+	memcpy(volume_lut, VOLUME_LUT, sizeof VOLUME_LUT);
+	memcpy(att_lut, ATT_LUT, sizeof ATT_LUT);
+	memcpy(attack_steps, ATTACK_STEPS, sizeof ATTACK_STEPS);
+	memcpy(decay_steps, DECAY_STEPS, sizeof DECAY_STEPS);
+	for (int s = 0; s < 8; s++) memcpy(plfo_lut[s], PLFO_LUT + s * 256, sizeof plfo_lut[s]);
+	// (VF4_TABLE_CHECK=1: the formulas, the reference's way, in double (float for the pitch LFO), run here and compared)
+	if (getenv("VF4_TABLE_CHECK"))
 	{
-		attack_steps[i] = eg_attack_steps((float)attack_ms[i]);
-		decay_steps[i] = eg_steps((float)decay_ms[i]);
+		int differ = 0;
+		for (int i = 1; i < 16; i++) differ += volume_lut[i] != (s32)((1 << 15) / pow(2.0, (15 - i) / 2.0));
+		for (int i = 0; i < 256; i++) differ += att_lut[i] != (s32)((1 << 15) / pow(2.0, i / 16.0));
+		for (int i = 0; i < 64; i++)
+			differ += (attack_steps[i] != eg_attack_steps((float)attack_ms[i])) + (decay_steps[i] != eg_steps((float)decay_ms[i]));
+		for (int s = 0; s < 8; s++)
+			for (int i = -128; i < 128; i++)
+				differ += plfo_lut[s][i + 128] != (int)(1024.f * powf(2.f, plfo_cents[s] * i / 128.f / 1200.f));
+		fprintf(stderr, "table check: the sound chip's tables by formula here: %d of 2447 values differ from the kept ones\n", differ);
 	}
-	for (int s = 0; s < 8; s++)
-	{
-		float cents = plfo_cents[s];
-		for (int i = -128; i < 128; i++)
-			plfo_lut[s][i + 128] = (int)(1024.f * powf(2.f, cents * i / 128.f / 1200.f));
-	}
+	});
 }
 
 uint64_t AicaSound::table_hash() const

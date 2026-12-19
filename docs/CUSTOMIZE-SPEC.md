@@ -25,7 +25,8 @@ Where a port should differ, section 7 says so.
 | `docs/play.md` | The longer history and the reverse engineering behind each piece |
 
 No ROM data is in any of these. Swatches and the preview are made at run time from the player's own ROM; the
-swatch cache (`swatches.txt`) lives in the data folder, never in git.
+swatch cache (`swatches.txt`) and the kept start (`customize.bin`: the game's memory at its select screen, made from the
+player's own ROM on their machine) live in the data folder, never in git or anything shared.
 
 ## 1. Layout
 

@@ -40,11 +40,12 @@ for i in $(seq 0 $((N - 1))); do t=$((30000 + i * TURN))
 done
 FIELDS=$(( (30 + N * TURN / 1000 + 15) * 60 ))
 X="X=1"; [ "$CANARY" = canary ] && X="VF4PLAY_TEST_NO_THREAD_END=1"
+WAS=" $(pgrep -f "$(basename "$EXE")" | tr '\n' ' ')"   # (those open already: never closed below)
 (cd "$DIR" && exec env $X VF4PLAY_TEST_SWATCH_IDLE_S=3 VF4_DATA="$PWD/data" VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy \
   VF4PLAY_TEST_MS=1 VF4PLAY_KEYS="${K#,}" WINEDEBUG=-all wine "$(basename "$EXE")" --game "Z:$ROMS/vf4tuned.zip" --fields $FIELDS > out.txt 2>&1) & P=$!
 LIMIT=$((FIELDS / 60 + 400)); alive=1   # (the game's fields stand still while Customize is open)
 for i in $(seq 1 $LIMIT); do kill -0 $P 2>/dev/null || { alive=0; break; }; sleep 1; done
-[ $alive = 1 ] && { kill $P 2>/dev/null; pkill -f "$(basename "$EXE")" 2>/dev/null; }; wait $P 2>/dev/null
+[ $alive = 1 ] && { kill $P 2>/dev/null; for q in $(pgrep -f "$(basename "$EXE")"); do case "$WAS" in *" $q "*) ;; *) kill $q 2>/dev/null;; esac; done; }; wait $P 2>/dev/null
 L="$DIR/data/log.txt"; [ -f "$L" ] || { echo "CUSTOMIZE CYCLE FAILED: no log"; exit 1; }
 c() { grep -ac "$1" "$L"; }
 closes=$(c "the preview's board let go"); going=$(c 'swatches: letting the board go'); gone=$(c 'swatches: the board let go')

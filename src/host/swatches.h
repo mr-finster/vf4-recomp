@@ -41,6 +41,10 @@ struct Set
 	std::map<int, std::array<std::vector<naomi2::TexMask>, 2>> under;
 	// the colors made, the hair and eyes not yet (shown on the chips meanwhile: they're the first two thirds of the time)
 	bool partial = false;
+	bool making = false;   // (and of the colors those made so far: a part with none yet isn't one with no effect)
+	// read from a format 7 file (rc6 to rc8): its colors are measured again when they're asked for, and shown meanwhile; its
+	// hair and eyes, and every mask, are right as they are
+	bool old = false;
 	Set() { for (auto &p : colour) p.fill(-1); hair.fill(-1); eyes.fill(-1); }
 };
 
@@ -72,7 +76,8 @@ public:
 	uint64_t done() const { return done_.load(); }
 
 private:
-	static constexpr int FORMAT = 7;   // (the cache's "swatches N": 7 no face among the colors' parts, a picture read a few pixels otherwise; 6 the hair's roots, weighted ("soft" lines); 5 the hair's dark edge in its masks; 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
+	static constexpr int FORMAT_BEFORE = 7;   // (read still: Set::old)
+	static constexpr int FORMAT = 8;   // (the cache's "swatches N": 8 a part's pixels only those its values color differently; 7 no face among the colors' parts, a picture read a few pixels otherwise; 6 the hair's roots, weighted ("soft" lines); 5 the hair's dark edge in its masks; 2, the hair and eyes measured from in front, 5 times as fine; 3 their textures' masks; 4 the colors' parts' textures too)
 	void run();
 	// (a fighter and costume's swatches; with `under` only the hair and eye masks, drawn wearing that look's items)
 	bool make(int fighter, int costume, Set &out, const naomi2::Vf4Look *under = nullptr);
