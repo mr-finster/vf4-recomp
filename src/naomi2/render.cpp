@@ -708,10 +708,15 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			for (u32 vi : mine) root[vi] = NONE, slot[vi] = NONE;   // (as found, for the next scene)
 		}
 	}
-	// (tests: VF4_LIST2D=1, each textured 2D polygon of each frame drawn: its texture's address, its box on the screen)
-	if (static const bool list2d = getenv("VF4_LIST2D") != nullptr; list2d && !last_rtt)
+	// (tests: VF4_LIST2D=1, each textured 2D polygon of each frame drawn: its texture's address, its box on the screen,
+	// and the texture's place at the box's top left and bottom right corners (u,v: a sprite's source, flipped or not).
+	// VF4_LIST2D=X0,Y0,X1,Y1: only those wholly inside that box of the game's 640 x 480, untextured ones too)
+	if (static const char *list2d = getenv("VF4_LIST2D"); list2d && !last_rtt)
 	{
+		static float in[4] = {-1e30f, -1e30f, 1e30f, 1e30f};
+		static const bool boxed = sscanf(list2d, "%f,%f,%f,%f", &in[0], &in[1], &in[2], &in[3]) == 4;
 		std::vector<float> bx(sc.polys.size() * 4);
+		std::vector<u32> tl(sc.polys.size(), 0), br(sc.polys.size(), 0);   // (the vertices nearest the box's two corners)
 		for (size_t i = 0; i < sc.polys.size(); i++) bx[i * 4] = bx[i * 4 + 1] = 1e30f, bx[i * 4 + 2] = bx[i * 4 + 3] = -1e30f;
 		for (const auto &list : sc.tris)
 			for (const rend::Tri &t : list)
@@ -721,12 +726,23 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					q[0] = std::min(q[0], sc.verts[vi].x), q[1] = std::min(q[1], sc.verts[vi].y);
 					q[2] = std::max(q[2], sc.verts[vi].x), q[3] = std::max(q[3], sc.verts[vi].y);
 				}
+		for (const auto &list : sc.tris)
+			for (const rend::Tri &t : list)
+				for (u32 vi : t.v)
+				{
+					const float *q = &bx[t.poly * 4];
+					auto d = [&](u32 v, float x, float y) { return std::fabs(sc.verts[v].x - x) + std::fabs(sc.verts[v].y - y); };
+					if (!tl[t.poly] || d(vi, q[0], q[1]) < d(tl[t.poly] - 1, q[0], q[1])) tl[t.poly] = vi + 1;
+					if (!br[t.poly] || d(vi, q[2], q[3]) < d(br[t.poly] - 1, q[2], q[3])) br[t.poly] = vi + 1;
+				}
 		for (size_t i = 0; i < sc.polys.size(); i++)
 		{
 			const rend::Poly &p = sc.polys[i];
-			if (p.elan3d || !p.texture || bx[i * 4] > 1e29f) continue;
-			fprintf(stderr, "2d %zu list %u tex %06X tcw %08X tsp %08X box %.0f,%.0f-%.0f,%.0f\n", i, unsigned(p.list), (p.tcw & 0x1FFFFF) << 3, p.tcw, p.tsp,
-			        bx[i * 4], bx[i * 4 + 1], bx[i * 4 + 2], bx[i * 4 + 3]);
+			if (p.elan3d || (!p.texture && !boxed) || bx[i * 4] > 1e29f) continue;
+			if (boxed && (bx[i * 4] < in[0] || bx[i * 4 + 1] < in[1] || bx[i * 4 + 2] > in[2] || bx[i * 4 + 3] > in[3])) continue;
+			const rend::Vert &a = sc.verts[tl[i] - 1], &b = sc.verts[br[i] - 1];
+			fprintf(stderr, "2d %zu list %u tex %06X tcw %08X tsp %08X box %.1f,%.1f-%.1f,%.1f uv %.4f,%.4f-%.4f,%.4f a %.2f\n", i, unsigned(p.list),
+			        p.texture ? (p.tcw & 0x1FFFFF) << 3 : 0u, p.tcw, p.tsp, bx[i * 4], bx[i * 4 + 1], bx[i * 4 + 2], bx[i * 4 + 3], a.u, a.v, b.u, b.v, a.col[3]);
 		}
 	}
 	// The first VF4 with a card in: Shun's drink count (the gourd, then its "x N" in the HUD's font) is drawn where the

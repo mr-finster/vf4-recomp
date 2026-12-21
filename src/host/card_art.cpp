@@ -205,10 +205,12 @@ void cut_sheet(Cutter &cut, const std::vector<uint32_t> &px, int w, int h, float
 		for (size_t a : members[size_t(c)]) mine[a] = 1;
 		if (b.x1 >= 0) b.x0 = std::max(0, b.x0 - 1), b.y0 = std::max(0, b.y0 - 1), b.x1 = std::min(w - 1, b.x1 + 1), b.y1 = std::min(h - 1, b.y1 + 1);
 		glyphs[c] = cut.add(px, w, b.x0, b.y0, b.x1, b.y1, &mine, b.x1 >= 0 ? float(b.y0) - float(c / cols) * ch : 0, 51.2f);   // (one scale for every sheet: the same brush)
+		glyphs[c].dx = b.x1 >= 0 ? float(b.x0) - float(c % cols) * cw : 0;
 	}
 }
 
-// The brush-written sheets' cells (spr_game.bin's textures 99, 100: 5 x 5 of 256 x 256; 101: 5 x 2 of 256 x 128):
+// The brush-written sheets' cells (spr_game.bin's textures 99, 100: 256 x 256, 5 x 5 cells of 48 in its top 240; 101:
+// 256 x 128, 5 x 2 of 48):
 // sheet 0 一二三四五 六七八九十 級段覇人神 拳名王羅初 大帝鉄闘, sheet 1's 小 (its 16th), sheet 2 武智聖将勇 者猛強赤嵐
 struct K { int sheet, cell; };
 constexpr K NUM[11] = {{0, 0}, {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 7}, {0, 8}, {0, 9}};   // (1-10)
@@ -258,7 +260,7 @@ bool Art::load(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
 			if (game_size < at + 0x9000 + 256 * 128 * 2) continue;
 			Cutter c2;
 			Glyph g2[25];
-			cut_sheet(c2, decode(&rom[game_at + at], 256, 256, true), 256, 256, 51.2f, 51.2f, 25, g2);
+			cut_sheet(c2, decode(&rom[game_at + at], 256, 256, true), 256, 256, 48.0f, 48.0f, 25, g2);
 			int whole = 0;
 			for (const Glyph &q : g2) whole += q.src.w >= 28 && q.src.h >= 20;
 			if (whole > best) best = whole, kan = at;
@@ -289,11 +291,46 @@ bool Art::load(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
 	}
 	// the letters: ASCII from the space, 16 a row of 32 x 32 cells
 	for (int c = 0; c < 96; c++) m_ascii[c] = glyph_in(px[0], 0, 512, float(c % 16 * 32), float(c / 16 * 32), 32, 32);
-	// the brush-written kanji, each cut out with only its own strokes (sheets 0 and 1 in cells of 51.2, sheet 2 of 48)
+	// the brush-written kanji, each cut out with only its own strokes. Every sheet's cells are 48 x 48, five across:
+	// the two 256 x 256 sheets hold five rows in their top 240. (Till 19 Dec those two were cut as 5 x 5 of 51.2: a
+	// glyph's place in its cell came out 3.2 too high for each row down, 12.8 in the fifth, and the rank-up banner,
+	// the one thing that sets them by it, had 帝聖's 帝, a fifth-row glyph, a third of a character above 聖, sheet
+	// 2's: a tester's picture)
 	Cutter cut;
-	cut_sheet(cut, px[2], 256, 256, 51.2f, 51.2f, 25, m_kanji[0]);
-	cut_sheet(cut, px[3], 256, 256, 51.2f, 51.2f, 25, m_kanji[1]);
+	cut_sheet(cut, px[2], 256, 256, 48.0f, 48.0f, 25, m_kanji[0]);
+	cut_sheet(cut, px[3], 256, 256, 48.0f, 48.0f, 25, m_kanji[1]);
 	cut_sheet(cut, px[4], 256, 128, 48.0f, 48.0f, 10, m_kanji[2]);
+	// VF4PLAY_CARD_ART_DUMP=FOLDER (tests): the three sheets as the game has them and the atlas of cut glyphs, as PPMs
+	// (alpha over grey), and each glyph's box: "kanji SHEET CELL: W x H, DY below its cell's top"
+	if (const char *dump = getenv("VF4PLAY_CARD_ART_DUMP"))
+	{
+		auto ppm = [&](const std::string &name, const uint32_t *q, int w, int h) {
+			if (FILE *f = fopen((std::string(dump) + "/" + name).c_str(), "wb"))
+			{
+				fprintf(f, "P6\n%d %d\n255\n", w, h);
+				for (int i = 0; i < w * h; i++)
+				{
+					const uint32_t v = q[i], al = v >> 24;
+					for (int c = 0; c < 3; c++) fputc(int(((v >> (8 * c)) & 0xFF) * al / 255 + 96 * (255 - al) / 255), f);
+				}
+				fclose(f);
+			}
+		};
+		ppm("sheet0.ppm", px[2].data(), 256, 256), ppm("sheet1.ppm", px[3].data(), 256, 256), ppm("sheet2.ppm", px[4].data(), 256, 128);
+		ppm("atlas.ppm", cut.out.data(), Cutter::W, Cutter::H);
+		{   // (the rank-up banner's two textures, as load reads them below)
+			size_t ma = 0, ms = 0;
+			if (find_file(rom, "spr_game_mes.bin", ma, ms) && ms >= 0x4C000 + 128 * 128 * 2)
+			{
+				const std::vector<uint32_t> rm = decode(&rom[ma + 0x40000], 128, 64, false), ns = decode(&rom[ma + 0x4C000], 128, 128, false);
+				ppm("banner0.ppm", rm.data(), 128, 64), ppm("banner1.ppm", ns.data(), 128, 128);
+			}
+		}
+		for (int sh = 0; sh < 3; sh++)
+			for (int c = 0; c < (sh == 2 ? 10 : 25); c++)
+				fprintf(stderr, "kanji %d %d: %.0f x %.0f, %.1f below its cell's top, %.1f right of its left\n", sh, c, m_kanji[sh][c].src.w, m_kanji[sh][c].src.h,
+				        m_kanji[sh][c].dy, m_kanji[sh][c].dx);
+	}
 	// Final Tuned's PERSONAL DATA labels and digits (spr_card.bin), each its own box on the atlas (measured from its
 	// texels: x0, y0, x1, y1), set on one line: bottoms together
 	if (m_tex[1])
@@ -344,12 +381,30 @@ bool Art::load(SDL_Renderer *ren, const std::vector<uint8_t> &rom)
 		};
 		if (lit(rm, 24, 25) >= 100 && lit(rm, 40, 41) >= 100 && lit(ns, 0, 48) >= 200 && lit(ns, 48, 56) == 0)
 		{
-			std::vector<uint32_t> px(rm);
-			px.insert(px.end(), ns.begin(), ns.end());
-			m_tex[7] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 128, 192);
+			// (one sheet of this program's, 392 x 192. On its left the game's two as they are, the first over the second:
+			// the plate's pieces and に昇格 are taken from there. On its right, each clear of everything else by two
+			// texels, RANKING MATCH in one strip (at 132, 2) and a whole laurel (at 132, 22, 96 x 32: its curl, its
+			// spray and the lower half of its big leaf set as the game sets its three sprites, at 0,0, 8,8 and 72,24).
+			// Smoothed, a piece taken straight from the game's sheet takes in half a texel of the piece beside it: a
+			// faint line under RANKING, hairlines under the laurels, and a seam across the big leaf where its two halves
+			// meet, 19 Dec)
+			const int AW = 392, AH = 192;
+			std::vector<uint32_t> px(size_t(AW) * AH, 0x00FFFFFFu);
+			auto blit = [&](const std::vector<uint32_t> &src, int sx, int sy, int w, int h, int dx, int dy) {
+				for (int j = 0; j < h; j++)
+					for (int i = 0; i < w; i++) px[size_t(dy + j) * AW + size_t(dx + i)] = src[size_t(sy + j) * 128 + size_t(sx + i)];
+			};
+			blit(rm, 0, 0, 128, 64, 0, 0);
+			blit(ns, 0, 0, 128, 128, 0, 64);
+			blit(rm, 0, 24, 128, 16, 132, 2);    // RANKING
+			blit(rm, 0, 40, 128, 16, 260, 2);    // G MATCH
+			blit(rm, 88, 0, 8, 16, 132, 22);     // the laurel's curl
+			blit(rm, 0, 0, 88, 16, 140, 30);     // its spray
+			blit(rm, 96, 0, 24, 8, 204, 46);     // the lower half of its big leaf
+			m_tex[7] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, AW, AH);
 			if (m_tex[7])
 			{
-				SDL_UpdateTexture(m_tex[7], nullptr, px.data(), 128 * 4);
+				SDL_UpdateTexture(m_tex[7], nullptr, px.data(), AW * 4);
 				SDL_SetTextureBlendMode(m_tex[7], SDL_BLENDMODE_BLEND);
 				SDL_SetTextureScaleMode(m_tex[7], SDL_SCALEMODE_LINEAR);
 				m_promo = true;
@@ -371,49 +426,53 @@ void Art::promotion(SDL_Renderer *ren, int rank, const SDL_FRect &game, float a)
 		const SDL_FRect src{sx, sy, sw, sh};
 		SDL_RenderTextureRotated(ren, t, &src, &d, 0, nullptr, flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 	};
-	SDL_SetTextureAlphaModFloat(t, a);
-	// the plate (as the game's, at 155-483 x 186-283 of its 640 x 480): black, its ends fading out, a
-	// light edge along the top and bottom fading out to the ends
-	SDL_BlendMode bm;
-	SDL_GetRenderDrawBlendMode(ren, &bm);
-	SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-	SDL_SetRenderDrawColorFloat(ren, 0, 0, 0, 0.92f * a);
-	const SDL_FRect mid = at(195, 186, 248, 97);
-	SDL_RenderFillRect(ren, &mid);
-	SDL_SetRenderDrawBlendMode(ren, bm);
-	for (int side = 0; side < 2; side++)   // (the ends: clear to the middle's black over 40)
-	{
-		const SDL_FRect e = at(side ? 443 : 155, 186, 40, 97);
-		const SDL_FColor clear{0, 0, 0, 0}, black{0, 0, 0, 0.92f * a};
-		const SDL_FColor &l = side ? black : clear, &r = side ? clear : black;
-		const SDL_Vertex v[4] = {{{e.x, e.y}, l, {0, 0}}, {{e.x + e.w, e.y}, r, {0, 0}}, {{e.x + e.w, e.y + e.h}, r, {0, 0}}, {{e.x, e.y + e.h}, l, {0, 0}}};
-		static const int idx[6] = {0, 1, 2, 0, 2, 3};
-		SDL_RenderGeometry(ren, nullptr, v, 4, idx, 6);
-	}
-	for (float y : {186.0f, 281.0f})
-	{
-		piece(64, 22, 64, 2, at(155, y, 164, 2));
-		piece(64, 22, 64, 2, at(319, y, 164, 2), true);
-	}
-	// the rank's kanji, each centred in a cell of 48 at 56 apart, then に昇格: all centred on the picture
+	// Piece for piece the game's own banner, as its ranking matches draw it (Final Tuned, a kyu rank's: its 20 sprites
+	// read off what it drew, VF4_LIST2D, 19 Dec; the game shows none for the titles above 10th dan, so those are
+	// only ever this one). Till then this was laid out by eye: the kanji at 15/16 of their size, each centred in its
+	// cell by its width and set by a place in its cell measured on the wrong grid (load's note), the laurels one piece
+	// of the three and 4 to the side, the plate 3 short at the bottom.
 	const std::vector<K> ks = rank_kanji(rank);
-	const float x0 = 320 - (float(ks.size()) * 56 + 136) / 2;
+	// (the game's is for two kanji, 196 to 440: 小覇王's three widen the plate by a cell, half each side, the rest
+	// where it is. Not from the game: it has no banner for it)
+	const float wide = (float(ks.size()) - 2) * 56 / 2, x0 = 196 - wide;
+	SDL_SetTextureAlphaModFloat(t, a);
+	// the plate: the game's black square stretched over the middle, its two ends fading out, a rule along the top
+	// and the bottom fading to the ends. As the game samples them, a texel or none: stretched this far, the next
+	// piece's texels would show along their edges
+	// (and a hair inside each piece's own texels: a piece's edge on half a window pixel, as at 2.25 a game pixel, took
+	// its first row from the texel above, the laurel's leaf as dashes along the bottom rule)
+	auto exact = [&](float sx, float sy, float sw, float sh, const SDL_FRect &d, bool flip = false) {
+		piece(sx + 0.02f, sy + 0.02f, sw - 0.04f, sh - 0.04f, d, flip);
+	};
+	SDL_SetTextureScaleMode(t, SDL_SCALEMODE_NEAREST);
+	exact(96, 8, 8, 8, at(200 - wide, 188, 240 + 2 * wide, 96));
+	exact(0, 16, 64, 8, at(136 - wide, 188, 64, 96));
+	exact(0, 16, 64, 8, at(440 + wide, 188, 64, 96), true);
+	for (float y : {180.0f, 278.0f})
+	{
+		exact(64, 16, 64, 8, at(144 - wide, y, 176 + wide, 8));
+		exact(64, 16, 64, 8, at(320, y, 176 + wide, 8), true);
+	}
+	SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+	// the rank's kanji: each sheet's cell of 48 as it is, a texel a game pixel, 56 apart from x0, its top at 192
+	// (only the glyph's own strokes: its box at its place in the cell)
 	SDL_SetTextureAlphaModFloat(m_tex[6], a);
 	for (size_t i = 0; i < ks.size(); i++)
 	{
 		const Glyph &q = m_kanji[ks[i].sheet][ks[i].cell];
 		if (q.src.h <= 0 || q.tex < 0 || !m_tex[q.tex]) continue;
-		const float s = 48 / q.ref, w = q.src.w * s, h = q.src.h * s;
-		const SDL_FRect d = at(x0 + float(i) * 56 + (48 - w) / 2, 192 + q.dy * s, w, h);
+		const SDL_FRect d = at(x0 + float(i) * 56 + q.dx, 192 + q.dy, q.src.w, q.src.h);
 		SDL_RenderTexture(ren, m_tex[q.tex], &q.src, &d);
 	}
 	SDL_SetTextureAlphaModFloat(m_tex[6], 1);
+	// に昇格 after them
 	piece(0, 64, 128, 48, at(x0 + float(ks.size()) * 56 + 4, 192, 128, 48));
-	// RANKING MATCH (its two pieces, the G across them) on its rule, the laurels under it, the right one mirrored
-	piece(0, 24, 128, 16, at(192, 240, 128, 16));
-	piece(0, 40, 128, 16, at(320, 240, 128, 16));
-	piece(0, 0, 88, 16, at(188, 256, 88, 16));
-	piece(0, 0, 88, 16, at(364, 256, 88, 16), true);
+	// RANKING MATCH on its rule (the game's two sprites, the G across them: one strip of this sheet), and the laurels
+	// under it, the right one mirrored (the game's three sprites each: the curl at the outer end from 184, 248, the
+	// spray from 192, 256, the lower half of its big leaf from 256, 272; one piece of this sheet)
+	piece(132, 2, 256, 16, at(192, 240, 256, 16));
+	piece(132, 22, 96, 32, at(184, 248, 96, 32));
+	piece(132, 22, 96, 32, at(360, 248, 96, 32), true);
 	SDL_SetTextureAlphaModFloat(t, 1);
 }
 

@@ -481,6 +481,24 @@ int main(int argc, char **argv)
 			if (inner) inner();
 		};
 	}
+	// VF4RUN_FIELDLOG=N (with --rec): every N fields a line, "fieldlog FIELD MS_A_FIELD UNMAPPED_RUN NEW_UNMAPPED": the
+	// time a field took, the unmapped instructions the interpreter ran in them, and with --unmapped how many game
+	// addresses (outside the RAM the BIOS copies code into) were seen for the first time (where in a run a map's gap is)
+	if (const char *fl = getenv("VF4RUN_FIELDLOG"); fl && use_rec && atoi(fl) > 0)
+		board.on_field = [&, inner = board.on_field, every = (uint32_t)atoi(fl), n = 0u, was = std::chrono::steady_clock::now(),
+		                  ran = 0ull, seen = size_t(0)]() mutable {
+			if (++n % every == 0)
+			{
+				const auto now = std::chrono::steady_clock::now();
+				size_t count = 0;
+				for (uint32_t i = 0; i < unmapped_seen.size(); i++)
+					if (unmapped_seen[i] && !(i * 2 >= 0x18000 && i * 2 < 0x1A000) && !(i * 2 >= 0x1E000 && i * 2 < 0x1F000)) count++;
+				printf("fieldlog %u %.2f %llu %zu\n", n, std::chrono::duration<double>(now - was).count() * 1000 / every,
+				       (unsigned long long)(rec.interp_unmapped - ran), count - seen);
+				was = now, ran = rec.interp_unmapped, seen = count;
+			}
+			if (inner) inner();
+		};
 	Script script;
 	long script_field = 0;   // (the script's field: a save test's load winds it back)
 	if (!script_path.empty())

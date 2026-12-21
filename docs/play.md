@@ -84,8 +84,9 @@ Esc (or the gamepad's Back) pauses the game and opens it:
 - Game: language, play style (PC: free play and straight into the game; Arcade: coins and the BIOS's boot), Shun's
   red face (on, the default: drunk Shun's face reddens as on Japanese machines; Evolution and Final Tuned only show it
   in the Japan region, and `vf4_red_face_patch` makes that one region test pass on the Export BIOS; the first VF4
-  always shows it; online, the host's setting), start the game again, log file (log.txt in the data folder, the last three runs kept as log.1-3.txt; send it with a bug
-  report), version, add a version.
+  always shows it; online, the host's setting), start the game again, log file (log.txt in the data folder, the last three runs kept as log.1-3.txt, and each
+  version's last run kept as log-vf4.txt, log-vf4tuned.txt and so on, made as the game ends; after a crash or a freeze it's made
+  as the game is next started, so till then send log.txt; send it with a bug report), version, add a version.
 - Arcade: the game's own settings (the test menu's Game Assignments: difficulty, rounds, energy, time limit, stage
   select, continue, versus finish; changes start the game again when the menu closes), the test menu, a service
   credit.

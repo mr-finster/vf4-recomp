@@ -11,7 +11,7 @@ export VF4_VERSION=$VERSION
 tools/mac/build_release.sh
 NAME="Virtua Fighter 4 Recomp"
 # (its own folder, made again each time: never build/release, where the app may be played from with its saves beside it)
-OUT=build/package
+OUT=${VF4_PACKAGE_OUT:-build/package}   # (VF4_PACKAGE_OUT: another folder, a check's, the one played from left alone)
 APP="$OUT/$NAME.app"
 rm -rf "$OUT" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets"
 cp build/rel/bin/vf4play "$APP/Contents/MacOS/$NAME"

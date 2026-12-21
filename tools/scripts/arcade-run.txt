@@ -1,10 +1,9 @@
-# a whole arcade run as Akira, with the opponents' health kept at 1 (VF4_POKE8): a step and two punches, over and over
-700 705 COIN -
-800 806 START -
-900 903 R -
-912 915 U -
-936 939 P -
-1000 1020 R -
+# a whole arcade run, with the opponents' health kept at 1 (VF4_POKE8): a step and two punches, over and over.
+# The coin at field 900 and Start at 1000: at 700 the first VF4 (disc and cart) isn't up yet, and a run that
+# misses its coin only watches the attract (17 Dec's did, and their maps kept Dural's gap till 19 Dec). vf4run
+# --net-patch, VF4RUN_FIELDLOG=500 to see where a map's gap is; in vf4shot, VF4_NO_CARD_PATCH=1 for the same start
+900 905 COIN -
+1000 1006 START -
 1022 1025 P -
 1036 1039 P -
 1048 1068 R -

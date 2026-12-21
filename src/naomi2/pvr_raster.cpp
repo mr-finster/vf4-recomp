@@ -216,6 +216,36 @@ void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
 	}
 	if (ry0 > ry1 || rx0 > rx1)
 		return;
+	// VF4_PICK_AT=X,Y (tests): every triangle over that pixel of the picture, as it's drawn: its pass, its polygon's list
+	// and words, its corners' depth and alpha (what a piece of a picture is made of). (It was VF4_PICK for a day:
+	// vf4shot's own word for player 1's fighter, and a number alone there was read again at every triangle, by every
+	// drawing thread at once. Read once now, as the thread-safe start of a static.)
+	{
+		static const struct PickAt
+		{
+			int x = -1, y = -1;
+			PickAt() { if (const char *p = getenv("VF4_PICK_AT")) if (sscanf(p, "%d,%d", &x, &y) != 2) x = y = -1; }
+		} pick_at;
+		const int pkx = pick_at.x, pky = pick_at.y;
+		if (pkx >= rx0 && pkx <= rx1 && pky >= ry0 && pky <= ry1)
+		{
+			const double px = pkx + 0.5, py = pky + 0.5;
+			bool in = true;
+			for (int k = 0; k < 3; k++)
+			{
+				const Vert *a = v[k], *b = v[(k + 1) % 3];
+				const double c = ((double)b->x - a->x) * (py - a->y) - ((double)b->y - a->y) * (px - a->x);
+				if (c * det < 0) in = false;
+			}
+			if (in)
+			{
+				const Poly &po = sc.polys[t.poly];
+				fprintf(stderr, "pick: pass %d list %d isp %08X tsp %08X tcw %08X tex %d z %.5f %.5f %.5f alpha %.2f %.2f %.2f rgb %.2f %.2f %.2f uv %.3f,%.3f %.3f,%.3f %.3f,%.3f\n",
+				        pass, po.list, po.isp, po.tsp, po.tcw, int(po.texture), v[0]->z, v[1]->z, v[2]->z, v[0]->col[3], v[1]->col[3], v[2]->col[3],
+				        v[0]->col[0], v[0]->col[1], v[0]->col[2], v[0]->u, v[0]->v, v[1]->u, v[1]->v, v[2]->u, v[2]->v);
+			}
+		}
+	}
 
 	// Edges, computed from canonically ordered endpoints so shared edges split pixels exactly
 	struct Edge { double a, b, c; bool incl; } e[3];

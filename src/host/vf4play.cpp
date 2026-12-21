@@ -49,6 +49,7 @@
 #include "menu.h"
 #include "online.h"
 #include "sound_steer.h"
+#include "sound_stretch.h"
 #include "out_level.h"
 #include "update_check.h"
 #include "script.h"
@@ -153,6 +154,7 @@ extern "C" void __gcov_dump(void);
 #include <array>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include "../naomi2/gdrom.h"
 #include <functional>
 #include <map>
@@ -486,11 +488,12 @@ struct Config
 		// (online_rooms_show: not read, the Rooms list starts on All each time, oneframekill, 2 Dec)
 		flag("online_quick_listed", online.quick_listed);
 		if (auto it = kv.find("online_room_rules"); it != kv.end()) {   // (a Rooms 2 room's rules: side dural custom max stage change)
-			int a = 0, b = 0, c = 0, d = 0, e = 1, f = 0;
-			const int got = sscanf(it->second.c_str(), "%d %d %d %d %d %d", &a, &b, &c, &d, &e, &f);
+			int a = 0, b = 0, c = 0, d = 0, e = 1, f = 0, g = -1;
+			const int got = sscanf(it->second.c_str(), "%d %d %d %d %d %d %d", &a, &b, &c, &d, &e, &f, &g);   // (a seventh, Max ping, ms: -1 never chosen; as VF1-VF3's)
 			if (got >= 5) {
 				online.rule_side = false; (void)a; online.rule_dural = b != 0; online.rule_custom = c != 0; online.rule_max = std::clamp(d, 0, 32); online.rule_stage = e != 0;
 				online.rule_change = got >= 6 && f != 0;
+				online.rule_ping = got >= 7 ? std::clamp(g, -1, 1000) : -1;
 			}
 		}
 		if (auto it = kv.find("online_room_ranking"); it != kv.end()) online.rule_ranking = std::clamp(atoi(it->second.c_str()), 0, 2);
@@ -557,7 +560,7 @@ struct Config
 		if (!online.room_name.empty()) fprintf(f, "online_room_name = %s\n", online.room_name.c_str());
 		fprintf(f, "online_room_listed = %d\nonline_rooms_show = %d\nonline_quick_listed = %d\n", online.room_who, online.rooms_show,
 		        int(online.quick_listed));
-		fprintf(f, "online_room_rules = %d %d %d %d %d %d\n", int(online.rule_side), int(online.rule_dural), int(online.rule_custom), online.rule_max, int(online.rule_stage), int(online.rule_change));
+		fprintf(f, "online_room_rules = %d %d %d %d %d %d %d\n", int(online.rule_side), int(online.rule_dural), int(online.rule_custom), online.rule_max, int(online.rule_stage), int(online.rule_change), online.rule_ping);
 		fprintf(f, "online_room_ranking = %d\n", online.rule_ranking);
 		fprintf(f, "online_room_time = %d\n", online.rule_time);
 		fprintf(f, "online_room_four3 = %d\n", int(online.rule_four3));
@@ -733,11 +736,71 @@ void load_pad_mappings(const std::string &data, const std::vector<std::string> &
 		}
 }
 
+// The log kept under its game's name as well, as the program ends or starts again for another version: log-vf4.txt,
+// log-vf4tuned.txt (a second copy running: log-vf4.copy2.txt). A tester switching versions to test each (issue 6,
+// 19 Dec) couldn't tell whose log.txt, log.1.txt or log.2.txt was; a start plays one version, so its whole log is
+// that version's. Read and written as streams: the log is still open for writing (Windows)
+// (g_log_next: the next run has been started, and log.txt is its now: no copy after that, or this run's last lines
+// would be the next game's first under this game's name. One copy at a time: the quit's watchdog ends the program
+// from a thread of its own)
+std::string g_log_file, g_log_by_game;
+std::atomic<bool> g_log_next{false};
+std::mutex g_log_lock;
+// (written beside and swapped in: a quit's two ends, main's and its watchdog's, each made the copy in turn, and the
+// second began again over the first's as the program ended: an empty or half copy. A review's, 19 Dec)
+static bool copy_log(const std::string &from, const std::string &to)
+{
+	std::ifstream in(from, std::ios::binary);
+	if (!in) return false;
+	const std::string tmp = to + ".tmp";
+	std::error_code ec;
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		out << in.rdbuf();
+		out.flush();
+		if (!out) { out.close(); std::filesystem::remove(tmp, ec); return false; }
+	}
+	std::filesystem::rename(tmp, to, ec);
+	if (!ec) return true;
+	std::filesystem::remove(tmp, ec);
+	return false;
+}
+void keep_log_by_game()
+{
+	std::lock_guard<std::mutex> lk(g_log_lock);
+	if (g_log_next || g_log_file.empty() || g_log_by_game.empty()) return;
+	fflush(stderr);
+	std::error_code ec;
+	if (copy_log(g_log_file, g_log_by_game)) std::filesystem::remove(g_log_file + ".game", ec);   // (the note of whose log this is: keep_last_log's)
+}
+// A run that ended with no copy made (a crash, a freeze ended by hand, the power): its log goes under its game's name
+// as the next run starts, by the note it left of whose it was (log.txt.game: one line, the copy's name; taken away
+// once the copy's made). Till then that game has no log-<set>.txt at all (taken away as its run starts): the one from
+// its run before would be sent as the crash's, with no crash in it (a review's, 19 Dec). (g_log_caught: the copy
+// made so at this start. The same game started again keeps it: it's the run to send.)
+static std::string g_log_caught;
+static void keep_last_log(const std::string &data, const std::string &log)
+{
+	std::string name;
+	{
+		std::ifstream note(log + ".game");
+		if (!note || !std::getline(note, name)) return;
+	}
+	std::error_code ec;
+	std::filesystem::remove(log + ".game", ec);
+	while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+	if (name.size() < 9 || name.size() > 80 || name.compare(0, 4, "log-") != 0 || name.compare(name.size() - 4, 4, ".txt") != 0) return;
+	for (char c : name)
+		if (!(isalnum(uint8_t(c)) || c == '.' || c == '-' || c == '_')) return;
+	if (copy_log(log, data + "/" + name)) g_log_caught = data + "/" + name;
+}
+
 // The game started again, in place (Game > Version, Reset): the same program and arguments, after everything's
 // saved and closed, as VF3 Recomp does it. A Mac app: opened again by macOS (open -n); else this process becomes the
 // new one (execv). False if it couldn't (the player is told to start it again).
 bool relaunch(int argc, char **argv)
 {
+	keep_log_by_game();
 	// (without --game: the version just chosen in the menu is the one the next start plays)
 	std::vector<char *> kept;
 	for (int i = 0; i < argc; i++)
@@ -780,6 +843,7 @@ bool relaunch(int argc, char **argv)
 	si.cb = sizeof si;
 	PROCESS_INFORMATION pi{};
 	if (!CreateProcessW(path, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+	g_log_next = true;
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
 	return true;
@@ -803,7 +867,9 @@ bool relaunch(int argc, char **argv)
 		for (auto &a : args) av.push_back(a.data());
 		av.push_back(nullptr);
 		pid_t pid = 0;
-		return posix_spawn(&pid, "/usr/bin/open", nullptr, nullptr, av.data(), environ) == 0;
+		const bool started = posix_spawn(&pid, "/usr/bin/open", nullptr, nullptr, av.data(), environ) == 0;
+		if (started) g_log_next = true;
+		return started;
 	}
 #else
 	std::error_code ec;
@@ -1158,9 +1224,11 @@ int main(int argc, char **argv)
 		// the same file, the two runs' lines tangled. A copy past the first keeps a log of its own, log.copyN.txt)
 		if (copy_place > 1)
 		{
-			if (freopen((data + "/log.copy" + std::to_string(copy_place) + ".txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
+			keep_last_log(data, data + "/log.copy" + std::to_string(copy_place) + ".txt");
+			if (freopen((data + "/log.copy" + std::to_string(copy_place) + ".txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0), g_log_file = data + "/log.copy" + std::to_string(copy_place) + ".txt";
 		}
 		else {
+		keep_last_log(data, data + "/log.txt");
 		for (int i = 3; i >= 1; i--)
 		{
 			const std::string from = data + (i == 1 ? std::string("/log.txt") : "/log." + std::to_string(i - 1) + ".txt");
@@ -1168,7 +1236,7 @@ int main(int argc, char **argv)
 			std::filesystem::remove(to, ec);
 			std::filesystem::rename(from, to, ec);
 		}
-		if (freopen((data + "/log.txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0);
+		if (freopen((data + "/log.txt").c_str(), "w", stderr)) setvbuf(stderr, nullptr, _IONBF, 0), g_log_file = data + "/log.txt";
 		}
 	}
 	fprintf(stderr, "Virtua Fighter 4 Recomp %s (%s, %s; online %s)\n", VF4_VERSION, VF4_DATE, VF4_COMMIT, vf4net::NET_VERSION);
@@ -1345,6 +1413,13 @@ int main(int argc, char **argv)
 		}
 	}
 	cfg.game = ver->set;
+	g_log_by_game = data + "/log-" + ver->set + (copy_place > 1 ? ".copy" + std::to_string(copy_place) : std::string()) + ".txt";
+	if (!g_log_file.empty())   // (this game's log from its run before taken away, and whose this run's is noted: keep_last_log)
+	{
+		std::error_code ec;
+		if (g_log_by_game != g_log_caught) std::filesystem::remove(g_log_by_game, ec);
+		if (FILE *note = fopen((g_log_file + ".game").c_str(), "w")) { fprintf(note, "%s\n", g_log_by_game.substr(data.size() + 1).c_str()); fclose(note); }
+	}
 	cfg.roms = games::folder_of(zip);
 	cfg.save(settings_path);
 
@@ -1361,6 +1436,7 @@ int main(int argc, char **argv)
 	if (!roms.load(zip))
 	{
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtua Fighter 4 Recomp", ("Could not load the game: " + roms.error).c_str(), nullptr);
+		keep_log_by_game();
 		return 1;
 	}
 	auto board = std::make_unique<Board>(roms.bios, roms.serial, roms.eeprom);
@@ -1385,6 +1461,7 @@ int main(int argc, char **argv)
 	if (!board->cart.load(zip))
 	{
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Virtua Fighter 4 Recomp", board->cart.error.c_str(), nullptr);
+		keep_log_by_game();
 		return 1;
 	}
 	// the game files' hash for online, taken now, as loaded: a disc version's game image is the DIMM's memory, which
@@ -1774,6 +1851,7 @@ int main(int argc, char **argv)
 	if (!ren)
 	{
 		fprintf(stderr, "vf4play: %s\n", SDL_GetError());
+		keep_log_by_game();
 		return 1;
 	}
 	SDL_Texture *tex = nullptr;
@@ -2016,16 +2094,21 @@ int main(int argc, char **argv)
 		c.emblem = lp.emblem;
 		c.title_show = lp.title == 0 ? -1 : lp.title == 8 ? -2 : lp.title - 1;
 		c.follow = for_online ? cfg.card_style != 1 : cfg.card_style == 0;
-		int most = -1;
+		int most = -1, most_all = -1, fighter_all = 0;
 		c.fighter = 0;   // (the one played most: where the cursor starts, or the card's one fighter)
 		for (int f = 0; f < VF4_FIGHTERS; f++)
 		{
 			const unlocks::Fighter &uf = up.fighters[size_t(f)];
 			const int rank = unlocks::rank_of(uf.points);
-			c.fighters[size_t(f)] = {rank, uf.wins, uf.losses, unlocks::rank_of(uf.points + 2) > rank};   // (a win against a person: 2)
+			c.fighters[size_t(f)] = {rank, uf.vs_wins, uf.vs_losses, unlocks::rank_of(uf.points + 2) > rank};   // (a win against a person: 2)
 			c.titles[size_t(f)] = uf.titles;
-			if (f != 13 && uf.wins + uf.losses > most) most = uf.wins + uf.losses, c.fighter = f;
+			if (f != 13 && uf.vs_wins + uf.vs_losses > most) most = uf.vs_wins + uf.vs_losses, c.fighter = f;
+			if (f != 13 && uf.wins + uf.losses > most_all) most_all = uf.wins + uf.losses, fighter_all = f;
 		}
+		// (the card's own fighter: the one most played against people, as the online card picks it from the records
+		// sent; the one most played at all while nobody's been played. It was every match's, and a card could show
+		// one fighter offline and another online)
+		if (most <= 0) c.fighter = fighter_all;
 		// (progress changed outside the program (unlocks.h): the game's own card shows none of it, named EDITED, at 10th
 		// kyu 0-0 with no titles; online too, an older build's side seeing the same)
 		bool edited = up.edited;
@@ -2899,6 +2982,38 @@ int main(int argc, char **argv)
 						if (board->cpu.rec) board->cpu.rec->code_written(pk.first, 4);
 					}
 		}
+		{   // (tests: VF4PLAY_TEST_PEEK=OFF:LEN,... those bytes of main RAM, hex offsets and lengths, to the log each field
+			// they change, "peek FIELD OFF: hex" with the fields counted from the game's start, as vf4shot's VF4_PEEK)
+			static std::vector<std::pair<u32, u32>> peeks;
+			static std::vector<std::vector<u8>> peeked;
+			static bool read = false;
+			static uint64_t n = 0;
+			if (!read)
+			{
+				read = true;
+				if (const char *pk = getenv("VF4PLAY_TEST_PEEK"); pk && (getenv("VF4PLAY_HIDDEN") || quit_after))   // (test runs only)
+					for (const char *q = pk; *q;)
+					{
+						char *e;
+						const u32 off = u32(strtoul(q, &e, 16));
+						if (*e != ':') break;
+						const u32 len = u32(strtoul(e + 1, &e, 16));
+						if (size_t(off) + len <= board->ram.size() && len <= 0x400) peeks.push_back({off, len});
+						q = *e == ',' ? e + 1 : e;
+					}
+				peeked.resize(peeks.size());
+			}
+			n++;
+			for (size_t k = 0; k < peeks.size(); k++)
+			{
+				const u8 *b = board->ram.data() + peeks[k].first;
+				if (peeked[k].size() == peeks[k].second && memcmp(peeked[k].data(), b, peeks[k].second) == 0) continue;
+				peeked[k].assign(b, b + peeks[k].second);
+				fprintf(stderr, "peek %llu %06X:", (unsigned long long)n, peeks[k].first);
+				for (u32 i = 0; i < peeks[k].second; i++) fprintf(stderr, "%s%02X", i % 12 ? "" : " ", b[i]);
+				fprintf(stderr, "\n");
+			}
+		}
 		{
 			// Final Tuned's own card panels: the players' cards (held: the stick's state and the card as made, from field to field)
 			static Vf4Card cards[2];
@@ -3019,19 +3134,97 @@ int main(int argc, char **argv)
 	std::atomic<bool> a_sound_steer{false};   // (the main loop's: an online match or a watched one)
 	std::atomic<double> a_pace{1.0};          // (the main loop's: its field clock's pace, 1 less Online::slow_down)
 	SoundSteer sound_steer;
+	SoundStretch sound_stretch;        // (the speed made without the pitch: play_samples)
+	std::vector<int16_t> stretched;
+	double steer_speed = 1;
 	std::atomic<int> sound_dry{0};   // (the queue found empty as a field's sound came: a gap heard; the log's)
+	// (the speed the sound's played at, a match's or a watched one's: its least, most and sum over the log's 600 fields, in
+	// 1/1000ths; a pitch heard moving is a spread here, 19 Dec)
+	std::atomic<int> steer_lo{1000}, steer_hi{1000}, steer_n{0}, steer_pace_lo{1000}, steer_slowed{0};   // (and the field clock's own slowing: its least pace, the fields slowed)
+	std::atomic<long long> steer_sum{0};
+	std::atomic<unsigned long long> a_slices{0};   // (the stretcher's slices so far)
 	auto play_samples = [&] {
 		if (!audio || samples.empty()) return;
 		const double field_samples = samples.size() / 2.0;
 		const bool steer = a_sound_steer.load(std::memory_order_relaxed);
-		if (SDL_GetAudioStreamQueued(audio) == 0) sound_dry++;
+		// (dry: under a millisecond and a half of it left. Not none at all: while the device's rate is steered, SDL keeps
+		// a few frames back for its resampler, and the queue read 0.01 of a field through a gap of several fields, never
+		// 0: the old way's gaps went uncounted, and "ran dry 0" was said of match starts that had them, 19 Dec)
+		const bool dry = SDL_GetAudioStreamQueued(audio) < 4 * 64;
+		if (dry) sound_dry++;
+		// (VF4PLAY_SOUND_DRY_LOG=1, tests: each field's sound for 12 fields from a gap on, to see what led to it)
+		static const bool dry_log = getenv("VF4PLAY_SOUND_DRY_LOG") != nullptr;
+		static int dry_say = 0;
+		static unsigned long long dry_field = 0, dry_last = 0;
+		const unsigned long long dry_now = SDL_GetTicksNS();
+		dry_field++;
+		if (dry_log && steer)
+		{
+			if (dry) dry_say = 12;
+			if (dry_say > 0)
+				dry_say--, fprintf(stderr, "[dry] field %llu: %.1f ms since the last, queued %.2f fields, owed %.0f, speed %.3f, pace %.3f, %zu in\n",
+				                   dry_field, (dry_now - dry_last) / 1e6, SDL_GetAudioStreamQueued(audio) / 4.0 / field_samples,
+				                   sound_stretch.owed, steer_speed, a_pace.load(std::memory_order_relaxed), samples.size() / 2);
+		}
+		dry_last = dry_now;
 		if (SDL_GetAudioStreamQueued(audio) / 4.0 > (steer ? 12 * field_samples : 0.5 * 44100))
+		{
 			SDL_ClearAudioStream(audio);
-		SDL_PutAudioStreamData(audio, samples.data(), (int)(samples.size() * sizeof(int16_t)));
-		const double q = SDL_GetAudioStreamQueued(audio) / 4.0;
+			sound_stretch.reset();
+		}
+		// (a match's or a watched one's: played that much faster or slower with its pitch kept, sound_stretch.h, a slice
+		// left out or said twice; the speed is the one worked out a field ago, from the queue as it was then. Till
+		// 19 Dec the device's rate was moved instead and the pitch with it: at a match's start, the character select,
+		// most of a semitone down and back. VF4PLAY_SOUND_RATE_STEER=1 (tests): that way, as before)
+		static const bool by_rate = getenv("VF4PLAY_SOUND_RATE_STEER") != nullptr;
+		sound_steer.least = by_rate ? 0.96 : 0.92, sound_steer.most = by_rate ? 1.04 : 1.06;
+		if (steer && !by_rate)
+		{
+			// (the queue found empty, a match's start or a stall's end: two fields and a half of silence first, once, so
+			// the sound after it has a queue to come out of. Left to fill by playing slower, each field for the next
+			// seconds found it empty again: 8 to 15 small gaps at every match's start in place of one. A field and a half
+			// of it was at times gone by the next field: the device, run empty too, takes two chunks at once)
+			if (dry)
+			{
+				static const std::vector<int16_t> quiet(size_t(5 * 738), 0);
+				SDL_PutAudioStreamData(audio, quiet.data(), (int)(quiet.size() * sizeof(int16_t)));
+			}
+			stretched.clear();
+			sound_stretch.feed(samples.data(), samples.size() / 2, steer_speed, stretched);
+			if (!stretched.empty()) SDL_PutAudioStreamData(audio, stretched.data(), (int)(stretched.size() * sizeof(int16_t)));
+		}
+		else
+		{
+			sound_stretch.reset();
+			SDL_PutAudioStreamData(audio, samples.data(), (int)(samples.size() * sizeof(int16_t)));
+		}
+		// (the queue as it will be once the stretcher's taken out, or put in, what it still owes: the steering's, so a
+		// slice a field long coming out of the queue at once is nothing new to it)
+		double q = SDL_GetAudioStreamQueued(audio) / 4.0 - (steer && !by_rate ? sound_stretch.owed : 0.0);
+		// (a queue under a field and a half deep, after a stall or a gap: filled to two and a half at once, slices said
+		// twice over the next fields, rather than at the steering's own pace, 2% at most. At a match's start the clock
+		// is slowed for a second or two after the stalls its connecting makes, the device takes the queue 1,000-odd
+		// frames at a time, and a queue left a field deep through that ran empty again 2 to 4 times, 19 Dec)
+		if (steer && !by_rate && q < 1.5 * field_samples)
+		{
+			sound_stretch.owed -= 2.5 * field_samples - q;
+			q = 2.5 * field_samples;
+		}
 		if (!steer) sound_steer.reset();
 		const double r = steer ? sound_steer.ratio(q / field_samples, a_pace.load(std::memory_order_relaxed)) : 1.0;
-		SDL_SetAudioStreamFrequencyRatio(audio, (float)r);
+		steer_speed = r;
+		a_slices.store(sound_stretch.slices, std::memory_order_relaxed);
+		SDL_SetAudioStreamFrequencyRatio(audio, steer && by_rate ? (float)r : 1.0f);
+		if (steer)
+		{
+			const int m = int(std::lround(r * 1000)), pc = int(std::lround(a_pace.load(std::memory_order_relaxed) * 1000));
+			if (!steer_n.load() || pc < steer_pace_lo.load()) steer_pace_lo = pc;
+			if (pc < 998) steer_slowed++;
+			if (!steer_n.load() || m < steer_lo.load()) steer_lo = m;
+			if (!steer_n.load() || m > steer_hi.load()) steer_hi = m;
+			steer_sum += m;
+			steer_n++;
+		}
 	};
 	int64_t fields = 0;
 	double sound_samples = 0;   // (stereo samples made since the last log line)
@@ -3056,6 +3249,16 @@ int main(int argc, char **argv)
 					if (st.number == v) stage = std::string("; stage ") + st.id;
 			}
 		if (const unsigned long long lg = let_go.exchange(0)) stage = "; behind its clock, " + std::to_string(lg) + " field(s) let go" + stage;
+		if (const int sn = steer_n.exchange(0))
+		{
+			char b[256];
+			static unsigned long long slices_said = 0;
+			const unsigned long long sl = a_slices.load(std::memory_order_relaxed);
+			snprintf(b, sizeof b, "; sound played at %.1f%% to %.1f%% of its speed (%.1f%% on average, its pitch kept: %llu slice(s); this side's clock slowed in %d field(s), to %.1f%% at most)", steer_lo.load() / 10.0,
+			         steer_hi.load() / 10.0, double(steer_sum.exchange(0)) / sn / 10.0, sl - slices_said, steer_slowed.exchange(0), steer_pace_lo.load() / 10.0);
+			slices_said = sl;
+			stage += b;
+		}
 		std::string tween_said;   // (smooth motion's in-betweens, and how many of them blended: none said while there are none)
 		if (const unsigned long long tw = renderer.tweens.exchange(0), tb = renderer.tweens_blended.exchange(0); tw)
 			tween_said = "; in-betweens " + std::to_string(tw) + ", blended " + std::to_string(tb);
@@ -3983,10 +4186,31 @@ int main(int argc, char **argv)
 		// fighter shown. Here only for a look with colors of the player's own, which needs them to be drawn right, and
 		// with own hair or eyes its head and face items' masks too)
 		swatches::Set own;
+		if (swatch_book) swatch_book->hair_first(l.hair_rgb || l.eye_rgb);
 		if (swatch_book && (l.rgb[0] || l.rgb[1] || l.rgb[2] || l.rgb[3] || l.hair_rgb || l.eye_rgb)) swatch_book->get(f, c, own);
 		if (swatch_book && (l.hair_rgb || l.eye_rgb)) swatch_book->want_under(f, c, l);
 	};
 	cu.swatch = [&](int f, int c, swatches::Set &set) { return swatch_book && swatch_book->get(f, c, set); };
+	// (the head and face items worn, either player's, with a hair or eye color of the player's own: Book::rest())
+	auto worn_unders = [&] {
+		std::vector<std::pair<int, int>> w;
+		for (int pl = 0; pl < 2; pl++)
+		{
+			const auto looks = book.worn_by(pl);
+			for (int f = 0; f < VF4_FIGHTERS; f++)
+				for (int c = 0; c < 2; c++)   // (costume B's own dressing, or A's on it)
+				{
+					const Vf4Look &l = looks[size_t(f)];
+					const bool b = c && l.b_own;
+					const bool own = b ? l.b.hair_rgb || l.b.eye_rgb : l.hair_rgb || l.eye_rgb;
+					for (int place = 0; place < 2 && own; place++)
+						if (const int n = b ? l.b.item[size_t(place)] : l.item[size_t(place)]) w.push_back({f * 2 + c, place * 256 + n});
+				}
+		}
+		static const bool none = getenv("VF4PLAY_TEST_NO_KEEP") != nullptr;   // (tests: as before 20 Dec, all dropped)
+		if (none) w.clear();
+		return w;
+	};
 	cu.earned = [&](int prof, int f) -> const unlocks::Fighter * {
 		if (prof < 0 || prof >= looks::PROFILES || f < 0 || f >= VF4_FIGHTERS) return nullptr;
 		return &unl.profiles[size_t(prof)].fighters[size_t(f)];
@@ -4791,7 +5015,7 @@ int main(int argc, char **argv)
 			for (const unlocks::Fighter &x : unl.profiles[size_t(op)].fighters) edited = edited || !unlocks::plausible(x);
 			online.adapter.own_records[size_t(f)] = f == 13 ? vf4net::Adapter::Record{}
 			                                      : edited ? vf4net::Adapter::Record{0, 0, 0, true}   // (edited: none of it sent, "#!" says why)
-			                                               : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.wins, uf.losses, false, uf.points};
+			                                               : vf4net::Adapter::Record{unlocks::rank_of(uf.points), uf.vs_wins, uf.vs_losses, false, uf.points};
 		}
 		{   // (and Final Tuned's card, player 1's, as offline: the game's own card panels online too)
 			std::lock_guard<std::mutex> g(looks_m);
@@ -4823,13 +5047,20 @@ int main(int argc, char **argv)
 	// name large and faint behind the player's, the emblem in its corner (aside_art draws it), the fighters played most
 	// under it; nothing of the card's own pictures or makers' marks
 	// (the fighters played most, most first: the first the card's own, as card_of has it; the first even if none played)
-	auto card_most = [&](int prof) {
+	// (most played: by the record, the matches against people, as the card online picks its fighter from what's sent;
+	// by every match while nobody's been played. card_games: a fighter's count by that rule)
+	auto card_games = [&](int prof, int i) {
 		const unlocks::Profile &up = unl.profiles[size_t(prof)];
+		bool people = false;
+		for (int k = 0; k < VF4_FIGHTERS; k++) people = people || (k != 13 && up.fighters[size_t(k)].vs_wins + up.fighters[size_t(k)].vs_losses > 0);
+		const unlocks::Fighter &uf = up.fighters[size_t(i)];
+		return people ? uf.vs_wins + uf.vs_losses : uf.wins + uf.losses;
+	};
+	auto card_most = [&](int prof) {
 		std::vector<int> most;
 		for (int i = 0; i < VF4_FIGHTERS; i++)
 			if (i != 13) most.push_back(i);
-		auto games = [&](int i) { return up.fighters[size_t(i)].wins + up.fighters[size_t(i)].losses; };
-		std::stable_sort(most.begin(), most.end(), [&](int a, int b) { return games(a) > games(b); });
+		std::stable_sort(most.begin(), most.end(), [&](int a, int b) { return card_games(prof, a) > card_games(prof, b); });
 		return most;
 	};
 	// (the title kind a card shows for its fighter, the game's order (combos, chickens, throws, reversals, aggression,
@@ -4857,7 +5088,7 @@ int main(int argc, char **argv)
 		const std::string team = vf4net::Adapter::clean_words(vf4_card_shown(team0, false));
 		const std::string comment = vf4net::Adapter::clean_words(vf4_card_shown(comment0, true));
 		std::vector<int> most = card_most(prof);
-		auto games = [&](int i) { return up.fighters[size_t(i)].wins + up.fighters[size_t(i)].losses; };
+		auto games = [&](int i) { return card_games(prof, i); };
 		const int f = most[0];
 		while (most.size() > 1 && (most.size() > 3 || games(most.back()) == 0)) most.pop_back();
 		const int rank = unlocks::rank_of(up.fighters[size_t(f)].points);
@@ -4895,7 +5126,7 @@ int main(int argc, char **argv)
 		{
 			const unlocks::Fighter &uf = up.fighters[size_t(most[i])];
 			r += "<div class=\"cpchip c" + std::to_string(i) + "\"><div class=\"who\">" + E(customise::fighter_name(most[i])) + "</div><div class=\"rec\">" +
-			     E(unlocks::rank_name(unlocks::rank_of(uf.points)) + "  \xC2\xB7  " + std::to_string(uf.wins) + "\xE2\x80\x93" + std::to_string(uf.losses)) + "</div></div>";
+			     E(unlocks::rank_name(unlocks::rank_of(uf.points)) + "  \xC2\xB7  " + std::to_string(uf.vs_wins) + "\xE2\x80\x93" + std::to_string(uf.vs_losses)) + "</div></div>";
 		}
 		return r + "<div class=\"cpfoot\"><div class=\"l\">" + E(ver->name) + "</div><div class=\"r\">VF4 Recomp</div></div></div></div>";
 	};
@@ -5186,7 +5417,7 @@ int main(int argc, char **argv)
 				r += "<span class=\"pr\">" + esc(unlocks::rank_name(rank)) + "</span>";
 				r += "<span class=\"pi\"><span class=\"pbar\"><div style=\"width: " + std::to_string(all ? n * 100 / all : 0) + "%;\"></div></span>" +
 				     std::to_string(n) + "/" + std::to_string(all) + "</span>";
-				r += "<span class=\"pw\">" + std::to_string(fr.wins) + "</span><span class=\"pw\">" + std::to_string(fr.losses) + "</span>";
+				r += "<span class=\"pw\">" + std::to_string(fr.vs_wins) + "</span><span class=\"pw\">" + std::to_string(fr.vs_losses) + "</span>";
 				if (tuned)
 					r += "<span class=\"pt\"><span class=\"tag" + std::string(rank >= unlocks::VF1_RANK ? "" : " off") + "\">VF1</span>"
 					     "<span class=\"tag" + std::string(rank >= unlocks::MOVES_RANK ? "" : " off") + "\">M2</span></span>";
@@ -5380,7 +5611,7 @@ int main(int argc, char **argv)
 					for (const unlocks::Watch::Result &r : ended)
 						if (r.fighter >= 0 && r.fighter < VF4_FIGHTERS)
 						{
-							net_tally[size_t(r.player & 1)][size_t(r.fighter)][r.won ? 0 : 1]++;
+							if (r.vs_person) net_tally[size_t(r.player & 1)][size_t(r.fighter)][r.won ? 0 : 1]++;   // (the record's: against people, not the winner's matches against the computer while the other's away)
 							if (!online.adapter.watching && (r.player & 1) == me) mine.push_back(r);
 						}
 				shared_screen = sc;
@@ -5635,6 +5866,8 @@ int main(int argc, char **argv)
 		for (char &ch : n) ch = char(toupper(uint8_t(ch)));
 		return n;
 	};
+	std::string room2_far_note;   // (Max ping's note as it was said: not kept for a later match once the room's own screen has said it; VF1-VF3's)
+	online.clock = [] { return double(SDL_GetTicksNS()) / 1e6; };   // (poll's own clock: a session dates each packet as it reads it)
 	Online::Phase online_was = Online::Phase::off;
 	std::string online_code_was;
 	uint64_t online_refresh_t = 0;
@@ -5671,7 +5904,13 @@ int main(int argc, char **argv)
 				}
 				continue;
 			}
-			if (n.kind == Online::Notice::tip && online.in_room2()) { menu.toast(n.text.str(), 6); fprintf(stderr, "online: %s\n", Online::log_masked(n.text.en()).c_str()); continue; }
+			if (n.kind == Online::Notice::tip && online.in_room2())
+			{
+				menu.toast(n.text.str(), 6);
+				room2_far_note = n.too_far ? n.text.str() : std::string();
+				fprintf(stderr, "online: %s\n", Online::log_masked(n.text.en()).c_str());
+				continue;
+			}
 			if (n.kind == Online::Notice::joined || n.kind == Online::Notice::watching)
 			{
 				const bool watching = n.kind == Online::Notice::watching;
@@ -5788,9 +6027,20 @@ int main(int argc, char **argv)
 					// decided its state still has the two at the table (DECIDED, READY), the loser too, till the next pair's is in)
 					const bool two = im->has_a && im->has_b, seated = two && im->pos == 0 && im->phase == "CONNECTING";
 					const std::string left = im->has_a ? im->a.name : std::string("?"), right = im->has_b ? im->b.name : std::string("?");
+					// (Max ping, as VF1-VF3's: the next in line kept from the one at the table. Said here: the one passed over in
+					// place of "Waiting for a challenger" (they are one), the one at the table under it, where the room's code
+					// is. Its note is held back while this screen's up: after a while of this screen saying it, not kept for
+					// the next match, where it would come up late)
+					const std::string too_far = online.room2_far_line(true);
+					if (!too_far.empty() && !room2_far_note.empty() && SDL_GetTicks() - idle_since > 8000)
+					{
+						if (menu.toast_text() == room2_far_note) menu.toast("");
+						room2_far_note.clear();
+					}
 					menu.show_versus({tr::VS_PLAYER_1, left, tr::VS_PLAYER_2, right,
-					                  seated ? std::string(tr::ROOM2_CHIP_YOUR_TURN) + " \xC2\xB7 " + std::string(tr::ST_CONNECTING_OPPONENT) : two ? std::string() : std::string(tr::ROOM2_WAITING),
-					                  tr::fill(tr::ROOM2_CODE, {{"code", online.room_code()}}) + "  \xC2\xB7  " + std::string(tr::ROOM2_IDLE_HINT), false,
+					                  seated ? std::string(tr::ROOM2_CHIP_YOUR_TURN) + " \xC2\xB7 " + std::string(tr::ST_CONNECTING_OPPONENT) :
+					                  !too_far.empty() && im->pos != 0 ? too_far : two ? std::string() : std::string(tr::ROOM2_WAITING),
+					                  (!too_far.empty() && im->pos == 0 ? too_far : tr::fill(tr::ROOM2_CODE, {{"code", online.room_code()}})) + "  \xC2\xB7  " + std::string(tr::ROOM2_IDLE_HINT), false,
 					                  im->has_a ? im->a.country : std::string(), im->has_b ? im->b.country : std::string()}, 1.0);
 				}
 			}
@@ -5887,7 +6137,12 @@ int main(int argc, char **argv)
 				? tr::fill(tr::LINE_HOSTING_AT, {{"address", online.local_address().empty() ? std::string(tr::LINE_NO_NETWORK) : online.local_address()}}) + "   " + online.status()
 				: online.status();
 		if (room_solo && !menu.is_open())   // (a room's lone holder playing meanwhile: still waiting, and the room's code)
-			line = std::string(tr::ROOM2_WAITING) + "   " + tr::fill(tr::ROOM2_CODE, {{"code", online.room_code()}}) + "  \xC2\xB7  " + std::string(tr::ROOM2_IDLE_HINT);
+		{
+			// (VF4's own: the lone holder plays the game meanwhile, so the room's waiting screen isn't up. Max ping's
+			// "too far" said on this line then, in place of Waiting for a challenger)
+			const std::string too_far = online.room2_far_line(true);
+			line = (too_far.empty() ? std::string(tr::ROOM2_WAITING) : too_far) + "   " + tr::fill(tr::ROOM2_CODE, {{"code", online.room_code()}}) + "  \xC2\xB7  " + std::string(tr::ROOM2_IDLE_HINT);
+		}
 		static game_menu::net_cells cells;
 		static uint64_t cells_at = 0;
 		static bool had_cells = false;
@@ -6782,7 +7037,7 @@ int main(int argc, char **argv)
 		// The pads' View combos, as VF1-VF3's: View tapped opens the menu (or is a coin, Coin set as View, the arcade
 		// way); View + Start the menu, View + LB the render scale, View + RB the picture shape, View + R3 the free camera
 		{
-			struct PadState { bool back_was = true, combo = true, start_was = true, lb_was = true, rb_was = true, r3_was = true; };
+			struct PadState { bool back_was = true, combo = true, start_was = true, lb_was = true, rb_was = true, r3_was = true, l3_was = true; };
 			static PadState ps[2];
 			for (int p = 0; p < 2; p++)
 			{
@@ -6793,11 +7048,28 @@ int main(int argc, char **argv)
 				auto btn = [&](SDL_GamepadButton x) { return SDL_GetGamepadButton(g, x); };
 				const bool back = btn(SDL_GAMEPAD_BUTTON_BACK), start = btn(SDL_GAMEPAD_BUTTON_START);
 				const bool lb = btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), rb = btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), r3 = btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+				const bool l3 = btn(SDL_GAMEPAD_BUTTON_LEFT_STICK);
 				if (back)
 				{
 					if (start && !st.start_was) { st.combo = true; open_menu(); }
 					else if (lb && !st.lb_was) { st.combo = true; step_scale(); }
 					else if (rb && !st.rb_was) { st.combo = true; step_shape(); }
+					// (View + L3: P's pause from a pad, the same rules (not online), beside View + R3's camera: a photo's two
+					// buttons. The owner's, 20 Dec, for rc10: issue 29's "can it be paused" on a handheld with no keyboard)
+					else if (l3 && !st.l3_was)
+					{
+						st.combo = true;
+						if (!match_on && online.phase() == Online::Phase::off)
+						{
+							p_paused = !p_paused;
+							if (p_paused)
+							{
+								std::lock_guard<std::mutex> g(mtx);
+								ticks = std::min(ticks, a_field.load() + 1);
+							}
+							sync_sound();
+						}
+					}
 					else if (r3 && !st.r3_was)
 					{
 						st.combo = true;
@@ -6815,7 +7087,7 @@ int main(int argc, char **argv)
 					else if (cfg.ctl[p].pad[C_COIN] == SDL_GAMEPAD_BUTTON_BACK && cfg.arcade) pad_coin[p] = 6;
 				}
 				if (!back) st.combo = false;
-				st.back_was = back, st.start_was = start, st.lb_was = lb, st.rb_was = rb, st.r3_was = r3;
+				st.back_was = back, st.start_was = start, st.lb_was = lb, st.rb_was = rb, st.r3_was = r3, st.l3_was = l3;
 			}
 		}
 		for (int p = 0; p < 2; p++)
@@ -7309,14 +7581,14 @@ int main(int argc, char **argv)
 				// (14 Dec, a GitHub report on rc4, an i7-3770: Customize left in the middle of an offline game, the fighter's
 				// swatches a minute from made: the board worked on, the game at 8 fields a second, Windows called it hung
 				// and it was closed. The menu closed is the game played again, online or not: at once then too)
-				if (swatch_book) { swatch_book->rest(away || match_on || nvram_away || online.playing()); }   // (the game on again: at once, its piece in hand left too)
+				if (swatch_book) { swatch_book->rest(away || match_on || nvram_away || online.playing(), worn_unders()); }   // (the game on again: at once, its piece in hand left too)
 				fprintf(stderr, "customize: the preview's board let go, %s (%.1f ms)\n", away ? (menu.is_open() ? "a match on" : "the menu closed") : "the menu left open, unused", double(SDL_GetTicksNS() - t0) / 1e6);
 			}
 			// (a match starting with the preview gone already, the menu closed before it: the swatches' board, still at
 			// the shown fighter's, stopped all the same)
 			static bool in_match_was = false;
 			const bool in_match = match_on || nvram_away || online.playing();
-			if (in_match && !in_match_was && swatch_book && !no_rest) swatch_book->rest(true);
+			if (in_match && !in_match_was && swatch_book && !no_rest) swatch_book->rest(true, worn_unders());
 			in_match_was = in_match;
 		}
 		if (preview && SDL_GetTicks() - preview_drawn > 500) preview->hold(true);   // (Customise's screen not shown)
@@ -7500,7 +7772,7 @@ int main(int argc, char **argv)
 					if (fighter_ok)
 					{
 						const unlocks::Fighter &uf = unl.profiles[size_t(prof)].fighters[size_t(f)];
-						d.rec = true, d.rank = unlocks::rank_of(uf.points), d.wins = uf.wins, d.losses = uf.losses;
+						d.rec = true, d.rank = unlocks::rank_of(uf.points), d.wins = uf.vs_wins, d.losses = uf.vs_losses;   // (the record: against people, as the card's)
 						d.edited = unl.profiles[size_t(prof)].edited || !unlocks::plausible(uf);
 					}
 				}
@@ -7819,13 +8091,13 @@ int main(int argc, char **argv)
 		SDL_Delay(3000);
 		fprintf(stderr, "quitting: letting go took over 3 s, ending here\n");
 		start_again();
-		fflush(stderr);
+		keep_log_by_game();   // (this run's log under its game's name here too: the ends a hung quit takes went without)
 		std::_Exit(0);
 	}).detach();
 	if (stuck)   // (SDL's GPU let go of would wait on what's stuck: the program ends here)
 	{
 		start_again();
-		fflush(stderr);
+		keep_log_by_game();
 		std::_Exit(0);
 	}
 	menu_owner.reset();
@@ -7857,7 +8129,7 @@ int main(int argc, char **argv)
 	// (and ended here, not by returning: main's locals let go of on the way out wait for their threads, Customize's swatch
 	// maker the whole fighter it's making (20 s and more on testers' Windows PCs: the game hung at Quit after Customize)
 	// and its preview's board. All's saved; the system takes back the rest)
-	fflush(stderr);
+	keep_log_by_game();
 #ifdef VF4_PROFILE_DUMP   // (a profiling build's counts written: _Exit runs no exit handlers, tools/win/build.sh's profile)
 	__gcov_dump();
 #endif

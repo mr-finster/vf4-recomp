@@ -260,22 +260,36 @@ bool Book::made(int key) const
 	return it != sets_.end() && !it->second.partial && !it->second.old;
 }
 
-void Book::rest(bool now)
+void Book::rest(bool now, const std::vector<std::pair<int, int>> &worn)
 {
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (!th_.joinable() || (rest_ && (now_ || !now))) return;
 		rest_ = true;
 		// (now: a match is starting. What was asked for is dropped too, the piece in hand left: asked again when
-		// Customize is next shown)
-		if (now) now_ = true, asked_.clear(), asked_under_.clear(), later_.clear(), later_under_.clear();
+		// Customize is next shown. But for the masks of items worn, 20 Dec: a hairstyle put on with a hair color of
+		// the player's own and Customize left before its mask was made, a few seconds, fought in the game's color
+		// till the color was picked again. Those are finished first, then the board let go)
+		if (now)
+		{
+			now_ = true, asked_.clear(), later_.clear(), later_under_.clear();
+			keep_ = worn;
+			asked_under_.erase(std::remove_if(asked_under_.begin(), asked_under_.end(), [this](const Under &u) { return !kept(u.key, u.at) || !made(u.key); }), asked_under_.end());
+			if (!asked_under_.empty() || (busy_ && kept(job_, job_at_)))
+				fprintf(stderr, "swatches: %d worn item mask(s) finished before the board's let go\n", int(asked_under_.size()) + (busy_ && kept(job_, job_at_) ? 1 : 0));
+		}
 	}
 	cv_.notify_all();
 }
 
+bool Book::kept(int key, int at) const
+{
+	return at >= 0 && std::find(keep_.begin(), keep_.end(), std::make_pair(key, at)) != keep_.end();
+}
+
 bool Book::urgent() const
 {
-	if (now_) return true;   // (rest(true), a match starting: whatever's in hand left)
+	if (now_) return !kept(job_, job_at_);   // (rest(true), a match starting: whatever's in hand left, but a worn item's mask)
 	if (kind_ < 2 && job_ == shown_) return false;   // (the shown fighter's: never left)
 	const bool shown_work = (shown_ >= 0 && !made(shown_) && std::find(asked_.begin(), asked_.end(), shown_) != asked_.end()) ||
 	                        std::any_of(asked_under_.begin(), asked_under_.end(), [this](const Under &u) { return u.key == shown_; });
@@ -407,7 +421,7 @@ void Book::run()
 			if (key >= 0 && at < 0 && made(key)) continue;
 			if (key >= 0 && at >= 0 && made(key) && sets_[key].under.count(at)) continue;
 			left_ = false;
-			job_ = key;
+			job_ = key, job_at_ = at;
 		}
 		if (resting)
 		{
@@ -443,7 +457,7 @@ void Book::run()
 			s.masks = sets_[key].masks;   // (bare's: an item's own are the ones besides)
 			with.item[size_t(at / 256)] = uint8_t(at % 256);
 		}
-		const bool ok = make(key / 2, key % 2, s, at >= 0 ? &with : nullptr);
+		const bool ok = make(key / 2, key % 2, s, at >= 0 ? &with : nullptr, hair_first_);
 		busy_ = false;
 		if (!ok)
 		{
@@ -485,7 +499,7 @@ void Book::run()
 	}
 }
 
-bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
+bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool hair_first)
 {
 	using clk = std::chrono::steady_clock;
 	const auto begun = clk::now();
@@ -557,7 +571,9 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		pv_->tap(false);
 		if (!ok) return false;
 	}
-	if (!under)   // (an item's masks only: the colors are the bare look's)
+	// (the colors: a fighter's own run only, an item's masks have the bare look's. Called below, after the hair and
+	// eyes when a look with a hair or eye color of the player's own waits on them, else before)
+	auto colours_part = [&]() -> bool
 	{
 		// each color's part: the pixels that change with it alone (a pixel two change: the one that changes it most)
 		std::vector<uint8_t> part(bare.size(), 255);
@@ -647,6 +663,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 			Set so_far;
 			colours_of(so_far);
 			so_far.partial = so_far.making = true;
+			so_far.hair = out.hair, so_far.eyes = out.eyes, so_far.masks[0] = out.masks[0], so_far.masks[1] = out.masks[1];   // (made first: kept)
 			std::lock_guard<std::mutex> g(m_);
 			const auto it = sets_.find(fighter * 2 + costume);
 			if (it != sets_.end() && (!it->second.partial || !it->second.making)) continue;   // (one made, or one with all its colors: never one with fewer)
@@ -654,7 +671,8 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 			done_++;
 		}
 		colours_of(out);
-	}
+		return true;
+	};
 	// hair and eyes: the pixels any of their values change, averaged in each. Drawn 5 times as fine, and from in front:
 	// from the side at 640 x 480 the eyes were a few pixels, too few to tell (Sarah's, Jeffry's and Lau's eye colors
 	// showed "No effect here"; Lion's fringe hides his, so his do). The plain look taken again after the others (asked
@@ -944,8 +962,63 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		for (int v = 0; v < count; v++) dest[size_t(v)] = mean(pics[size_t(v)], mask, 1, 12);
 		return true;
 	};
-	if (!hair_eyes_) return true;   // (none on the first VF4: left -1)
-	if (!under)   // (the colors for the chips now, the hair and eyes to come)
+	if (!hair_eyes_) return under || colours_part();   // (none on the first VF4: left -1)
+	// (each from in front, else from either side, the first that sees them change: a fighter's eyes show best from one
+	// side or another, under a fringe or a headband)
+	auto seen = [](const auto &a) { for (int32_t v : a) if (v >= 0) return true; return false; };
+	auto from_any = [&](int count, auto set, auto &dest) {
+		for (const float yaw : {90.0f, 70.0f, 130.0f})
+		{
+			pv_->camera(yaw, 2.8f, 0);
+			if (!choice(count, set, dest)) return false;
+			if (seen(dest)) break;
+		}
+		return true;
+	};
+	auto hair_part = [&]() -> bool {
+		pv_->detail(5);
+		pv_->tap(true);
+		// (with an item: bare's masks known already, so only the item's own come new)
+		masks = under ? out.masks[0] : std::vector<naomi2::TexMask>{};
+		hair_now = true;
+		bool ok = from_any(3, [](Vf4Look &l, int v) { l.hair = uint8_t(v); }, out.hair);
+		hair_now = false;
+		out.masks[0] = masks;
+		masks = under ? out.masks[1] : std::vector<naomi2::TexMask>{};
+		ok = ok && from_any(4, [](Vf4Look &l, int v) { l.eye = uint8_t(v); }, out.eyes);
+		out.masks[1] = masks;
+		pv_->tap(false);
+		pv_->detail(1);
+		pv_->camera(70, 2.8f, 0);
+		return ok;
+	};
+	if (under) return hair_part();
+	bool old = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		const auto it = sets_.find(fighter * 2 + costume);
+		old = it != sets_.end() && it->second.old;
+	}
+	// (20 Dec, the owner: a hair color of his own on a fighter never opened before showed only when everything was
+	// made, 20 s, the colors 16 of them and the hair and eyes the last 4. With such a look waiting, those first: their
+	// masks told at once, the colors' chips filling after as ever. VF4PLAY_TEST_COLORS_FIRST=1: as before)
+	static const bool colours_first = getenv("VF4PLAY_TEST_COLORS_FIRST") != nullptr;
+	if (hair_first && !old && !colours_first)
+	{
+		if (!hair_part()) return false;
+		{
+			std::lock_guard<std::mutex> g(m_);
+			Set p;
+			p.hair = out.hair, p.eyes = out.eyes, p.masks[0] = out.masks[0], p.masks[1] = out.masks[1];
+			p.partial = p.making = true;
+			sets_[fighter * 2 + costume] = std::move(p);
+		}
+		tell_made(fighter * 2 + costume, out);
+		done_++;
+		fprintf(stderr, "swatches: fighter %d costume %d's hair and eyes in %.1f s, its colors to come\n", fighter, costume, std::chrono::duration<double>(clk::now() - begun).count());
+		return colours_part();
+	}
+	if (!colours_part()) return false;
 	{
 		{
 			std::lock_guard<std::mutex> g(m_);
@@ -964,33 +1037,7 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under)
 		done_++;
 		fprintf(stderr, "swatches: fighter %d costume %d's colors in %.1f s, its hair and eyes to come\n", fighter, costume, std::chrono::duration<double>(clk::now() - begun).count());
 	}
-	// (each from in front, else from either side, the first that sees them change: a fighter's eyes show best from one
-	// side or another, under a fringe or a headband)
-	auto seen = [](const auto &a) { for (int32_t v : a) if (v >= 0) return true; return false; };
-	auto from_any = [&](int count, auto set, auto &dest) {
-		for (const float yaw : {90.0f, 70.0f, 130.0f})
-		{
-			pv_->camera(yaw, 2.8f, 0);
-			if (!choice(count, set, dest)) return false;
-			if (seen(dest)) break;
-		}
-		return true;
-	};
-	pv_->detail(5);
-	pv_->tap(true);
-	// (with an item: bare's masks known already, so only the item's own come new)
-	masks = under ? out.masks[0] : std::vector<naomi2::TexMask>{};
-	hair_now = true;
-	bool ok = from_any(3, [](Vf4Look &l, int v) { l.hair = uint8_t(v); }, out.hair);
-	hair_now = false;
-	out.masks[0] = masks;
-	masks = under ? out.masks[1] : std::vector<naomi2::TexMask>{};
-	ok = ok && from_any(4, [](Vf4Look &l, int v) { l.eye = uint8_t(v); }, out.eyes);
-	out.masks[1] = masks;
-	pv_->tap(false);
-	pv_->detail(1);
-	pv_->camera(70, 2.8f, 0);
-	return ok;
+	return hair_part();
 }
 
 } // namespace swatches

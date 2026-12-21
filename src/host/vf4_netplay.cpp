@@ -223,7 +223,7 @@ void Adapter::count_match_end()
 		if (cards[p].on && end_who[p] >= 0 && end_who[p] < naomi2::VF4_FIGHTERS && end_who[p] != 13)   // (13: Dural)
 		{
 			naomi2::Vf4CardFighter &cf = cards[p].fighters[size_t(end_who[p])];
-			(winner == p ? cf.wins : cf.losses)++;
+			if (two) (winner == p ? cf.wins : cf.losses)++;   // (the record: against people. The winner's matches against the computer while the other's away aren't in it, as the profile's own count)
 			if (cf.points >= 0)   // (and the rank: the same rule as the profile's own)
 			{
 				cf.points = unlocks::points_after(cf.points, winner == p, two, ranked);
@@ -389,7 +389,7 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 	for (int f = 0; f < naomi2::VF4_FIGHTERS && f < 36; f++)
 	{
 		const Record &r = records[size_t(f)];
-		if (r.rank < 0 || r.rank >= 36 || r.wins + r.losses <= 0) continue;   // (none, or 0-0: 10th kyu 0-0 on the other side)
+		if (r.rank < 0 || r.rank >= 36 || (r.rank == 0 && r.wins + r.losses <= 0 && r.points <= 0)) continue;   // (none, or 10th kyu 0-0 with no points: what the other side shows without one. A rank with 0-0 is sent: the computer's kyu ranks, vf4-online-36; and 10th kyu with a point of the computer's, or the card's rank stood still all session)
 		const std::string e = (first ? "#" : ",#") + base36(f) + base36(r.rank) + base36(r.wins) + "." + base36(r.losses) + (r.points >= 0 ? "." + base36(r.points) : "");
 		// (what doesn't fit: shown as 10th kyu 0-0. To the long extra's end, room kept for "~1": every build of this
 		// version reads it whole, and a profile's name of kana, escaped, takes up to 144 of the first 255)
@@ -408,6 +408,10 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 	{
 		add("@e" + base36(std::clamp(card->emblem, 0, 174)));
 		add("@s" + base36(std::clamp(card->title_show + 2, 0, 8)) + (card->follow ? "1" : "0"));
+		// ("@f": the card's own fighter, as its owner's card is made offline (card_of). The records can't say it for a
+		// player who's only met the computer: all 0-0 against people, and the card was Akira's, the select held there
+		// with Card style on one fighter. vf4-online-36)
+		if (card->fighter >= 0 && card->fighter < naomi2::VF4_FIGHTERS && card->fighter < 36 && card->fighter != 13) add("@f" + base36(card->fighter));
 		int promote = 0;
 		for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) if (card->fighters[size_t(f)].promote) promote |= 1 << f;
 		add("@p" + base36(promote));
@@ -458,7 +462,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 	looks = {};
 	profile.clear();
 	if (shape) *shape = -1;
-	if (card) *card = {};
+	if (card) *card = {}, card->fighter = -1;   // (-1: its own fighter not sent: set_players picks one)
 	if (long_ok) *long_ok = false;
 	// (every fighter at 10th kyu 0-0 unless sent; Dural's never is: no progress of hers)
 	if (records) for (Record &r : *records) r = {0, 0, 0, false, 0};
@@ -508,6 +512,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			{
 			case 'e': if (read36(v, n)) card->emblem = std::clamp(n, 0, 174); break;
 			case 's': if (v.size() == 2 && digit36(v[0]) >= 0) card->title_show = std::clamp(digit36(v[0]), 0, 8) - 2, card->follow = v[1] == '1'; break;
+			case 'f': if (v.size() == 1 && (n = digit36(v[0])) >= 0 && n < naomi2::VF4_FIGHTERS && n != 13) card->fighter = n; break;
 			case 'p': if (read36(v, n)) for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) card->fighters[size_t(f)].promote = (n >> f) & 1; break;
 			case 'n': card->name = utf8_cut(unesc(v), 64); break;
 			case 't': card->team = utf8_cut(unesc(v), 64); break;
@@ -544,7 +549,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			if (records && dot != std::string::npos && dot >= 4 && (f = digit36(item[1])) >= 0 && f < naomi2::VF4_FIGHTERS &&
 			    (r = digit36(item[2])) >= 0 && read36(item.substr(3, dot - 3), w) && read36(item.substr(dot + 1, dot2 == std::string::npos ? dot2 : dot2 - dot - 1), l))
 				(*records)[size_t(f)] = {std::min(r, unlocks::RANKS - 1), std::min(w, 999999), std::min(l, 999999), !unlocks::plausible(r, w),
-				                                (pt >= 0 && pt <= 2 * w && unlocks::rank_of(pt) == r) ? pt : -1};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow; one no play could make: edited)
+				                                (pt >= 0 && unlocks::plausible_points(pt, w) && unlocks::rank_of(pt) == r) ? pt : -1};   // (a rank past the ladder's top: its top; a record a win rate's x100 can't overflow; one no play could make: edited)
 			continue;
 		}
 		int f = -1;
@@ -710,6 +715,7 @@ std::string Adapter::own_extra() const
 void Adapter::peer_extra(const std::string &extra)
 {
 	decode(extra, peer_profile, peer_looks, &peer_records, &peer_shape, &peer_card, &peer_long);
+	if (peer_card.fighter < 0) peer_card.fighter = 0;
 	peer_profile = clean_words(peer_profile);   // (the name over the panels: this side's own, nothing of the match's)
 	peer_text = text_of(extra);
 	// (this side's own as the other side reads them: through the same code, so both dress the same; an older build
@@ -738,6 +744,7 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 		if (champ_of(extras[0]) && champ_of(extras[1]))   // (both builds star out swear words: either's, as an edited one might send them)
 			c.name = clean_words(c.name), c.team = clean_words(c.team), c.comment = clean_words(c.comment);
 		c.name_typed = names_of(extras[0]) && names_of(extras[1]);   // (both write it as typed, or both as before: the cards' bytes alike)
+		const int sent = c.fighter;   // ("@f": the card's own fighter as its owner's card has it; -1 none sent: the one with the most matches)
 		int most = -1;
 		c.fighter = 0;
 		for (int f = 0; f < naomi2::VF4_FIGHTERS; f++)
@@ -748,6 +755,7 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 			if (cf.points >= 0) rank_card(cf);
 			if (cf.wins + cf.losses > most) most = cf.wins + cf.losses, c.fighter = f;
 		}
+		if (sent >= 0) c.fighter = sent;
 		any = any || c.on;
 		cards[pl] = c;
 	}

@@ -33,7 +33,11 @@ namespace vf4net {
 // (34, rc8, the owner's yes on 17 Dec: the cards' rank counted as each match ends and put in the game as the next fight
 // loads, the points sent with each record: the card is in the game's memory, and the saved state grew)
 // (35, after rc8: Lion's shaved head on Type B put right in the game's own table, the same on both sides)
-inline constexpr const char *NET_VERSION = "vf4-online-35";
+// (36, after rc9, the owner's on 19 Dec: a card's record is its matches against people only, a rank sent with 0-0 too,
+// and what a record may be with it (unlocks.h's plausible: the kyu ranks may all be the computer's): a build of 35
+// would call such a card edited where this one doesn't, and the card is in the game's memory. The select cursor's
+// proper fix, also the owner's for the next version, changes what both sides run as well)
+inline constexpr const char *NET_VERSION = "vf4-online-36";
 inline constexpr double FRAME_MS = 1000.0 / (44100.0 / 738);   // a field: 738 sound samples (59.76 a second)
 
 // A player's NAOMI switches as the session's 16 bits (Start, Service, the stick, the three buttons) and back

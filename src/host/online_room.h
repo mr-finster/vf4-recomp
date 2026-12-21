@@ -37,7 +37,7 @@ struct RoomMember
 	bool play_next = false;         // (entered by Play next: a room as before's code joined in its line, not as Enter code)
 	bool back = false;              // (the lobby took back a membership from before: a rejoin)
 	// The room as the lobby last said (its state)
-	struct Who { std::string name, country; bool ready = true; };   // (ready: in the line, READY (played when it's their turn) or AWAY (passed over))
+	struct Who { std::string name, country; bool ready = true, too_far = false; };   // (ready: in the line, READY (played when it's their turn) or AWAY (passed over); far: not READY for Max ping, too far from the one who stays at the table (the lobby's word))
 	struct Seat
 	{
 		std::string role, side, token, as, them, wkey;
@@ -52,13 +52,15 @@ struct RoomMember
 	bool has_rules = false, rule_side = false, rule_dural = false, rule_custom = false, rule_stage = true;
 	// (the rules as the lobby's last state had them: a change of the creator's it refused put back to these, never left
 	// showing as if taken; the log's line of them, said again only when they change)
-	struct LobbyRules { bool known = false, side = false, change = false, dural = false, stage = true; int max = 0, ranking = 2, time = 45; bool four3 = false; } lobby_rules;
+	struct LobbyRules { bool known = false, side = false, change = false, dural = false, stage = true; int max = 0, ranking = 2, time = 45; bool four3 = false; int ping = 0; } lobby_rules;
 	std::string rules_said;
 	bool hc_known = false, hc = false;   // (release: the lobby's word that the holder's game is connecting, a challenger's seat waiting for it)
 	std::string wait_token;
 	double wait_since = 0;
 	bool rule_change = false;       // (the winner may change character: the lobby's "change"; none said, off)
 	int rule_max = 0;
+	int rule_ping = 0;              // (Max ping, the lobby's "ping", ms: a new pair's ping measured before its match, over it not played; 0 none)
+	bool check_ping = false;        // (this seat's session: its ping measured before the match (a new pair's, the rule on))
 	int rule_ranking = 2;
 	bool rule_four3 = false;        // (4:3 for both players: the lobby's "four3"; none said, off)
 	bool four3_said = false;        // (and said once to a player who comes in)
@@ -70,6 +72,12 @@ struct RoomMember
 	int streak = 0, n = 0;
 	std::string last_result, last_why, last_winner;   // (how the last match ended: a, b, draw, forfeit, void)
 	bool last_twice = false;   // (6h: a void (connect) for the same two the second time in a row: the lobby keeps them apart a while)
+	// (Max ping: the one at the table this player is too far from (you.far): passed over in the line while they stay; and
+	// the last match void for it (table.last: why far, its newcomer's name), said once to the two it was)
+	std::string far_name, last_name;
+	std::string them_far;           // (Max ping, this player at the table: who waits in the line, too far to play them; this game's own word of it)
+	int them_far_ms = 0, them_far_limit = 0;
+	int far_ms = 0, far_limit = 0, last_ms = 0, last_limit = 0;
 	std::string bar_name;      // (6h: the one the lobby keeps this player from (you.bar): passed over in the line while they're at the table)
 	int last_n = -1;
 	std::vector<Who> line;
@@ -207,7 +215,11 @@ struct RoomMember
 	bool pending(const std::string &op) const { for (const Op &o : outbox) if (o.op == op) return true; return false; }
 	// This member's place among the READY ones in the line (1: the next to play), 0 not in it or AWAY
 	// (this player's own place counted by its READY as asked, not the line's as the lobby last had it)
-	int ready_place() const { if (pos <= 0 || !me_ready || pos > int(line.size())) return 0; int k = 0; for (int i = 0; i < pos; i++) if (i == pos - 1 || line[size_t(i)].ready) k++; return k; }
+	// (passed over while the one too far, or kept from, stays at the table: no place, they play when someone else is there)
+	// (the seat's match void for Max ping, by the lobby's word: the other's game found the ping over the rule)
+	bool far_void() const { return last_result == "void" && last_why == "far" && last_n == seat_n; }
+	tr::line far_void_said() const { return tr::line(tr::ROOM2_FAR, { { "limit", std::to_string(last_limit > 0 ? last_limit : rule_ping) } }); }
+	int ready_place() const { if (pos <= 0 || !me_ready || pos > int(line.size()) || !far_name.empty() || !bar_name.empty()) return 0; int k = 0; for (int i = 0; i < pos; i++) if (i == pos - 1 || line[size_t(i)].ready) k++; return k; }
 };
 
 // The creator's settings and rules to the lobby (Online::room2_owner_send): the newest of each kind kept. A call that failed

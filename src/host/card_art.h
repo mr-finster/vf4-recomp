@@ -37,7 +37,7 @@ struct Panel
 	int streak = 0;              // (a Rooms 2 room's run of wins at its table, "3 WINS" in a fight as VF1-VF3's: 0 none)
 };
 
-struct Glyph { int tex = -1; SDL_FRect src{}; float dy = 0, ref = 1; };   // (its box in its cell: dy below the cell's top, ref the cell's height)
+struct Glyph { int tex = -1; SDL_FRect src{}; float dy = 0, ref = 1, dx = 0; };   // (its box in its cell: dy below the cell's top, dx right of its left; ref the height it's scaled by)
 
 class Art
 {

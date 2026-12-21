@@ -47,6 +47,7 @@ static void pixel(int x, int y, int w, int h, uint8_t q[4])
 
 int main()
 {
+	setvbuf(stdout, nullptr, _IONBF, 0);
 	if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 2; }
 	const int W = 256, H = 192, BX = 32, BY = 16;   // the letterboxed picture, and its bars (each side, at 2x)
 	const int WW = 2 * W + 2 * BX, WH = 2 * H + 2 * BY;
@@ -56,6 +57,12 @@ int main()
 	int ow = 0, oh = 0;
 	SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
 	printf("renderer %s, window %dx%d pixels\n", SDL_GetRendererName(ren), ow, oh);
+	if (SDL_GPUDevice *gd = SDL_GetGPURendererDevice(ren)) {   // (which driver, on what: Direct3D 12 on WARP says so here)
+		const SDL_PropertiesID gp = SDL_GetGPUDeviceProperties(gd);
+		const char *gname = gp ? SDL_GetStringProperty(gp, SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr) : nullptr;
+		const char *gver = gp ? SDL_GetStringProperty(gp, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, nullptr) : nullptr;
+		printf("the GPU's driver: %s, on %s, driver %s\n", SDL_GetGPUDeviceDriver(gd), gname ? gname : "?", gver ? gver : "?");
+	}
 	if (ow != WW || oh != WH) { fprintf(stderr, "the window isn't %dx%d pixels (a high-density display?)\n", WW, WH); return 2; }
 
 	auto make = [&](SDL_PixelFormat fmt, int w, int h, int scale) {   // (each of the picture's pixels scale x scale)

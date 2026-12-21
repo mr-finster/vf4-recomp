@@ -13,6 +13,10 @@ struct SoundSteer
 	static constexpr double TARGET = 3;      // fields queued
 	static constexpr double LEARN = 0.0004;  // (the pace learned: a field a third under the mark, 1% in ~75 fields)
 	double base = 1;                         // the fields' pace against the clock's, of late
+	// (the least and most of it: 4% either way while the speed is the device's rate, its pitch with it. With the pitch
+	// kept, sound_stretch.h, vf4play sets them wider: the field clock's own slowing is up to 6%, and at 4% the queue
+	// drained through every match's start, 19 Dec)
+	double least = 0.96, most = 1.04;
 	// q: the fields queued, this one's in; pace: the field clock's own (1 less Online::slow_down). The device's rate
 	double ratio(double q, double pace = 1)
 	{
@@ -23,7 +27,7 @@ struct SoundSteer
 		// (the whole of it 4% at most either way, about two thirds of a semitone: the field clock's own slowing (up to
 		// 6% while well ahead) times a learned pace reached 0.92 before, a side kept ahead of a slow PC heard 1.4
 		// semitones flat; past 4% the queue gives instead, a stall's field or two short)
-		return std::clamp(pace * (base + std::clamp(err * 0.01, -0.02, 0.02)), 0.96, 1.04);
+		return std::clamp(pace * (base + std::clamp(err * 0.01, -0.02, 0.02)), least, most);
 	}
 	void reset() { base = 1; }
 };

@@ -420,6 +420,7 @@ int main(int argc, char **argv)
 			c.follow = true;
 			c.titles[0].level[0] = 3;
 			for (int f = 0; f < VF4_FIGHTERS; f++) sd->adapter->own_records[size_t(f)] = {k ? 4 : 12, 40 + f, 3, false, getenv("VF4NET_NO_POINTS") ? -1 : unlocks::rank_start(k ? 5 : 13) - (getenv("VF4NET_TWO_WINS") && !k ? 4 : 2)};
+			c.fighter = VF4_FIGHTERS - 1;   // (the card's own fighter, sent since "@f": the most played of these records, as vf4play's card_of picks it. Left at 0 the players started on Akira and the rank-up step watched the wrong fighter)
 			// (player 1 one win from the next rank, VF4NET_TWO_WINS=1 two, as a rank up in the middle of a session is (a tester's, 17 Dec);
 			// VF4NET_NO_POINTS=1: no points sent, the card's rank as the match connected, as before)
 			k++;

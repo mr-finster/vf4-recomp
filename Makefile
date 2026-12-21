@@ -112,6 +112,12 @@ $(BIN)/vf4frame: $(call objs,$(RENDER) tools/vf4frame.cpp) $(METAL_OBJ)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(SDL_LIBS) $(METAL_LIBS) -lpthread -o $@
 
+# gpucheck: a graphics driver's 3D and the Sharp upscaler against the CPU's, no ROM (Direct3D 12 on WARP: tools/win/gpucheck.sh)
+$(OBJ)/tools/gpucheck.o: CXXFLAGS += $(SDL_CFLAGS)
+$(BIN)/gpucheck: $(call objs,$(RENDER) tools/gpucheck.cpp) $(METAL_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(SDL_LIBS) $(METAL_LIBS) -lpthread -o $@
+
 # The player (needs SDL 3 and FreeType: brew install sdl3 freetype)
 SDL_CFLAGS ?= $(shell pkg-config --cflags sdl3 2>/dev/null || echo -I/opt/homebrew/include)
 SDL_LIBS ?= $(shell pkg-config --libs sdl3 2>/dev/null || echo -L/opt/homebrew/lib -lSDL3)
@@ -209,7 +215,13 @@ $(BIN)/shadertest: tools/shadertest.cpp src/host/crt_colours.h src/naomi2/sdlgpu
 
 # The menus' tests, from this tree's sources: langtest (the strings' tables and fonts), datafoldertest, unlocktest,
 # updatetest, linktest; and armcheck --smc (the ARM7's compiled code on code that rewrites itself)
-test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck
+# stretchtest: an online match's sound faster or slower with its pitch kept (src/host/sound_stretch.h); --rate: the old
+# way, the device's rate, which must fail (its canary)
+$(BIN)/stretchtest: tools/stretchtest.cpp src/host/sound_stretch.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck $(BIN)/stretchtest
 	$(BIN)/langtest
 	$(BIN)/datafoldertest
 	$(BIN)/unlocktest $(BIN)
@@ -217,6 +229,8 @@ test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest 
 	$(BIN)/shadertest
 	$(BIN)/linktest $(BIN)
 	$(BIN)/armcheck --smc
+	$(BIN)/stretchtest > /dev/null
+	$(BIN)/stretchtest --rate > /dev/null; test $$? -eq 1
 
 $(BIN)/gdinfo: $(call objs,src/naomi2/gdrom.cpp src/naomi2/romset.cpp tools/gdinfo.cpp) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)

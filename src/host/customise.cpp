@@ -893,7 +893,7 @@ menu_page page(Host &h)
 			what = E(NAMES[f]) + " · " + E(slot_name(profile().active[size_t(f)])) + " · " + E(tr::CU_OPTIONS);
 		else if (progress()) {   // (the fighter's rank and record in this profile)
 			what = E(NAMES[f]) + " · " + E(unlocks::rank_name(rank()));
-			where = E(tr::fill(tr::CU_RECORD, {{"won", std::to_string(progress()->wins)}, {"lost", std::to_string(progress()->losses)}}));
+			where = E(tr::fill(tr::CU_RECORD, {{"won", std::to_string(progress()->vs_wins)}, {"lost", std::to_string(progress()->vs_losses)}}));
 		}
 		else {
 			what = E(NAMES[f]);

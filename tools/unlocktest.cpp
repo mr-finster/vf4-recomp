@@ -48,7 +48,12 @@ static void climb(const std::string &ini, bool vs_person, int pool)
 		if (!won) check(f.points >= before.points - 1 && e.rank_now == e.rank_was, "a loss takes no rank");
 		if (!won && e.rank_was < unlocks::FIRST_DAN) check(f.points == before.points, "a loss at a kyu rank takes no points");
 		// (play as it comes is never taken for an edited save: online, one implausible fighter zeroes a card's records)
-		check(unlocks::plausible(f) && unlocks::plausible(unlocks::rank_of(f.points), f.wins), "real play always plausible, match " + std::to_string(m) + " " + how);
+		check(unlocks::plausible(f) && unlocks::plausible(unlocks::rank_of(f.points), f.vs_wins) && unlocks::plausible_points(f.points, f.vs_wins),
+		      "real play always plausible, match " + std::to_string(m) + " " + how);
+		// (the record: matches against people only, as the arcade's cards; every match still counted beside it)
+		check(f.wins + f.losses == m + 1, std::string("every match counted ") + how);
+		check(vs_person ? (f.vs_wins == f.wins && f.vs_losses == f.losses) : (f.vs_wins == 0 && f.vs_losses == 0),
+		      std::string("the record counts ") + (vs_person ? "a match against a person" : "nothing against the computer") + ", match " + std::to_string(m));
 		if (e.rank_now > e.rank_was) reached[size_t(e.rank_now)]++;
 		wins += won;
 		const size_t want = std::min<size_t>(size_t((won ? 1 : 0) + e.rank_now - e.rank_was), size_t(pool - items));
@@ -139,13 +144,14 @@ int main(int argc, char **argv)
 		const std::string ini = dir + "/unlocktest-awards.ini";
 		{
 			FILE *o = fopen(ini.c_str(), "w");
-			fprintf(o, "fighter = 1 3 25 12 4 %s\nshop = 1 7 9\n", std::string(62, '0').append("0A").c_str());
+			fprintf(o, "fighter = 1 3 24 12 4 %s\nshop = 1 7 9\n", std::string(62, '0').append("0A").c_str());
 			fclose(o);
 		}
 		unlocks::Book old;
 		check(old.load(ini), "an unlocks.ini from before coins and money read");
 		const unlocks::Fighter &of = old.profiles[1].fighters[3];
-		check(of.points == 25 && of.wins == 12 && of.losses == 4 && of.owned.count() == 2 && of.owned.test(1) && of.owned.test(3) &&
+		check(of.vs_wins == 12 && of.vs_losses == 4, "...its record kept as its record against people");
+		check(of.points == 24 && of.wins == 12 && of.losses == 4 && of.owned.count() == 2 && of.owned.test(1) && of.owned.test(3) &&
 		      of.coins == 0 && old.profiles[1].money == 0, "...unchanged, nothing lost");
 		old.profiles[1].fighters[3].coins = 3;
 		old.profiles[1].money = 123450;
@@ -154,6 +160,133 @@ int main(int argc, char **argv)
 		check(back.load(ini) && back.profiles[1].fighters[3] == old.profiles[1].fighters[3] && back.profiles[1].money == 123450 &&
 		      back.profiles[0].money == 0, "coins and money (past the card's 3,150 G) kept");
 		check(back.other.size() == 1 && back.other[0] == "shop = 1 7 9", "a later build's line kept as it was");
+		check(!old.profiles[1].edited && !back.profiles[1].edited, "...and none of it taken for edited (or the next check passes whatever the record's own check does)");
+		{   // the record against people changed by hand: seen (its own check), as the other lines are
+			std::string text;
+			if (FILE *i = fopen(ini.c_str(), "r")) { char buf[4096]; for (size_t n; (n = fread(buf, 1, sizeof buf, i)) > 0;) text.append(buf, n); fclose(i); }
+			const size_t at = text.find("versus = 1 3 12 4 12 4");
+			check(at != std::string::npos, "the record against people written, with the matches in all beside it");
+			if (at != std::string::npos)
+			{
+				text.replace(at, 17, "versus = 1 3 11 4");
+				if (FILE *o = fopen(ini.c_str(), "w")) { fwrite(text.data(), 1, text.size(), o); fclose(o); }
+				unlocks::Book hand;
+				check(hand.load(ini) && hand.profiles[1].edited && !hand.profiles[0].edited, "a record against people changed by hand shows as edited");
+			}
+		}
+		std::remove(ini.c_str());
+	}
+
+	// The file through an older build and back (rc9 and before: no record against people, the lines of it kept as
+	// they are, its own check over the lines it knows), and what a hand could do to those lines
+	{
+		const std::string ini = dir + "/unlocktest-older.ini";
+		auto slurp = [&] {
+			std::string text;
+			if (FILE *i = fopen(ini.c_str(), "r")) { char buf[4096]; for (size_t n; (n = fread(buf, 1, sizeof buf, i)) > 0;) text.append(buf, n); fclose(i); }
+			return text;
+		};
+		auto spit = [&](const std::string &text) { if (FILE *o = fopen(ini.c_str(), "w")) { fwrite(text.data(), 1, text.size(), o); fclose(o); } };
+		auto lines_of = [](const std::string &text) {
+			std::vector<std::string> v;
+			for (size_t at = 0; at < text.size();) { const size_t e = text.find('\n', at); v.push_back(text.substr(at, e - at)); at = e == std::string::npos ? text.size() : e + 1; }
+			return v;
+		};
+		// (an older build's write of what it read: its fighter lines made again, without this build's mark and as
+		// `fighter` gives them (empty: Reset, the line gone), its check over them, the lines it doesn't know after)
+		auto older = [&](const std::string &fighter) {
+			std::vector<std::string> mine, other;
+			for (const std::string &l : lines_of(slurp()))
+			{
+				if (l.rfind("fighter = ", 0) == 0) { if (!fighter.empty()) mine.push_back(fighter); }
+				else if (l.rfind("versus = ", 0) == 0 || l.rfind("vcheck = ", 0) == 0) other.push_back(l);
+			}
+			uint64_t h = 0xCBF29CE484222325ull;
+			auto mix = [&](const std::string &t) { for (unsigned char c : t) h = (h ^ c) * 0x100000001B3ull; h = (h ^ 0x0A) * 0x100000001B3ull; };
+			mix("vf4-recomp progress 0");
+			for (const std::string &l : mine) mix(l);
+			std::string out = "# (each profile's lines checked: written by this program)\n";
+			for (const std::string &l : mine) out += l + "\n";
+			char b[64];
+			snprintf(b, sizeof b, "check = 0 %016llX\n", (unsigned long long)h);
+			if (!mine.empty()) out += b;
+			for (const std::string &l : other) out += l + "\n";
+			spit(out);
+		};
+		const std::string zeros(64, '0');
+		auto fresh = [&](int people, int computer) {   // (fighter 2 of profile 0: that many won against people, then the computer)
+			unlocks::Book b;
+			const auto lists = lists_of(0);
+			for (int m = 0; m < people; m++) unlocks::played(b.profiles[0].fighters[2], 2, true, true, lists);
+			for (int m = 0; m < computer; m++) unlocks::played(b.profiles[0].fighters[2], 2, true, false, lists);
+			b.save(ini);
+			return b.profiles[0].fighters[2];
+		};
+		{   // this build's own file, read back
+			const unlocks::Fighter was = fresh(200, 0);
+			unlocks::Book b;
+			check(b.load(ini) && !b.profiles[0].edited && b.profiles[0].fighters[2] == was && was.vs_wins == 200, "this build's file read back as written");
+		}
+		{   // 15 matches won against people on the older build, then this one again
+			const unlocks::Fighter was = fresh(200, 0);
+			older("fighter = 0 2 " + std::to_string(was.points + 30) + " 215 0 " + zeros);
+			unlocks::Book b;
+			check(b.load(ini) && !b.profiles[0].edited, "matches won on an older build and back: not taken for edited");
+			check(b.profiles[0].fighters[2].wins == 215 && b.profiles[0].fighters[2].vs_wins == 215 && unlocks::plausible(b.profiles[0].fighters[2]),
+			      "...and they count in the record, as that build counted them");
+			b.save(ini);
+			unlocks::Book c;
+			check(c.load(ini) && !c.profiles[0].edited && c.profiles[0].fighters[2] == b.profiles[0].fighters[2], "...and saved and read again the same");
+		}
+		{   // Progress > Reset on the older build, then this one again; and three matches won there after the Reset
+			fresh(200, 0);
+			older("");
+			unlocks::Book b;
+			check(b.load(ini) && !b.profiles[0].edited && b.profiles[0].fighters[2] == unlocks::Fighter{}, "a Reset on an older build and back: not edited, the record gone with the rest");
+			fresh(200, 0);
+			older("fighter = 0 2 6 3 0 " + zeros);
+			unlocks::Book c;
+			check(c.load(ini) && !c.profiles[0].edited && c.profiles[0].fighters[2].vs_wins == 3 && c.profiles[0].fighters[2].vs_losses == 0,
+			      "...and what was played there after the Reset is the record");
+		}
+		{   // a Reset on the older build, then as many matches there as the file had, or more: what's there is the record
+			fresh(0, 30);                              // (30 won against the computer: 20 points)
+			older("fighter = 0 2 62 31 0 " + zeros);   // (a Reset, then 31 won against people from 10th kyu: 62 points)
+			unlocks::Book b;
+			check(b.load(ini) && !b.profiles[0].edited && b.profiles[0].fighters[2].vs_wins == 31 && unlocks::plausible(b.profiles[0].fighters[2]),
+			      "a Reset on an older build and more matches than before: not edited, they're the record");
+			fresh(0, 15);
+			older("fighter = 0 2 30 15 0 " + zeros);   // (a Reset, then 15 won against people: 15-0 as the file had)
+			unlocks::Book c;
+			check(c.load(ini) && !c.profiles[0].edited && c.profiles[0].fighters[2].vs_wins == 15, "...or just as many: the same");
+			fresh(3, 0);
+			older("fighter = 0 2 20 53 0 " + zeros);   // (no Reset: 50 more won there against the computer, to 1st dan's 20 points: nothing says whose they were)
+			unlocks::Book d;
+			check(d.load(ini) && !d.profiles[0].edited && d.profiles[0].fighters[2].vs_wins == 53, "...and matches that fit the points are that build's, in the record");
+		}
+		{   // the record's lines taken out of this build's file by hand: the computer's matches would be the record
+			fresh(2, 8);
+			std::string out;
+			for (const std::string &l : lines_of(slurp()))
+				if (l.rfind("versus = ", 0) != 0 && l.rfind("vcheck = ", 0) != 0) out += l + "\n";
+			spit(out);
+			unlocks::Book b;
+			check(b.load(ini) && b.profiles[0].edited, "the record's lines taken out by hand: edited");
+		}
+		{   // an older copy's record lines put into a later file: they check out among themselves, not against the matches
+			fresh(2, 0);
+			std::vector<std::string> old_lines;
+			for (const std::string &l : lines_of(slurp()))
+				if (l.rfind("versus = ", 0) == 0 || l.rfind("vcheck = ", 0) == 0) old_lines.push_back(l);
+			fresh(2, 8);
+			std::string out;
+			for (const std::string &l : lines_of(slurp()))
+				if (l.rfind("versus = ", 0) != 0 && l.rfind("vcheck = ", 0) != 0) out += l + "\n";
+			for (const std::string &l : old_lines) out += l + "\n";
+			spit(out);
+			unlocks::Book b;
+			check(b.load(ini) && b.profiles[0].edited, "an older copy's record lines in a later file: edited");
+		}
 		std::remove(ini.c_str());
 	}
 

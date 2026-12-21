@@ -58,6 +58,10 @@ because the online checks only asked whether the two sides agreed, not whether w
    **`tools/test/one-costume-items.sh GAME.zip OUT`** on Final Tuned, Evolution and the first VF4. And
    **`tools/mac/room-repick.sh ROMS OUT`** plain, with `PING_MS=120`, on `vf4evo` and `vf4` too, and `off` (the control). And
    **`VF4_TEST_LOBBY=... tools/mac/room-next.sh ROMS OUT`**, and with `vf4tuned canary`: nothing of one room's left in the next.
+3h. **`gh workflow run d3d12-warp.yml`** (the private repo, Actions > Direct3D 12 on WARP), when a shader, SDL or the
+   3D's GPU code changed: GitHub's Windows machine has no graphics card, so Direct3D 12 there is WARP, under Windows'
+   own Direct3D 12 runtime. gpucheck and crttest pass and the canary (rc7's shaders) fails, or no release. It takes
+   its SDL3.dll from the last public release: after a new SDL, give it the new DLL first (tools/win/gpucheck.sh).
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder

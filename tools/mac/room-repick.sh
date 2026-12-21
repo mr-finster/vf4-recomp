@@ -25,8 +25,11 @@ rm -rf "${OUT:?}"; mkdir -p "$OUT/a" "$OUT/b"
 for p in a b; do printf 'online_lobby = %s\nroms = %s/\nlanguage = en\nvolume = 0\nmusic_volume = 0\n' "$VF4_TEST_LOBBY" "$ROMS" > "$OUT/$p/settings.ini"; done
 E="VF4PLAY_HIDDEN=1 SDL_AUDIO_DRIVER=dummy VF4_TEST_VS_ROUNDS=1 VF4PLAY_NO_DIALOGS=1 VF4PLAY_ROOM2_READY=now VF4PLAY_TEST_MS=1 VF4PLAY_SIZE=960x540 VF4PLAY_NO_ROOM_SOLO=1"
 [ "$PING" != 0 ] && E="$E VF4PLAY_TEST_PING_MS=$PING"
+# (Evolution's (0,0) is Dural's cell, which the cursor never lands on: its two picks are Akira's and Kage's cells. Till
+# 20 Dec it asked for (0,0) there too and passed only because follow moved the card's fighter under a held cursor)
+PICKS="0,0,6;0,1,6"; case $G in vf4evo|vf4evoct) PICKS="0,1,6;0,2,6";; esac
 X="VF4PLAY_ROOM2_RULE_CHANGE=1"; [ "$RULE" = off ] && X="X=1"
-(cd "$OUT/a" && exec env $E $X VF4_ROOM2_PICK="0,0,6;0,1,6" VF4_DATA="$OUT/a" VF4PLAY_NAME=AAA VF4PLAY_ROOM2_CREATE=1 VF4PLAY_ROOM2_FIGHT=win "$B" --game "$ROMS/$G.zip" > "$OUT/a.out" 2>&1) & PA=$!
+(cd "$OUT/a" && exec env $E $X VF4_ROOM2_PICK="$PICKS" VF4_DATA="$OUT/a" VF4PLAY_NAME=AAA VF4PLAY_ROOM2_CREATE=1 VF4PLAY_ROOM2_FIGHT=win "$B" --game "$ROMS/$G.zip" > "$OUT/a.out" 2>&1) & PA=$!
 CODE=""; for i in $(seq 1 60); do CODE=$(grep -aho "created room [A-Z0-9-]\{5,9\}" "$OUT/a/log.txt" "$OUT/a.out" 2>/dev/null | head -1 | awk '{print $3}'); [ -n "$CODE" ] && break; sleep 1; done
 [ -n "$CODE" ] || { echo "ROOM REPICK FAILED: no room made"; kill $PA 2>/dev/null; exit 1; }
 (cd "$OUT/b" && exec env $E VF4_DATA="$OUT/b" VF4PLAY_NAME=BBB VF4PLAY_ROOM2_ENTER="$CODE" VF4PLAY_ROOM2_FIGHT=lose VF4PLAY_ROOM2_SPAM_START=1 "$B" --game "$ROMS/$G.zip" > "$OUT/b.out" 2>&1) & PB=$!

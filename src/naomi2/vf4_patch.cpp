@@ -955,7 +955,13 @@ void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool
 				auto own = [part](const Vf4Look &l) { return part >= 2 ? l.rgb[part - 2] : part ? l.eye_rgb : l.hair_rgb; };
 				for (int c = 0; c < 2; c++)   // (the swatches' costume c: the game's c ^ crossed, its own dressing)
 				{
-					const int g = c ^ int(COSTUMES_CROSSED >> f & 1);
+					// (hair and eyes: the swatches' costume is the game's own. The crossing is the colour table's, the
+					// parts'; put on these two as well, a crossed fighter's Type A took Type B's own hair colour and B took
+					// A's, none at all when the other costume had none: 21 Dec, Wolf with a dressing of his own on B,
+					// purple hair on A, grey in the fight. Unseen while both costumes were dressed alike.
+					// VF4_MASKS_CROSSED=1: as before)
+					static const bool crossed_all = getenv("VF4_MASKS_CROSSED") != nullptr;
+					const int g = part < 2 && !crossed_all ? c : c ^ int(COSTUMES_CROSSED >> f & 1);
 					const uint32_t rgb = own(looks[f].as_costume(g)) ? own(looks[f].as_costume(g)) : looks2 ? own(looks2[f].as_costume(g)) : 0;
 					if (!rgb) continue;
 					for (const auto &m : masks_of[f][c][part]) list->push_back({m, rgb & 0xFFFFFF});
@@ -1108,7 +1114,12 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 			he_of[g] = uint8_t(((l.hair_rgb ? 1 : l.hair) & 3) << 2 | ((l.eye_rgb ? 1 : l.eye) & 3));   // (own hair and eye colours: value 1's place)
 		}
 		const Vf4Look &l = mine[f];
-		if (c->hair_eyes_at) { const uint8_t he = uint8_t(he_of[1] << 4 | he_of[0]); ram_set(board, uint32_t(rec - r) + c->hair_eyes_at, &he, 1); }
+		// (costume A's in the high four bits, B's in the low: the other way round since each costume has had its own
+		// (3 Dec), so a fight's Type A wore the hair and eye colours chosen for Type B and B wore A's, unseen while the
+		// two were dressed alike. A tester's Goh, pink hair on Type B in Customize and none of it in the fight, 20 Dec.
+		// Seen with each look's hair and eyes changed alone: Final Tuned's Goh in both costumes, Sarah's and Pai's A,
+		// Evolution's Goh's A. It's in the game's memory on both sides online: with vf4-online-36)
+		if (c->hair_eyes_at) { const uint8_t he = uint8_t(he_of[0] << 4 | he_of[1]); ram_set(board, uint32_t(rec - r) + c->hair_eyes_at, &he, 1); }
 		if (c->moves_at)   // (the change moves)
 		{
 			uint16_t w;
@@ -1335,6 +1346,82 @@ struct CardsAt
 	uint32_t flags, records, record, images, image, teams, entry, thresholds;
 	int columns, rows;                                 // (the select's grid)
 	uint32_t titles;                                   // (Final Tuned's title records, 0xAC bytes a player)
+};
+// Final Tuned's select, the end of its card part as vf4_cards_patch writes it (there: why), and where its two bytes are
+constexpr uint32_t FT_SELECT_FREE = 0x4AA38;
+const uint16_t FT_SELECT_TAIL[] = {
+	0x6093,   // 0C04A9F8 mov r9,r0                (as made, with r9 and r10 for the two tables' places: the card's fighter's
+	0x01BC,   //          mov.b @(r0,r11),r1       place's two counters 14 when both are 0, as the select puts the cursor there)
+	0x311C,   //          add r1,r1
+	0xD26D,   //          mov.l @(0x0C04ABB4),r2   0x0C41FC30
+	0x6713,   //          mov r1,r7
+	0x372C,   //          add r2,r7
+	0x6373,   //          mov r7,r3
+	0x6134,   //          mov.b @r3+,r1
+	0x6230,   //          mov.b @r3,r2
+	0x312C,   //          add r2,r1
+	0x2118,   //          tst r1,r1
+	0x8B02,   //          bf 0x0C04AA16
+	0xE10E,   //          mov #14,r1
+	0x2710,   //          mov.b r1,@r7
+	0x2310,   //          mov.b r1,@r3
+	0xD007,   // 0C04AA16 mov.l @(0x0C04AA34),r0   the bytes
+	0x00BC,   //          mov.b @(r0,r11),r0       this player's
+	0x2008,   //          tst r0,r0
+	0x8904,   //          bt 0x0C04AA28            clear: held to the card's fighter, as made
+	0xD053,   //          mov.l @(0x0C04AB6C),r0   0x0C049580: the player's inputs
+	0x400B,   //          jsr @r0
+	0x64B3,   //          mov r11,r4
+	0xA00C,   //          bra 0x0C04AA40           the game's own cursor code
+	0x6803,   //          mov r0,r8
+	0x0009,   // 0C04AA28 nop                      (and on to 0x0C04AA2C's bra 0x0C04AC38)
+	0x0009,
+};
+// Evolution's (disc), the same: its cursor routine's card part (0x0C0488E0, from 0x0C04895C up to the game's own cursor
+// code at 0x0C0489C0, the gap before it with it) as made and as written, and its two bytes in the next gap
+constexpr uint32_t EVO_SELECT_FREE = 0x48A34, EVO_SELECT_CARD_AT = 0x4895C, EVO_SELECT_TAIL_AT = 0x4899C;
+const uint16_t EVO_SELECT_MADE[] = {
+	0x68C3, 0x4808, 0x64CC, 0xD06C, 0x400B, 0x0009, 0x6203, 0xD16B, 0x6013, 0x0826,
+	0x64C3, 0xD06A, 0x400B, 0x0009, 0x6103, 0x6093, 0x0C14, 0xD368, 0x611E, 0x6613,
+	0x366C, 0x6033, 0x016C, 0x6763, 0x7701, 0x027C, 0x312C, 0x2118, 0x8B02, 0xE10E,
+	0x0614, 0x0714, 0xD159, 0x6013, 0x02CC, 0xD159, 0x6013, 0x01CC, 0x3210, 0x8918,
+	0xA1D5, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+};
+const uint16_t EVO_SELECT_CARD[] = {
+	0x64CC,   // 0C04895C extu.b r12,r4            (as made but for r8, kept the player's inputs)
+	0xD06D,   //          mov.l @(0x0C048B14),r0   0x0C07E640: the card's fighter
+	0x400B,   //          jsr @r0
+	0x0009,   //          nop
+	0x63C3,   //          mov r12,r3
+	0x4308,   //          shll2 r3
+	0xD16B,   //          mov.l @(0x0C048B18),r1   0x0C24CC84: the select's fighters
+	0x331C,   //          add r1,r3
+	0x2302,   //          mov.l r0,@r3
+	0x64C3,   //          mov r12,r4
+	0xD06A,   //          mov.l @(0x0C048B1C),r0   0x0C04D840: that fighter's place
+	0x400B,   //          jsr @r0
+	0x0009,   //          nop
+	0x6103,   //          mov r0,r1
+	0x6093,   //          mov r9,r0
+	0x0C14,   //          mov.b r1,@(r0,r12)       the cursor there
+	0x0009,   // 0C04897C nop                      (and the place's counters as made, 0x0C04897E to 0x0C04899A)
+};
+const uint16_t EVO_SELECT_TAIL[] = {
+	0xC725,   // 0C04899C mova @(0x0C048A34),r0    the bytes
+	0x00CC,   //          mov.b @(r0,r12),r0       this player's
+	0x2008,   //          tst r0,r0
+	0x8B0D,   //          bf 0x0C0489C0            set: the game's own cursor code, from the card's fighter's place
+	0x68C3,   // 0C0489A4 mov r12,r8               clear: held there, as made from here (r8 the player's four times)
+	0x4808,   //          shll2 r8
+	0x6093,   //          mov r9,r0
+	0x02CC,   //          mov.b @(r0,r12),r2       the cursor
+	0xD156,   //          mov.l @(0x0C048B08),r1   0x0C3C6460
+	0x6013,   //          mov r1,r0
+	0x01CC,   //          mov.b @(r0,r12),r1       and where it was
+	0x3210,   //          cmp/eq r1,r2
+	0x8913,   //          bt 0x0C0489DE            the same
+	0xA1D0,   //          bra 0x0C048D5A           moved
+	0x0009,   //          nop
 };
 const CardsAt FT_CARDS = {4, 0x375B00, 0x375B13, 0x375B2C, 0x375B60, 0, 0x37E40C, 0x37E4F4, 0x1E0, 0x37E8B4, 0x68, 0x41F2E0, 0x370C84, 0x188320, 5, 3, 0x4313C4};
 const CardsAt EVO_DISC_CARDS = {2, 0x31B24C, 0, 0, 0, 0x046520, 0x31B27C, 0x31B29C, 0x160, 0x31B55C, 0xAC, 0, 0x2D1124, 0x16F254, 8, 2, 0};
@@ -2000,11 +2087,68 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 	// cursor sound (0x0C077FA0, the player's sound from 0x0C168310) and the rest that a move without a card runs. That
 	// bra made bra 0x0C04AC48, into the same code a move without a card takes, which a card's player runs anyway
 	// on every field its cursor stays put)
+	// (and its ring, 20 Dec, a tester's clip beside the arcade's: with a card in, the ring dropped onto the next fighter
+	// ten fields late where the game's own glides there. The select moved nothing for a card's player (its cursor is
+	// the card's fighter's place), so follow moved the card's fighter by the stick and the game then found its cursor
+	// somewhere else: the place's two counters (0x0C41FC30) set to 14 where its own move sets 1, and the move's
+	// direction (0x0C299274's low four bits) none. Now the end of the select's card part (0x0C04A9F8 to 0x0C04AA2A)
+	// is written again: after the place's counters as made (the card's fighter's place marked as the select puts the
+	// cursor there), a player whose byte at 0x0C04AA38 + player is set (follow, below) goes on from there into
+	// the game's own cursor code (0x0C04AA40, r8 the player's inputs again: 0x0C049580), which moves the cursor,
+	// glides the ring and sounds as for a player without a card, and the card's fighter is made the cursor's the
+	// field after; a player whose byte is clear (Card style on one fighter) as before, and on to 0x0C04AC38 (what
+	// the bra above was for: it tests the move itself). The two literals and the bytes in the gap before 0x0C04AA40.
+	// VF4_NO_SELECT_GLIDE=1: as before. In the game's memory on both sides: with vf4-online-36)
 	if (a.format == 4)
 	{
-		uint16_t w[2];
+		static const bool no_glide = getenv("VF4_NO_SELECT_GLIDE") != nullptr;
+		uint16_t w[2], s[2], gap[8];
+		uint32_t inputs, places;
 		memcpy(w, r + 0x4AA28, 4);
-		if (w[0] == 0xA1E6 && w[1] == 0x0009) { const uint16_t to_sound = 0xA10E; ram_set(board, 0x4AA28, &to_sound, 2); }
+		memcpy(s, r + 0x4A9F8, 4);
+		memcpy(gap, r + 0x4AA30, sizeof gap);
+		memcpy(&inputs, r + 0x4AB6C, 4);
+		memcpy(&places, r + 0x4ABB4, 4);
+		bool gap_free = true;
+		for (uint16_t g : gap) gap_free = gap_free && g == 0x0009;
+		const bool as_made = s[0] == 0xD163 && s[1] == 0x6013 && (w[0] == 0xA1E6 || w[0] == 0xA10E) && w[1] == 0x0009;
+		if (as_made && !no_glide && gap_free && inputs == 0x0C049580 && places == 0x0C41FC30)
+		{
+			const uint32_t bytes_at = 0x0C000000u + FT_SELECT_FREE;
+			const uint8_t none[2] = {0, 0};
+			ram_set(board, FT_SELECT_FREE, none, 2);
+			ram_set(board, 0x4AA34, &bytes_at, 4);
+			ram_set(board, 0x4A9F8, FT_SELECT_TAIL, sizeof FT_SELECT_TAIL);
+		}
+		else if (w[0] == 0xA1E6 && w[1] == 0x0009 && s[0] == 0xD163) { const uint16_t to_sound = 0xA10E; ram_set(board, 0x4AA28, &to_sound, 2); }
+	}
+	// (Evolution's ring, the same: its cursor routine, 0x0C0488E0, for a card's player whose card is read (flags & 0x11,
+	// 0x0C04894A) makes the select's fighter the card's (0x0C24CC84), the cursor that fighter's place (0x0C04D840) and,
+	// when the place's two counters (0x0C3C6470) are both 0, those 14 (its own move sets 1: the ring's first nine fields,
+	// squeezed over the place it leaves, never shown), then tests the move itself, without the cursor's sound (issue
+	// 12: follow queued one). The card part is written again with r8 left the player's inputs (r3 for the select's
+	// fighter's place, a word saved) and, after the counters (as made: the card's fighter's place is lit when the select
+	// puts the cursor there), a player whose byte at 0x0C048A34 + player is set (follow, below) goes on into the
+	// game's own cursor code at 0x0C0489C0, as a player without a card (r10 0 still); clear, as made, the move's test
+	// moved up into the gap. VF4_NO_SELECT_GLIDE=1: as before. With vf4-online-36)
+	if (a.format == 2)
+	{
+		static const bool no_glide = getenv("VF4_NO_SELECT_GLIDE") != nullptr;
+		uint16_t gap2[7];
+		uint32_t lit[4], cursors[2];
+		memcpy(gap2, r + 0x48A32, sizeof gap2);
+		memcpy(lit, r + 0x48B14, sizeof lit);
+		memcpy(cursors, r + 0x48B04, sizeof cursors);
+		bool gap_free = true;
+		for (uint16_t g : gap2) gap_free = gap_free && g == 0x0009;
+		if (!no_glide && gap_free && memcmp(r + EVO_SELECT_CARD_AT, EVO_SELECT_MADE, sizeof EVO_SELECT_MADE) == 0 && cursors[0] == 0x0C314794 && cursors[1] == 0x0C3C6460
+			&& lit[0] == 0x0C07E640 && lit[1] == 0x0C24CC84 && lit[2] == 0x0C04D840 && lit[3] == 0x0C3C6470)
+		{
+			const uint8_t none[2] = {0, 0};
+			ram_set(board, EVO_SELECT_FREE, none, 2);
+			ram_set(board, EVO_SELECT_TAIL_AT, EVO_SELECT_TAIL, sizeof EVO_SELECT_TAIL);
+			ram_set(board, EVO_SELECT_CARD_AT, EVO_SELECT_CARD, sizeof EVO_SELECT_CARD);
+		}
 	}
 	if (a.format == 2 && !([]() -> const char * { static const char *const v = getenv("VF4_RENEW_SHOWN"); return v; }()))
 	{
@@ -2240,7 +2384,14 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 		const uint32_t was = c.held;
 		c.held = dirs;
 		uint32_t slots, cursors;
-		if (!c.follow || !a.images || mode != 2 || (r[a.entry + p] & 1) || !vf4_select_at(board, slots, cursors)) { c.repeat = 0; continue; }
+		// (the select's card part written again above, Final Tuned's and Evolution's: the game's own cursor code moves
+		// a following player's cursor, and the card's fighter is the cursor's, a field behind)
+		const bool glide = a.format == 4 ? memcmp(r + 0x4A9F8, FT_SELECT_TAIL, sizeof FT_SELECT_TAIL) == 0
+			: a.format == 2 && memcmp(r + EVO_SELECT_TAIL_AT, EVO_SELECT_TAIL, sizeof EVO_SELECT_TAIL) == 0 && memcmp(r + EVO_SELECT_CARD_AT, EVO_SELECT_CARD, sizeof EVO_SELECT_CARD) == 0;
+		const uint32_t free_at = a.format == 4 ? FT_SELECT_FREE : EVO_SELECT_FREE, before_at = a.format == 4 ? 0x41FC20u : 0x3C6460u;
+		const bool following = c.follow && a.images && mode == 2 && !(r[a.entry + p] & 1) && vf4_select_at(board, slots, cursors);
+		if (glide) { const uint8_t free = following && r[a.images + a.image * p + 2] != 0; ram_set(board, free_at + uint32_t(p), &free, 1); }
+		if (!following) { c.repeat = 0; continue; }
 		const uint8_t *img = r + a.images + a.image * p;
 		const int cells = a.columns * a.rows;
 		if (img[2] == 0 || r[cursors + p] >= cells) continue;   // (no card read: its flags 0)
@@ -2248,7 +2399,15 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 		uint32_t step = dirs & ~was;   // (pressed now; held, again after 16 fields, then each 6)
 		if (dirs && dirs == was && ++c.repeat >= 16) { step = dirs; c.repeat = 10; }
 		if (!dirs || dirs != was) c.repeat = 0;
-		for (int tries = 0; step && tries < cells; tries++)
+		if (glide)
+		{
+			// (the game moved the cursor last field: from the card's fighter's place (its cursor's place as the
+			// select began the field, 0x0C41FC20, Evolution's 0x0C3C6460) to this one. A select just begun has both as some other select
+			// left them, alike: the card's own fighter stands, and the game puts the cursor there)
+			const uint8_t before = r[before_at + p];
+			step = int(before) != slot && before < cells && (r[slots + 12u * before + 1] & 15) == (img[3] & 15) && (r[slots + 12u * slot] & 1) ? 1u : 0u;
+		}
+		for (int tries = 0; step && !glide && tries < cells; tries++)
 		{
 			int col = slot % a.columns, row = slot / a.columns;
 			if (step & NAOMI_RIGHT) col = (col + 1) % a.columns;
@@ -2320,7 +2479,15 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 				uint32_t phase;
 				memcpy(&phase, r + 0x243148, 4);
 				const uint32_t slot = BAR_SLOTS + 8u * uint32_t(p);
-				if (phase == 7 && r[0x37BA30 + 0x86Cu * uint32_t(p) + 6] == 1 && r[0x37BA30 + 0x86Cu * uint32_t(1 - p) + 6] != 1)   // (both at 1: the Ready poses, no one's entrance)
+				// (20 Dec, oneframekill: "difficult to read as it goes by so quickly"; the owner's choice: up from the
+				// player's entrance till the round starts. Once shown it's held through the rest of the phase, the other's
+				// entrance and the Ready poses. VF4_COMMENT_SHORT=1: the entrance only, as before)
+				static const bool brief = getenv("VF4_COMMENT_SHORT") != nullptr;
+				const bool entrance = r[0x37BA30 + 0x86Cu * uint32_t(p) + 6] == 1 && r[0x37BA30 + 0x86Cu * uint32_t(1 - p) + 6] != 1;   // (both at 1: the Ready poses, no one's entrance)
+				// (and both from the first entrance, the owner's second choice: player 2's is the last entrance before the
+				// round, so held alone it stayed its 2.8 s)
+				const bool either = (r[0x37BA30 + 6] == 1) != (r[0x37BA30 + 0x86Cu + 6] == 1);
+				if (phase == 7 && (brief ? entrance : either || r[slot] == uint8_t(ID[p])))
 				{
 					const uint8_t id = uint8_t(ID[p]);
 					const uint16_t hold = 2;   // (held each field while it plays; out as soon as it ends)

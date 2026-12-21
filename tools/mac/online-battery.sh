@@ -51,12 +51,17 @@ t stress-vf4-cart build/bin/vf4net --game $ROMS/vf4cart.zip --stress --frames 15
 t stress-rejoin build/bin/vf4net --game $FT --stress --rejoin 600 --frames 1500
 for s in 19 20 21 3; do t stress-stage$s env VF4_STAGE=$s build/bin/vf4net --game $FT --stress --frames 1500; done
 # a rank up in the middle of a session, on the card in both games (a tester's 17 wins in a row, 17 Dec): player 1 two wins
-# from the next rank; the same without the points (VF4NET_NO_POINTS, as before) must leave the card where it was
-rank="^the game's card, (host|guest) player 1: fighter 15 rank"
-t rankup env VF4NET_TWO_WINS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 22000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
-[ "$(grep -cE "$rank 13" "$OUT/rankup.log")" = 2 ] || { bad=1; echo "rankup: the card didn't go up a rank in both games"; }
-t rankup-before env VF4NET_NO_POINTS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 22000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
-[ "$(grep -cE "$rank 12" "$OUT/rankup-before.log")" = 2 ] || { bad=1; echo "rankup-before: the check no longer sees the old way"; }
+# from the next rank; the same without the points (VF4NET_NO_POINTS, as before) must leave the card where it was.
+# The fighter is the one player 1 won with, read from the run: a card's player moves the select's cursor by the game's
+# own code since 20 Dec, and the seed's presses take player 1 off the card's fighter after a loss. 23,000 frames: at
+# 22,000 this seed's run stops with player 2 between a game over and the next start, their card not held.
+won() { sed -nE 's/^W\/L host player 1:.* fighter ([0-9]+) \+[2-9] won.*/\1/p' "$1" | head -1; }
+t rankup env VF4NET_TWO_WINS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 23000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
+F=$(won "$OUT/rankup.log")
+[ -n "$F" ] && [ "$(grep -cE "^the game's card, (host|guest) player 1: fighter $F rank 13" "$OUT/rankup.log")" = 2 ] || { bad=1; echo "rankup: the card didn't go up a rank in both games (player 1 won with fighter ${F:-none})"; }
+t rankup-before env VF4NET_NO_POINTS=1 VF4NET_CARDS=1 build/bin/vf4net --game $FT --frames 23000 --ping 120 --jitter 12 --loss 0.02 --seed 11 --pace
+F=$(won "$OUT/rankup-before.log")
+[ -n "$F" ] && [ "$(grep -cE "^the game's card, (host|guest) player 1: fighter $F rank 12" "$OUT/rankup-before.log")" = 2 ] || { bad=1; echo "rankup-before: the check no longer sees the old way (player 1 won with fighter ${F:-none})"; }
 # (the checks themselves checked: rc2's fault put back must fail on a lived-in save)
 env VF4NET_CARDS=1 VF4NET_SAVED=1 VF4_TEST_NO_BOOT_CARDS=1 build/bin/vf4net --game $FT --frames 2500 $W --seed 8 > "$OUT/canary.log" 2>&1
 if [ $? = 0 ]; then bad=1; echo "canary: rc2's fault put back PASSED: the cards check no longer catches it"; else echo "canary: rc2's fault put back fails, as it must"; fi

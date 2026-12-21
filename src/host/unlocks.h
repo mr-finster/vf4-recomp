@@ -31,7 +31,10 @@ struct Fighter
 	// rank points: a match won against the computer 1, against a person 2; one lost at a dan rank -1 (never below the
 	// rank's start: no one's taken down a rank). From 1st dan on only matches against people count
 	int points = 0;
-	int wins = 0, losses = 0;
+	int wins = 0, losses = 0;   // (every match, the computer's too: what the points are checked against, plausible())
+	// The record: matches against people only, as the arcade's cards kept it (GitHub issue 6, the owner, 19 Dec: till
+	// then every match counted, the computer's too). What the cards, Customize and the other side online show
+	int vs_wins = 0, vs_losses = 0;
 	std::bitset<256> owned;   // (the items earned, by their number in the fighter's list)
 	naomi2::Vf4CardTitles titles;   // (Final Tuned's titles, earned in versus between two cards: vf4_patch.h)
 	int coins = 0;                  // (Final Tuned's challenge coins, 0-3: the card's, as the game left them)
@@ -68,15 +71,21 @@ inline int points_after(int points, bool won, bool vs_person, bool ranked = true
 	if (won) return points + (vs_person ? 2 : 1);
 	return rank >= FIRST_DAN ? std::max(points - 1, rank_start(rank)) : points;
 }
-// A record play could have made: a match won brings 2 rank points at most (against a person), so a rank's start
-// needs half as many wins (here in full, step for step as rank_start's: the online code has it without unlocks.cpp)
-inline bool plausible(int rank, int wins)
+// A record play could have made, as the other side online sees it (its rank and its wins against people): the kyu
+// ranks can all be the computer's (a point a win, up to 1st dan's start), and past that a match won against a person
+// brings 2 rank points at most (vf4-online-36: till then the wins were every match's, and the whole rank theirs)
+inline bool plausible(int rank, int vs_wins)
 {
-	long long start = 0;
-	for (int r = 0; r < rank && r < RANKS - 1; r++) start += r < FIRST_DAN ? 2 : 4 + 2 * (r - FIRST_DAN);
-	return rank <= 0 || start <= 2 * (long long)wins;
+	return rank <= FIRST_DAN || rank_start(rank) - rank_start(FIRST_DAN) <= 2 * (long long)vs_wins;
 }
-inline bool plausible(const Fighter &f) { return f.points <= 2 * f.wins; }
+// (and its points, where it sends them)
+inline bool plausible_points(int points, int vs_wins) { return points <= rank_start(FIRST_DAN) + 2 * (long long)vs_wins; }
+// The profile's own: 2 points a match won at most, and no more against people than in all
+inline bool plausible(const Fighter &f)
+{
+	return f.points <= 2LL * f.wins && f.vs_wins >= 0 && f.vs_losses >= 0 && f.vs_wins <= f.wins && f.vs_losses <= f.losses &&
+	       plausible_points(f.points, f.vs_wins);
+}
 std::string rank_name(int rank);   // "3rd kyu", "1st dan", "Warrior" (強者), in the language on now
 // A rank as an unlock card's badge shows it: a kyu or dan rank its number over "KYU" or "DAN" (級, 段; 1st dan 初 in
 // Japanese and Chinese), a title its name (word: true, in smaller type)

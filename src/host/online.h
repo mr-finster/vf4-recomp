@@ -51,6 +51,8 @@ struct OnlineSettings
 	// challenger's stage select. The last ones set, for the next room made
 	bool rule_side = false, rule_dural = false, rule_custom = false, rule_stage = true;
 	int rule_max = 0;
+	int rule_ping = -1;           // (the room's Max ping, ms: a new pair over it isn't played; 0 any; -1 not chosen yet: as max_ping, Random's)
+	int room_ping() const { return rule_ping < 0 ? max_ping : rule_ping; }
 	int rule_ranking = 2;   // (a room's ranking matches, Final Tuned's cards: 0 off, 1 when a win ranks someone up, 2 always (the arcade's))
 	int rule_time = 45;     // (a room's round time, seconds: 30, 45 or 60; every other online match 45)
 	bool rule_four3 = false;    // (a room's picture shape: 4:3 for both players; off, the wider of the two's)
@@ -65,7 +67,7 @@ public:
 	enum class Step { none, getting_ready, opening, waiting, finding, searching, connecting };   // (searching: a random opponent)
 	// (tip: a toast, nothing more; watching: a watched match's first picture; called: a room's line has this player next,
 	// their ready check on: the match found chime and the window flashed, nothing shown)
-	struct Notice { enum Kind { joined, ended, refused, tip, watching, called, left_room, watch_failed } kind; tr::line text; };   // (left_room: a Rooms 2 room let this player go, or closed: said over whatever's on)
+	struct Notice { enum Kind { joined, ended, refused, tip, watching, called, left_room, watch_failed } kind; tr::line text; bool too_far = false; };   // (left_room: a Rooms 2 room let this player go, or closed: said over whatever's on)
 	// The match that ended last: what ended it, who and how long, for the Online page to show after it (and offer
 	// the same again)
 	struct LastMatch
@@ -210,6 +212,10 @@ public:
 	bool room2_enter(const OnlineSettings &s, const std::string &code, tr::line &error, bool next = false);   // (next: Play next, a room as before's code joined in its line)
 	bool in_room2() const { return r2 != nullptr; }   // (a member, or becoming one: whatever it's doing, watching, in line, playing)
 	const RoomMember *room2() const { return r2.get(); }
+	double (*clock)() = nullptr;   // (poll's clock, for a session to read as it takes each packet: set by main; tests: none)
+	// (Max ping, nobody at the table to play: who's too far to, for the room's own screen and its page; "" none.
+	// with_two: to the one passed over with two at the table as well, the room's own screen while their match isn't watched)
+	std::string room2_far_line(bool with_two = false) const;
 	bool room2_member() const { return r2 && !r2->mid.empty() && r2->have_state; }
 	// Leave room (the lobby told; a match on, forfeited); keep_watching: Leave line, the room's matches still watched as anyone's
 	void room2_leave(bool keep_watching);
@@ -283,6 +289,7 @@ public:
 		int wins[2] = {}, round = 0, watchers = 0, since = 0, queue = 0;
 		bool v2 = false;   // (a Rooms 2 room: its table's two in name[], its line's length in queue, its streak)
 		int streak = 0;
+		int ping = 0;     // (a Rooms 2 room's Max ping rule, ms; 0 none)
 	};
 	const std::vector<RoomRow> &rooms_list(const OnlineSettings &s, bool again = false);
 	// A listed room's name as the lobby lists it (its own, or "<HOST>'S ROOM" if the lobby's word filter wouldn't show it)
@@ -402,6 +409,7 @@ private:
 	void begin_match(const std::string &who);    // (connected, and the ping fine if it's measured first: playing)
 	bool checking = false;              // (a random match connected, its ping measured before it begins: max_ping)
 	double check_from = 0;
+	int check_limit = 0;                // (the ping it's held to, ms: Random's max_ping, or a room's Max ping rule)
 	std::string check_who;
 	std::vector<std::pair<std::string, double>> avoid;   // (the rooms of random opponents too far, and when: the lobby keeps those apart)
 	static std::string country(const std::string &c);
@@ -536,6 +544,7 @@ private:
 	void room2_seat();
 	void room2_unseat(bool lost);
 	void room2_session_ended(const vfnet::Session::Event &e);
+	void room2_far(double ms);   // (the seat's ping, measured before its match, over the room's Max ping: no match, the lobby told)
 	void room2_decided();
 	void room2_shown();   // (the streak over the match on screen)
 	void room2_end(const std::string &why);   // (the lobby let this member go, or the room closed: why's said)
