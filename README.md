@@ -80,6 +80,25 @@ between those you have, and Game > Add a version finds more. Nothing in them is 
 
 ## Play
 
+### What you need
+
+| System | Minimum | Recommended |
+| --- | --- | --- |
+| Windows 10 or 11 (64-bit) | A 4-thread processor at about 4 GHz (a Pentium Gold), Intel UHD 610 graphics | A 6-core processor from 2018 or later, a GeForce GTX 1060 or Radeon RX 570 |
+| Linux (x86-64) | The same, with a Vulkan driver | The same, with a Vulkan driver |
+| Mac (Apple silicon) | Any M1 | Any M1 or newer |
+| Mac (Intel), macOS 11+ | A quad-core Core i5 or i7 | A 6-core Core i5 or i7 with Radeon graphics |
+| Steam Deck | Any model, Resolution 1x or 2x | Any model, Resolution 1x or 2x |
+| Linux on ARM (ARM64) | Faster than a Raspberry Pi 5, which is likely to run below full speed | An 8-core board with a Vulkan driver |
+
+**Minimum** plays at full speed most of the time at 1x, and can dip on the heaviest stages. **Recommended** is for a steady 60 at 4x. Every system needs 8 GB of memory and about 1 GB of free space with all five versions.
+
+The game leans on one or two fast processor cores more than on the graphics card, and the first Virtua Fighter 4 is the heaviest version. The graphics card needs Vulkan or Direct3D 12 (Metal on a Mac). Without them the processor draws the 3D (Display > Quality > 3D renderer: CPU), which is slower.
+
+The Windows minimum comes from players' logs. The rest are estimates, so please tell us how yours runs.
+
+### Download
+
 | System | Download |
 | --- | --- |
 | macOS 11+ (Apple silicon and Intel) | `VirtuaFighter4Recomp-mac.zip` |
