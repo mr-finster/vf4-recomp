@@ -779,7 +779,9 @@ void Online::room2_poll()
 	const bool socket_open = m.ws && m.ws->state() == vfnet::http::Socket::State::open;
 	// (no socket: asked every 10 s, the lobby's word that this member's still here; every 3 s at the table, next to play,
 	// called, or an op not seen taken: GET READY, a new seat and the line's moves seen in time. One poll on its way at most)
-	const bool near = m.pos == 0 || m.ready_you || m.ready_place() == 1 || !m.outbox.empty();
+	// (passed over while the one at the table is too far from them, or kept from them: next as soon as that one leaves)
+	const bool passed_over = m.me_ready && m.pos > 0 && (!m.far_name.empty() || !m.bar_name.empty());
+	const bool near = m.pos == 0 || m.ready_you || m.ready_place() == 1 || passed_over || !m.outbox.empty();
 	bool polling = false;
 	for (const R2Ask &a : r2_asks) if (a.op == "poll") polling = true;
 	if (!socket_open && !polling && (now >= m.poll_at || now - m.polled_at >= (near ? POLL_NEAR_MS : POLL_MS))) {

@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "Il testo piccolo sui pannelli della carta: giapponese come 
 T(D_CARD_TEXT_JA, "Giapponese (arcade)")
 T(D_CARD_TEXT_EN, "Inglese")
 T(D_FREECAM, "Telecamera libera")
-T(D_FREECAM_HELP, "Fai volare una telecamera intorno al combattimento: WASD + mouse (E/Spazio su, Q/Ctrl giù, Maiusc più veloce, R torna alla telecamera del gioco) o gli stick (LT/RT giù/su, Y torna). F4, o Back + R3 sul controller. Cambia solo l'immagine: il gioco si svolge esattamente allo stesso modo. Disattivata a ogni avvio. Ha effetto alla chiusura del menu.")
+T(D_FREECAM_HELP, "Fai volare una telecamera intorno al combattimento: WASD + mouse (E/Spazio su, Q/Ctrl giù, Maiusc più veloce, R torna) o gli stick (LT/RT giù/su, Y torna). F4, o Back + R3 sul controller. P, o Back + L3, mette in pausa offline per un'immagine. Cambia solo l'immagine. Disattivata a ogni avvio. Ha effetto alla chiusura del menu.")
 T(D_FREECAM_NOT_ONLINE, "Non mentre giochi online")
 T(FREECAM_ON_KEYS, "Telecamera libera: WASD + mouse, o gli stick. F4 per uscire")
 T(FREECAM_ON_PAD, "Telecamera libera: stick, LT/RT giù/su. Back + L3 pausa, Back + R3 per uscire")

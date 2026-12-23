@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -315,6 +316,8 @@ void stopped(const std::string &data)
 
 bool take(const std::string &data, std::string &url)
 {
+	// (tests: VF4PLAY_TEST_SLOW_LINKS_MS=N, a drive that takes that long)
+	if (static const char *const slow = getenv("VF4PLAY_TEST_SLOW_LINKS_MS"); slow) std::this_thread::sleep_for(std::chrono::milliseconds(atoi(slow)));
 	if (atol(read_file(pid_file(data)).c_str()) != own_pid()) running(data);   // (the copy links went to gone: this one's now)
 	// (another copy still the one running (this one started without a link): its link left for it)
 	if (atol(read_file(pid_file(data)).c_str()) != own_pid()) return false;
@@ -342,7 +345,11 @@ int copy_place(const std::string &data)
 		swprintf(name, sizeof name / sizeof name[0], L"Local\\VF4Recomp-copy-%016llx-%d", (unsigned long long)h, n);
 		HANDLE m = CreateMutexW(nullptr, FALSE, name);
 		if (!m) return n;   // (no mutex to be had: never a reason not to start)
-		const DWORD w = WaitForSingleObject(m, 0);
+		// (started again by itself, for another version or Reset: the one before may still be ending, 4 s at most for it.
+		// On a tester's PC (rc3's gpulog.txt) it was, and the new one was "copy 2": its log went to log.copy2.txt, and
+		// the log.txt sent was the run before's)
+		// (tests: VF4PLAY_TEST_NO_PLACE_WAIT=1, as before)
+		const DWORD w = WaitForSingleObject(m, n == 1 && getenv("VF4PLAY_RESTARTED") && !getenv("VF4PLAY_TEST_NO_PLACE_WAIT") ? 4000 : 0);
 		if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return n;   // (kept: the handle's the process's to its end)
 		CloseHandle(m);
 	}

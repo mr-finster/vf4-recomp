@@ -156,9 +156,10 @@ $(OBJ)/version.h: FORCE
 FORCE:
 $(OBJ)/src/host/online.o $(OBJ)/src/host/vf4play.o: $(OBJ)/version.h
 $(OBJ)/src/host/online.o $(OBJ)/src/host/vf4play.o: CXXFLAGS += -I$(OBJ)
+# (PLAY_LDLIBS: the player's alone: Windows' fprintf a line at a time, crash_log.cpp)
 $(BIN)/vf4play: $(call objs,$(CORE) $(REC) $(RENDER) $(HOST) $(RML_SRC)) $(SLJIT_OBJ) $(METAL_OBJ) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(ZSTD_LIBS) $(SDL_LIBS) $(FT_LIBS) $(METAL_LIBS) -lpthread -o $@
+	$(CXX) $(CXXFLAGS) $^ $(LDLIBS) $(PLAY_LDLIBS) $(ZSTD_LIBS) $(SDL_LIBS) $(FT_LIBS) $(METAL_LIBS) -lpthread -o $@
 
 # langtest (as VF1-VF3's): the strings' tables (src/host/lang): every ID in every language once, the same {places} as
 # the English, each language's letters in the menus' fonts (tools/fonts/subset.py makes the CJK ones), the settings'
@@ -221,7 +222,12 @@ $(BIN)/stretchtest: tools/stretchtest.cpp src/host/sound_stretch.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck $(BIN)/stretchtest
+# padseatstest: which player holds which pad as they come and go (src/host/pad_seats.h, VF1-VF3 Recomp's)
+$(BIN)/padseatstest: tools/padseatstest.cpp src/host/pad_seats.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck $(BIN)/stretchtest $(BIN)/padseatstest
 	$(BIN)/langtest
 	$(BIN)/datafoldertest
 	$(BIN)/unlocktest $(BIN)
@@ -231,6 +237,7 @@ test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest 
 	$(BIN)/armcheck --smc
 	$(BIN)/stretchtest > /dev/null
 	$(BIN)/stretchtest --rate > /dev/null; test $$? -eq 1
+	$(BIN)/padseatstest
 
 $(BIN)/gdinfo: $(call objs,src/naomi2/gdrom.cpp src/naomi2/romset.cpp tools/gdinfo.cpp) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)

@@ -62,6 +62,12 @@ because the online checks only asked whether the two sides agreed, not whether w
    3D's GPU code changed: GitHub's Windows machine has no graphics card, so Direct3D 12 there is WARP, under Windows'
    own Direct3D 12 runtime. gpucheck and crttest pass and the canary (rc7's shaders) fails, or no release. It takes
    its SDL3.dll from the last public release: after a new SDL, give it the new DLL first (tools/win/gpucheck.sh).
+3i. **`tools/mac/typed-color.sh ROMS OUT`**, and again with `canary`: a hair color typed in Customize and the menu
+   closed half a second later is in the fight (till rc10 it was in none). "TYPED COLOR PASSED" and the canary seeing none.
+   And **`tools/mac/pads-test.sh ROMS OUT`**: virtual pads coming and going in the game, each player's theirs.
+   And **`tools/win/restart-check.sh PACKAGE.zip ROMS OUT`** (OUT a short path) with its `canary`, under Wine: a restart
+   comes back as the first copy, its log in log.txt. And, when a menu text changed, one start with
+   `VF4PLAY_TEST_HELPS=1` and a page of the menu open: "(test) helps: ... 0 cut" in the log.
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder

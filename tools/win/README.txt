@@ -50,7 +50,7 @@ F5 resolution   F6 picture shape   F11, F or Alt+Enter full screen (in the menus
 F12 screenshot (the picture alone, into Screenshots in the data folder)   F9 frame rate in the title
 Tab (held) the game as fast as it goes (not online)   F2 the arcade's test menu   9 a service credit
 Pads: View tapped, Start + View, L3 + R3 or a touchpad click the menu; View + LB resolution,
-View + RB picture shape, View + R3 the free camera
+View + RB picture shape, View + R3 the free camera, View + L3 pause (not online)
 Free camera: F4 (or Display > Free camera) flies a camera around the fight, playing or paused:
 WASD + mouse or arrows, E/Q up/down, Shift faster, Alt slower, the wheel its speed, R back to the
 game's camera (pads: the sticks, LT/RT down/up, Y back). F4 again to leave. Only the picture

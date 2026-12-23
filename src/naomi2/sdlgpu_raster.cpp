@@ -18,6 +18,12 @@
 #include <atomic>
 #include <chrono>
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#undef near
+#undef far
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -785,7 +791,7 @@ private:
 		// takes the third vertex's colours, and the first vertex is the provoking one here)
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
-		order_translucent(sc, sorted, out_w, out_h, out_opt.scale, cull_small);   // (the vertices are in the picture's own pixels)
+		order_translucent(sc, sorted, out_w, out_h, out_opt.scale, cull_small, out_opt.threads);   // (the vertices are in the picture's own pixels)
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		for (int pass = 0; pass < 3; pass++)
@@ -1225,7 +1231,15 @@ private:
 		if (opt.async && done)
 		{
 			if (!worker.joinable())
+			{
+#ifdef _WIN32
+				// (at the drawing thread's priority: every picture goes through it on its way to the screen)
+				const int as = GetThreadPriority(GetCurrentThread());
+				worker = std::thread([this, as] { SetThreadPriority(GetCurrentThread(), as); work(); });
+#else
 				worker = std::thread([this] { work(); });
+#endif
+			}
 			{
 				std::lock_guard<std::mutex> lk(sm);
 				out_done = done;

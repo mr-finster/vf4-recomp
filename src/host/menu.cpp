@@ -1044,13 +1044,26 @@ void game_menu::end_capture()
 
 void game_menu::show_help()
 {
+	if (m_capture) return lay_help("<span class=\"key\">" + escape(m_capture_prompt) + "</span>");
+	const menu_page &p = m_stack.back();
+	lay_help(escape(m_sel < int(p.items.size()) && !p.items[m_sel].help.empty() ? p.items[m_sel].help : p.note));
+}
+
+std::string game_menu::help_fit(const std::string &h)
+{
+	if (!m->ctx || !m_open || on_screen()) return "no page of rows open";
+	lay_help(escape(h));
+	m->doc->UpdateDocument();
 	Rml::Element *note = m->doc->GetElementById("note");
-	if (m_capture) note->SetInnerRML("<span class=\"key\">" + escape(m_capture_prompt) + "</span>");
-	else {
-		const menu_page &p = m_stack.back();
-		const std::string &h = m_sel < int(p.items.size()) && !p.items[m_sel].help.empty() ? p.items[m_sel].help : p.note;
-		note->SetInnerRML(escape(h));
-	}
+	const float dp = m->ctx->GetDensityIndependentPixelRatio();
+	if (note->GetScrollHeight() <= note->GetClientHeight() + 1.5f) return "";
+	return "needs " + std::to_string(int(std::lround(note->GetScrollHeight() / dp))) + "dp of " + std::to_string(int(std::lround(note->GetClientHeight() / dp)));
+}
+
+void game_menu::lay_help(const std::string &rml)
+{
+	Rml::Element *note = m->doc->GetElementById("note");
+	note->SetInnerRML(rml);
 	// (a translation longer than its four lines: a size smaller, then another, till it fits, 14dp at the least. Not
 	// the English: its layout as it was)
 	note->RemoveProperty("font-size");

@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "Der kleine Text auf den Kartenanzeigen: Japanisch wie in de
 T(D_CARD_TEXT_JA, "Japanisch (Arcade)")
 T(D_CARD_TEXT_EN, "Englisch")
 T(D_FREECAM, "Freie Kamera")
-T(D_FREECAM_HELP, "Eine Kamera frei um den Kampf fliegen: WASD + Maus (E/Leertaste hoch, Q/Strg runter, Umschalt schneller, R zurück zur Kamera des Spiels) oder die Sticks (LT/RT runter/hoch, Y zurück). F4 oder Back + R3 am Pad. Nur das Bild ändert sich: Das Spiel läuft genau gleich. Bei jedem Start aus. Wirkt, sobald das Menü schließt.")
+T(D_FREECAM_HELP, "Eine Kamera frei um den Kampf fliegen: WASD + Maus (E/Leertaste hoch, Q/Strg runter, Umschalt schneller, R zurück) oder die Sticks (LT/RT runter/hoch, Y zurück). F4 oder Back + R3 am Pad. P oder Back + L3 hält offline für ein Bild an. Nur das Bild ändert sich. Bei jedem Start aus. Wirkt, sobald das Menü schließt.")
 T(D_FREECAM_NOT_ONLINE, "Nicht beim Online-Spielen")
 T(FREECAM_ON_KEYS, "Freie Kamera: WASD + Maus oder die Sticks. F4 zum Verlassen")
 T(FREECAM_ON_PAD, "Freie Kamera: Sticks, LT/RT runter/hoch. Back + L3 Pause, Back + R3 zum Verlassen")

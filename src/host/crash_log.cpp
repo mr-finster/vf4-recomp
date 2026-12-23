@@ -1,8 +1,53 @@
 // A crash's report in the log (crash_log.h)
 #include "crash_log.h"
 
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+
+void log_say(const char *format, ...)
+{
+	va_list a, b;
+	va_start(a, format);
+	va_copy(b, a);
+	const int n = vsnprintf(nullptr, 0, format, a);
+	va_end(a);
+	if (n > 0)
+	{
+		std::string s(size_t(n) + 1, '\0');
+		vsnprintf(s.data(), s.size(), format, b);
+		fwrite(s.data(), 1, size_t(n), stderr);
+	}
+	va_end(b);
+	// (tests, with VF4PLAY_TEST_LOG_DIRECT: a drive that keeps whoever says something waiting so long)
+	static const char *const slow = getenv("VF4PLAY_TEST_LOG_DIRECT") ? getenv("VF4PLAY_TEST_SLOW_LOG_MS") : nullptr;
+	if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(atoi(slow)));
+}
+
 #ifdef _WIN32
+// Every fprintf one write, not one a character: MinGW's comes here (tools/win/build.sh's --wrap=__mingw_vfprintf; VF1-VF3's
+// log_thread.h). A character at a time into the log's pipe, a line took 9 to 11 ms under Wine, 0.13 straight to the file
+extern "C" __attribute__((used)) int __wrap___mingw_vfprintf(FILE *f, const char *format, va_list a)
+{
+	char b[1024];
+	va_list again;
+	va_copy(again, a);
+	const int n = vsnprintf(b, sizeof b, format, a);
+	if (n > 0 && size_t(n) < sizeof b) fwrite(b, 1, size_t(n), f);
+	else if (n > 0)
+	{
+		std::string s(size_t(n) + 1, '\0');
+		vsnprintf(s.data(), s.size(), format, again);
+		fwrite(s.data(), 1, size_t(n), f);
+	}
+	va_end(again);
+	return n;
+}
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #include <csignal>
 #include <cstdio>
@@ -10,6 +55,45 @@
 #include <exception>
 
 namespace {
+int log_file = -1;            // (the log's own file: the pump's)
+HANDLE log_pipe = nullptr;    // (the end it reads)
+HANDLE log_told = nullptr;    // (set as it comes to a mark: log_drain's)
+volatile LONG log_asked = 0, log_seen = 0;   // (marks put in, and come to)
+constexpr char LOG_MARK = '\x01';
+
+DWORD WINAPI log_pump(void *)
+{
+	static char in[65536], out[65536];
+	const char *const slow = getenv("VF4PLAY_TEST_SLOW_LOG_MS");   // (tests: a drive that takes so long for each write)
+	const DWORD slow_ms = slow ? DWORD(atoi(slow)) : 0;
+	for (DWORD got = 0; ReadFile(log_pipe, in, sizeof in, &got, nullptr);)
+	{
+		int n = 0;
+		LONG marks = 0;
+		for (DWORD i = 0; i < got; i++)
+			if (in[i] == LOG_MARK) marks++;
+			else out[n++] = in[i];
+		if (n)
+		{
+			// (a drive that kept a write waiting, said: before this thread each was the game's own wait, so a tester's log
+			// shows whether their short freezes were these; issue 33)
+			const auto t0 = std::chrono::steady_clock::now();
+			if (slow_ms) Sleep(slow_ms);
+			_write(log_file, out, unsigned(n));
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			static int said = 0;
+			if (ms >= 15 && out[n - 1] == '\n' && said < 50)
+			{
+				said++;
+				char b[96];
+				const int k = snprintf(b, sizeof b, "log: the drive took %.0f ms to write the lines above (the game didn't wait)\n", ms);
+				_write(log_file, b, unsigned(k));
+			}
+		}
+		if (marks) InterlockedExchangeAdd(&log_seen, marks), SetEvent(log_told);
+	}
+	return 0;
+}
 // An address as the module it's in and the offset in it ("VirtuaFighter4.exe+0x1a2b3c")
 void where(const char *what, DWORD64 pc)
 {
@@ -59,6 +143,7 @@ LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 	}
 	fprintf(stderr, "crash: (the addresses: the build's unstripped VirtuaFighter4.exe, addr2line -f -C -e)\n");
 	fflush(stderr);
+	log_drain();
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -80,7 +165,8 @@ LONG WINAPI on_first(EXCEPTION_POINTERS *e)
 			for (int i = 0; i < 8; i++) line[44 - i] = hex[(t >> (4 * i)) & 15];
 			DWORD64 pc = e->ContextRecord->Rip;
 			for (int i = 0; i < 16; i++) line[66 - i] = hex[(pc >> (4 * i)) & 15];
-			_write(2, line, 68);
+			_write(_fileno(stderr), line, 68);
+			log_drain();
 		}
 	}
 	else if (code == 0xC0000374)   // (STATUS_HEAP_CORRUPTION)
@@ -101,6 +187,7 @@ void on_abort(int)
 	EXCEPTION_POINTERS e{&r, &c};
 	on_crash(&e);
 	fflush(stderr);
+	log_drain();
 	_exit(3);
 }
 // (an exit() that isn't the game quitting, a library's or a driver's: said, as on Linux. 14 Dec, a GitHub report on
@@ -112,6 +199,41 @@ void on_exit_unasked()
 }
 } // namespace
 
+void log_off_thread()
+{
+	if (getenv("VF4PLAY_TEST_LOG_DIRECT")) return;   // (tests: as before)
+	int ends[2];
+	const int file = _dup(_fileno(stderr));
+	if (file < 0) return;
+	if (_pipe(ends, 1 << 20, _O_BINARY | _O_NOINHERIT) != 0) { _close(file); return; }
+	log_file = file;
+	log_pipe = reinterpret_cast<HANDLE>(_get_osfhandle(ends[0]));
+	log_told = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	HANDLE t = log_told ? CreateThread(nullptr, 0, log_pump, nullptr, CREATE_SUSPENDED, nullptr) : nullptr;
+	if (!t || _dup2(ends[1], _fileno(stderr)) != 0)   // (none: the log written as before)
+	{
+		if (t) TerminateThread(t, 0), CloseHandle(t);   // (never begun)
+		_close(ends[0]), _close(ends[1]), _close(file);
+		log_pipe = nullptr;
+		return;
+	}
+	_close(ends[1]);
+	_setmode(file, _O_TEXT);   // (its line ends as Windows' own, as before)
+	ResumeThread(t);
+	CloseHandle(t);
+	atexit(log_drain);
+}
+void log_drain()
+{
+	if (!log_pipe) return;
+	const LONG mine = InterlockedIncrement(&log_asked);   // (at least as many marks come to as were put in up to this one: all said before it is in the file)
+	if (_write(_fileno(stderr), &LOG_MARK, 1) != 1) { InterlockedIncrement(&log_seen); return; }
+	for (const ULONGLONG end = GetTickCount64() + 2000; log_seen - mine < 0 && GetTickCount64() < end;)
+	{
+		ResetEvent(log_told);
+		if (log_seen - mine < 0) WaitForSingleObject(log_told, 50);
+	}
+}
 void crash_log_install()
 {
 	atexit(on_exit_unasked);
@@ -187,6 +309,10 @@ void crash_log_quit_done() { quit_done = 1; }
 #else
 void crash_log_install() {}
 void crash_log_again() {}
+#endif
+#if !defined(_WIN32)
+void log_off_thread() {}
+void log_drain() {}
 #endif
 #if !defined(__linux__) && !defined(_WIN32)
 void crash_log_quit_done() {}

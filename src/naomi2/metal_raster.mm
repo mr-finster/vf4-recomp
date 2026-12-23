@@ -662,7 +662,7 @@ private:
 		// Each is sent starting from its third vertex (flat shading takes the third vertex's colours).
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
-		order_translucent(sc, sorted, width, height, opt.scale, cull_small);
+		order_translucent(sc, sorted, width, height, opt.scale, cull_small, opt.threads);
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		float maxz = 0;

@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "カードパネルの小さな文字：アーケード通�
 T(D_CARD_TEXT_JA, "日本語 (アーケード)")
 T(D_CARD_TEXT_EN, "英語")
 T(D_FREECAM, "フリーカメラ")
-T(D_FREECAM_HELP, "カメラを自由に動かして対戦を見られます：WASD + マウス（E/Space で上、Q/Ctrl で下、Shift で高速、R でゲームのカメラに戻る）、またはスティック（LT/RT で下/上、Y で戻る）。F4、またはパッドの Back + R3。変わるのは画面だけで、ゲームはまったく同じに進みます。起動時は毎回オフ。メニューを閉じると切り替わります。")
+T(D_FREECAM_HELP, "カメラを自由に動かして対戦を見られます：WASD + マウス（E/Space で上、Q/Ctrl で下、Shift で高速、R で戻る）、またはスティック（LT/RT で下/上、Y で戻る）。F4、またはパッドの Back + R3。オフラインでは P か Back + L3 でポーズ。変わるのは画面だけ。起動時は毎回オフ。メニューを閉じると切り替わります。")
 T(D_FREECAM_NOT_ONLINE, "オンライン対戦中は不可")
 T(FREECAM_ON_KEYS, "フリーカメラ：WASD + マウス、またはスティック。F4 で終了")
 T(FREECAM_ON_PAD, "フリーカメラ：スティック、LT/RT で下/上。Back + L3 でポーズ、Back + R3 で終了")

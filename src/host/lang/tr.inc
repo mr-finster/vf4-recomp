@@ -138,7 +138,7 @@ T(D_CARD_TEXT_HELP, "Kart panellerindeki küçük yazı: atarideki gibi Japonca 
 T(D_CARD_TEXT_JA, "Japonca (salon)")
 T(D_CARD_TEXT_EN, "İngilizce")
 T(D_FREECAM, "Serbest kamera")
-T(D_FREECAM_HELP, "Dövüşün etrafında bir kamerayla uç: WASD + fare (E/Boşluk yukarı, Q/Ctrl aşağı, Shift daha hızlı, R oyunun kamerasına dön) ya da çubuklar (LT/RT aşağı/yukarı, Y geri dön). F4 ya da gamepad'de Back + R3. Yalnızca görüntü değişir: oyun tamamen aynı oynanır. Her açılışta kapalı. Menü kapanınca geçerli olur.")
+T(D_FREECAM_HELP, "Dövüşün etrafında bir kamerayla uç: WASD + fare (E/Boşluk yukarı, Q/Ctrl aşağı, Shift daha hızlı, R geri dön) ya da çubuklar (LT/RT aşağı/yukarı, Y geri dön). F4 ya da gamepad'de Back + R3. P ya da Back + L3 çevrimdışı dövüşü duraklatır. Yalnızca görüntü değişir. Her açılışta kapalı. Menü kapanınca geçerli olur.")
 T(D_FREECAM_NOT_ONLINE, "Çevrim içi oynarken olmaz")
 T(FREECAM_ON_KEYS, "Serbest kamera: WASD + fare ya da çubuklar. Çıkmak için F4")
 T(FREECAM_ON_PAD, "Serbest kamera: çubuklar, LT/RT aşağı/yukarı. Duraklatmak için Back + L3, çıkmak için Back + R3")

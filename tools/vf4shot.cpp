@@ -286,6 +286,7 @@ int main(int argc, char **argv)
 		board.cpu.rec = &rec;
 	Renderer rend;
 	rend.threads = threads;
+	if (const char *lt = getenv("VF4_LIT_THREADS")) rend.lit_threads = std::max(1, atoi(lt));   // (tests: the geometry and lighting on so many, as the host gives a small machine)
 	rend.modifier_volumes = !no_mv;
 	rend.hide_2d = getenv("VF4SHOT_NO_HUD") != nullptr;   // (Display > HUD off: the bars, timer, names and calls left out of the 3D's frames)
 	rend.hide_2d_all = rend.hide_2d && atoi(getenv("VF4SHOT_NO_HUD")) == 2;   // (=2: the big calls, Round 1, K.O., too)
@@ -1028,8 +1029,9 @@ int main(int argc, char **argv)
 						for (int k = 0; k < 4 && *q && *q != ';'; k++)
 						{
 							if (*q != '-') looks[f].rgb[k] = 0x01000000u | uint32_t(strtoul(q, nullptr, 16) & 0xFFFFFF);
-							while (*q && *q != ',' && *q != ';') q++;
+							while (*q && *q != ',' && *q != ';' && *q != ':') q++;   // (':': costume B's own after it, below; 22 Dec: it was skipped over, B dressed as A)
 							if (*q == ',') q++;
+							else if (*q == ':') break;
 						}
 					}
 					if (strncmp(q, ":B=", 3) == 0)   // (costume B's own: ":B=I0,I1,I2,I3,C0,C1,C2,C3,HAIR,EYE")

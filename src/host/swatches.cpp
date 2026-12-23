@@ -19,10 +19,11 @@ using naomi2::Vf4Look;
 
 namespace {
 // (the parts' colours as made, for own colours on textured parts: vf4_custom_made)
+// (only of what's measured: a set with just one half of it made leaves what was told of the other as it is)
 void tell_made(int key, const Set &s)
 {
-	for (int k = 0; k < 4; k++) naomi2::vf4_custom_made(key / 2, key % 2, k, s.colour[size_t(k)][0]);
-	for (int p = 0; p < 2; p++)   // (bare's and each item's measured, once each: a texture's matched by what it holds)
+	if (!s.making) for (int k = 0; k < 4; k++) naomi2::vf4_custom_made(key / 2, key % 2, k, s.colour[size_t(k)][0]);
+	for (int p = 0; p < 2 && s.hair_made; p++)   // (bare's and each item's measured, once each: a texture's matched by what it holds)
 	{
 		std::vector<naomi2::TexMask> all = s.masks[size_t(p)];
 		for (const auto &[at, m] : s.under)
@@ -30,7 +31,7 @@ void tell_made(int key, const Set &s)
 				if (std::none_of(all.begin(), all.end(), [&x](const naomi2::TexMask &k) { return k.content == x.content; })) all.push_back(x);
 		naomi2::vf4_custom_masks(key / 2, key % 2, p, std::move(all));
 	}
-	for (int p = 2; p < 6; p++) naomi2::vf4_custom_masks(key / 2, key % 2, p, s.masks[size_t(p)]);   // (the colors' parts')
+	if (!s.making) for (int p = 2; p < 6; p++) naomi2::vf4_custom_masks(key / 2, key % 2, p, s.masks[size_t(p)]);   // (the colors' parts')
 }
 } // namespace
 
@@ -65,7 +66,7 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 		if (sscanf(line, "swatches %d", &format) == 1) continue;
 		// (7's read too, and kept till each is measured again: own colors are drawn by the masks, so a match after an update
 		// had none of them till Customize had been opened on every fighter)
-		if (format != FORMAT && format != FORMAT_BEFORE) break;
+		if (format != FORMAT && format != FORMAT_BEFORE && format != FORMAT_HAIR) break;
 		if (strncmp(line, "mask ", 5) == 0)
 		{
 			int p = -1, n = 0;
@@ -146,7 +147,9 @@ Book::Book(std::string zip, std::string path, int colours, bool hair_eyes)
 		for (auto &part : s.colour) for (int v = 0; v < per; v++) ok = ok && next(part[size_t(v)]);
 		for (int32_t &v : s.hair) ok = ok && next(v);
 		for (int32_t &v : s.eyes) ok = ok && next(v);
-		s.old = format != FORMAT;
+		s.old = format == FORMAT_BEFORE;
+		s.hair_made = hair_eyes_;
+		s.partial = s.making = format == FORMAT_HAIR;   // (its colors still to come)
 		if (ok) sets_[fi * 2 + c] = s, last = fi * 2 + c, last_under = -1;
 	}
 	for (const auto &[key, s] : sets_) tell_made(key, s);
@@ -171,11 +174,12 @@ bool Book::get(int fighter, int costume, Set &out)
 		shown_ = key;
 		const auto it = sets_.find(key);
 		if (it != sets_.end() && made(key)) { out = it->second; return true; }
-		// (a partial one, its colors only, shown meanwhile: made whole if it isn't being now, say it was left)
-		if (!(busy_ && job_ == key))
+		// (a partial one, its colors or its hair and eyes only, shown meanwhile: made whole if it isn't being now, say it was left)
+		rest_ = now_ = false;     // (Customize is looked at again: the board kept)
+		if (job_ == key && job_at_ == ALL) kind_ = 0;   // (in hand: worn()'s, it's the shown one's now)
+		else
 		{
 			asked_.assign(1, key);   // (the one on the screen now alone: one passed on the way to it is made when it's looked at again)
-			rest_ = now_ = false;     // (Customize is looked at again: the board kept)
 			static const bool none = getenv("VF4PLAY_TEST_NO_SWATCHES") != nullptr;   // (tests: Customize without this board's work beside it)
 			if (none) return false;
 			if (!th_.joinable()) th_ = std::thread([this] { run(); });
@@ -211,6 +215,28 @@ bool Book::want_under(int fighter, int costume, const Vf4Look &look)
 	}
 	if (asked) cv_.notify_all();
 	return all;
+}
+
+void Book::hair_first(int fighter, int costume, bool yes)
+{
+	static const bool colours_first = getenv("VF4PLAY_TEST_COLORS_FIRST") != nullptr;   // (tests: with everything else, as before 20 Dec)
+	std::lock_guard<std::mutex> g(m_);
+	own_hair_ = yes && hair_eyes_ && !colours_first ? fighter * 2 + (costume & 1) : -1;
+}
+
+void Book::worn(std::vector<std::pair<int, int>> needs, bool spare)
+{
+	{
+		std::lock_guard<std::mutex> g(m_);
+		static const bool none = getenv("VF4PLAY_TEST_NO_KEEP") != nullptr;   // (tests: as before 20 Dec, dropped as Customize closes)
+		worn_ = std::move(needs);
+		if (none) worn_.clear();
+		// (the first VF4 has no hair or eye colors to measure, nor items' masks)
+		if (!hair_eyes_) worn_.erase(std::remove_if(worn_.begin(), worn_.end(), [](const auto &n) { return n.second != ALL; }), worn_.end());
+		spare_ = spare;
+		if (spare_ && next_worn().first >= 0 && !th_.joinable()) th_ = std::thread([this] { run(); });
+	}
+	cv_.notify_all();
 }
 
 void Book::background(std::vector<int> keys, std::vector<std::pair<int, int>> unders)
@@ -260,36 +286,59 @@ bool Book::made(int key) const
 	return it != sets_.end() && !it->second.partial && !it->second.old;
 }
 
-void Book::rest(bool now, const std::vector<std::pair<int, int>> &worn)
+bool Book::hair_known(int key) const
+{
+	const auto it = sets_.find(key);
+	return !hair_eyes_ || (it != sets_.end() && it->second.hair_made);
+}
+
+bool Book::known(int key, int at) const
+{
+	if (at == HAIR) return hair_known(key);
+	const auto it = sets_.find(key);
+	if (it == sets_.end()) return false;
+	return at == ALL ? !it->second.making : it->second.under.count(at) != 0;   // (ALL: its colors there, a format 7 file's too)
+}
+
+bool Book::wants_hair(int key) const { return key >= 0 && own_hair_ == key && !hair_known(key); }
+
+bool Book::needed(int key, int at) const
+{
+	return spare_ && std::find(worn_.begin(), worn_.end(), std::make_pair(key, at)) != worn_.end();
+}
+
+std::pair<int, int> Book::next_worn() const
+{
+	for (auto [key, at] : worn_)
+	{
+		if (at >= 0 && !hair_known(key)) at = HAIR;   // (an item's masks are told apart from the fighter's own)
+		if (!known(key, at) && std::find(failed_.begin(), failed_.end(), std::make_pair(key, at)) == failed_.end()) return {key, at};
+	}
+	return {-1, ALL};
+}
+
+void Book::rest(bool now)
 {
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (!th_.joinable() || (rest_ && (now_ || !now))) return;
 		rest_ = true;
-		// (now: a match is starting. What was asked for is dropped too, the piece in hand left: asked again when
-		// Customize is next shown. But for the masks of items worn, 20 Dec: a hairstyle put on with a hair color of
-		// the player's own and Customize left before its mask was made, a few seconds, fought in the game's color
-		// till the color was picked again. Those are finished first, then the board let go)
-		if (now)
-		{
-			now_ = true, asked_.clear(), later_.clear(), later_under_.clear();
-			keep_ = worn;
-			asked_under_.erase(std::remove_if(asked_under_.begin(), asked_under_.end(), [this](const Under &u) { return !kept(u.key, u.at) || !made(u.key); }), asked_under_.end());
-			if (!asked_under_.empty() || (busy_ && kept(job_, job_at_)))
-				fprintf(stderr, "swatches: %d worn item mask(s) finished before the board's let go\n", int(asked_under_.size()) + (busy_ && kept(job_, job_at_) ? 1 : 0));
-		}
+		// (now: Customize closed or a match starting. What was asked for is dropped too, the piece in hand left: asked
+		// again when Customize is next shown. What a look worn needs of it isn't lost: worn()'s)
+		if (now) now_ = true, asked_.clear(), asked_under_.clear(), later_.clear(), later_under_.clear(), own_hair_ = -1;
 	}
 	cv_.notify_all();
 }
 
-bool Book::kept(int key, int at) const
-{
-	return at >= 0 && std::find(keep_.begin(), keep_.end(), std::make_pair(key, at)) != keep_.end();
-}
-
 bool Book::urgent() const
 {
-	if (now_) return !kept(job_, job_at_);   // (rest(true), a match starting: whatever's in hand left, but a worn item's mask)
+	if (kind_ == 3) return !spare_ || !asked_.empty() || !asked_under_.empty();   // (worn()'s: a match, or Customize open again)
+	// (rest(true): whatever's in hand left, but what a look worn needs of it; its colors for its hair, if that's needed too)
+	if (now_ && job_at_ == ALL && !job_hair_ && needed(job_, HAIR) && !hair_known(job_)) return true;
+	if (now_) return !(needed(job_, job_at_) || (job_hair_ && needed(job_, HAIR)));
+	// (the shown fighter's colors in hand, and a hair or eye color of the player's own picked since: that first, a few
+	// seconds. Waited for, it showed when all the colors were made, 20 s, and in no fight if Customize was left before)
+	if (job_ == shown_ && job_at_ == ALL && !job_hair_ && wants_hair(job_)) return true;
 	if (kind_ < 2 && job_ == shown_) return false;   // (the shown fighter's: never left)
 	const bool shown_work = (shown_ >= 0 && !made(shown_) && std::find(asked_.begin(), asked_.end(), shown_) != asked_.end()) ||
 	                        std::any_of(asked_under_.begin(), asked_under_.end(), [this](const Under &u) { return u.key == shown_; });
@@ -307,16 +356,19 @@ void Book::save()
 	FILE *f = fopen(tmp.c_str(), "w");
 	if (!f) return;
 	auto put = [f](int32_t v) { if (v < 0) fprintf(f, " -"); else fprintf(f, " %06X", unsigned(v)); };
-	for (const bool old : {false, true})   // (those still as format 7 had them, under its own number, last)
+	// (those still as format 7 had them under its own number after the rest, and last those with only their hair and eyes
+	// measured, none of their colors: 22 Dec, so an own hair color isn't lost with the program closed before the colors)
+	auto section = [](const Set &s) { return s.partial ? s.hair_made && s.making ? FORMAT_HAIR : 0 : s.old ? FORMAT_BEFORE : FORMAT; };
+	for (const int form : {FORMAT, FORMAT_BEFORE, FORMAT_HAIR})
 	{
-	if (old && std::none_of(all.begin(), all.end(), [](const auto &a) { return a.second.old; })) break;
-	fprintf(f, "swatches %d\n", old ? FORMAT_BEFORE : FORMAT);
+	if (form != FORMAT && std::none_of(all.begin(), all.end(), [&](const auto &a) { return section(a.second) == form; })) continue;
+	fprintf(f, "swatches %d\n", form);
 	if (colours_ != 16) fprintf(f, "colours %d\n", colours_);
 	for (const auto &[key, s] : all)
 	{
-		if (s.partial || s.old != old) continue;
+		if (section(s) != form) continue;
 		fprintf(f, "%d %d", key / 2, key % 2);
-		for (const auto &part : s.colour) for (int v = 0; v < colours_; v++) put(part[size_t(v)]);
+		for (const auto &part : s.colour) for (int v = 0; v < colours_; v++) put(form == FORMAT_HAIR ? -1 : part[size_t(v)]);
 		for (int32_t v : s.hair) put(v);
 		for (int32_t v : s.eyes) put(v);
 		fprintf(f, "\n");
@@ -369,59 +421,62 @@ void Book::run()
 	vf4preview::background_priority();
 	for (;;)
 	{
-		int key = -1, at = -1;   // (at: an item's masks, Set::under; -1 the swatches)
+		int key = -1, at = ALL;   // (at: ALL the swatches, HAIR the hair and eyes alone, else an item's masks, Set::under)
 		std::unique_ptr<vf4preview::Preview> resting;   // (the board being let go: ended outside the lock)
+		bool beside = false;     // (beside the game: gently)
 		{
 			std::unique_lock<std::mutex> g(m_);
 			if (pv_) pv_->hold(true);   // (nothing to do: no work on its board)
 			// (with a board and nothing to do: IDLE_S, then it's let go as rest() would. A board is a whole machine,
 			// about 1.5 GB with its kept states and code, and once a fighter's swatches are in the file it has nothing
 			// to make: it stood by for as long as Customize was open, 13 Dec. Asked again, it boots again)
-			const auto busy = [this] { return quit_ || !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (warm_ && !pv_) || (rest_ && pv_); };
+			const auto work = [this] { return !asked_.empty() || !asked_under_.empty() || !later_.empty() || !later_under_.empty() || (spare_ && next_worn().first >= 0); };
+			const auto busy = [&] { return quit_ || work() || (warm_ && !pv_) || (rest_ && pv_); };
 			static const int IDLE_S = getenv("VF4PLAY_TEST_SWATCH_IDLE_S") ? atoi(getenv("VF4PLAY_TEST_SWATCH_IDLE_S")) : 4;
 			static const bool kept = getenv("VF4PLAY_NO_REST") != nullptr;   // (the boards kept, as before 12 Dec: the memory check's canary)
 			if (!pv_ || kept) cv_.wait(g, busy);
 			else if (!cv_.wait_for(g, std::chrono::seconds(IDLE_S), busy)) rest_ = true, idle_ = true;
 			if (quit_) return;
 			// (rest(): the board let go, once what was asked for before it is done; anything asked for since keeps it)
-			if (rest_ && asked_.empty() && asked_under_.empty() && later_.empty() && later_under_.empty()) rest_ = now_ = false, resting = std::move(pv_), warm_ = false;
-			// what's next: the shown fighter's swatches, then its item masks (the look on the screen); then the others
-			// asked for (fighters passed on the way to it), newest first; then the background's
+			if (rest_ && !work()) rest_ = now_ = false, resting = std::move(pv_), warm_ = false;
+			// what's next: the shown fighter's (the look on the screen), its hair and eyes and then its items' first if it has
+			// a hair or eye color of the player's own, its swatches, its item masks; then the others asked for (fighters
+			// passed on the way to it), newest first; then the background's; then what the looks worn need
 			auto under_of = [](std::deque<Under> &q, const std::function<bool(const Under &)> &f) {
 				return std::find_if(q.begin(), q.end(), f);
 			};
-			const auto mine = under_of(asked_under_, [this](const Under &u) { return u.key == shown_ && made(u.key); });
-			if (const auto q = std::find(asked_.begin(), asked_.end(), shown_); q != asked_.end() && !made(shown_))
-				key = shown_, kind_ = 0, asked_.erase(q);
-			else if (mine != asked_under_.end())
+			const auto mine = under_of(asked_under_, [this](const Under &u) { return u.key == shown_ && (u.at == HAIR || hair_known(u.key)); });
+			const auto q = std::find(asked_.begin(), asked_.end(), shown_);
+			// (an item's masks, the fighter's own hair and eyes before them: they're told apart from those)
+			auto take = [&](std::deque<Under> &from) {
+				const Under u = from.front();
+				key = u.key, at = u.at == HAIR || hair_known(u.key) ? u.at : HAIR;
+				if (at == u.at) from.pop_front();   // (else it waits its turn)
+			};
+			if (q != asked_.end() && wants_hair(shown_))
+				key = shown_, at = HAIR, kind_ = 0;   // (its colors after: still asked for)
+			else if (mine != asked_under_.end() && (own_hair_ == shown_ || q == asked_.end() || made(shown_)))
 				key = mine->key, at = mine->at, kind_ = 0, asked_under_.erase(mine);
+			else if (q != asked_.end() && !made(shown_))
+				key = shown_, kind_ = 0, asked_.erase(q);
 			else if (!asked_.empty())
 			{
 				key = asked_.front(), kind_ = key == shown_ ? 0 : 1;
 				asked_.pop_front();
 			}
-			else if (!asked_under_.empty())
-			{
-				// (the swatches first: an item's masks go with them, and wait their turn)
-				const Under u = asked_under_.front();
-				key = u.key, kind_ = u.key == shown_ ? 0 : 1;   // (likewise)
-				if (made(u.key)) at = u.at, asked_under_.pop_front();
-			}
-			else if (!later_under_.empty())
-			{
-				const Under u = later_under_.front();
-				key = u.key, kind_ = 2;   // (its swatches first, if they aren't made: the item's masks wait, kept)
-				if (made(u.key)) at = u.at, later_under_.pop_front();
-			}
+			else if (!asked_under_.empty()) take(asked_under_), kind_ = key == shown_ ? 0 : 1;   // (likewise)
+			else if (!later_under_.empty()) take(later_under_), kind_ = 2;
 			else if (!later_.empty())
 			{
 				key = later_.front(), kind_ = 2;
 				later_.pop_front();
 			}
-			if (key >= 0 && at < 0 && made(key)) continue;
-			if (key >= 0 && at >= 0 && made(key) && sets_[key].under.count(at)) continue;
-			left_ = false;
+			else if (spare_ && !resting)
+				if (const auto next = next_worn(); next.first >= 0) key = next.first, at = next.second, kind_ = 3, rest_ = true;   // (the board let go after them)
+			if (key >= 0 && (at == ALL ? made(key) : known(key, at))) continue;
+			left_ = job_hair_ = false;
 			job_ = key, job_at_ = at;
+			beside = kind_ == 3 || now_;
 		}
 		if (resting)
 		{
@@ -436,6 +491,7 @@ void Book::run()
 		{
 			fprintf(stderr, "swatches: a board started\n");
 			auto pv = std::make_unique<vf4preview::Preview>();
+			pv->gently(beside);
 			pv->unpaced = true;
 			pv->scale = 1;   // (640 x 480: enough to average a part's pixels)
 			std::string err;
@@ -451,35 +507,56 @@ void Book::run()
 		busy_ = true;
 		Set s;
 		Vf4Look with;
-		if (at >= 0)
+		bool colours = false, hair = true, had_colours = false;   // (what there is to measure of it)
 		{
 			std::lock_guard<std::mutex> g(m_);
-			s.masks = sets_[key].masks;   // (bare's: an item's own are the ones besides)
-			with.item[size_t(at / 256)] = uint8_t(at % 256);
+			const auto it = sets_.find(key);
+			if (at >= 0)
+			{
+				s.masks = it->second.masks;   // (bare's: an item's own are the ones besides)
+				with.item[size_t(at / 256)] = uint8_t(at % 256);
+			}
+			else
+			{
+				if (it != sets_.end()) s = it->second;   // (what's known of it stays)
+				had_colours = it != sets_.end() && !s.making;
+				colours = at == ALL && (!had_colours || s.old);
+				hair = hair_eyes_ && !s.hair_made;
+			}
 		}
-		const bool ok = make(key / 2, key % 2, s, at >= 0 ? &with : nullptr, hair_first_);
+		const bool ok = make(key / 2, key % 2, s, at >= 0 ? &with : nullptr, colours, hair);
 		busy_ = false;
 		if (!ok)
 		{
 			std::lock_guard<std::mutex> g(m_);
-			if (left_ && now_) {}   // (left for a match: dropped)
+			job_ = -1;
+			if (left_ && (now_ || kind_ == 3)) {}   // (left for a match, or Customize closed or open again: dropped. What a look worn needs of it is taken up again)
 			else if (left_)   // (left for something asked for: its turn again later, where it was)
 			{
-				if (kind_ == 2) { if (stopped_) {} else if (at >= 0) later_under_.push_front({key, at}); else later_.push_front(key); }   // (stopped: dropped)
-				else if (at >= 0) asked_under_.push_back({key, at});
+				if (kind_ == 2) { if (stopped_) {} else if (at != ALL) later_under_.push_front({key, at}); else later_.push_front(key); }   // (stopped: dropped)
+				else if (at != ALL) asked_under_.push_back({key, at});
 				else asked_.push_back(key);
 			}
 			else   // (failed: its item masks, waiting on it, not tried again and again)
+			{
+				failed_.push_back({key, at});
+				if (at == HAIR && own_hair_ == key) own_hair_ = -1;
 				for (auto *q : {&asked_under_, &later_under_})
 					q->erase(std::remove_if(q->begin(), q->end(), [key](const Under &u) { return u.key == key; }), q->end());
+			}
 			continue;
 		}
-		fprintf(stderr, "swatches: fighter %d costume %d%s made in %.1f s\n", key / 2, key % 2,
-		        at >= 0 ? (" (item " + std::to_string(at % 256) + (at / 256 ? " on the face" : " on the head") + ")").c_str() : "",
-		        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 		{
 			std::lock_guard<std::mutex> g(m_);
-			if (at < 0) sets_[key] = s;
+			job_ = -1;
+			beside = kind_ == 3 || now_;
+			if (at < 0)
+			{
+				s.hair_made = hair_eyes_;
+				s.old = s.old && !colours;
+				s.partial = s.making = at == HAIR && !had_colours;   // (its hair and eyes alone: its colors still to come)
+				sets_[key] = s;
+			}
 			else
 			{
 				Set &kept = sets_[key];
@@ -493,30 +570,35 @@ void Book::run()
 				s = kept;
 			}
 		}
+		fprintf(stderr, "swatches: fighter %d costume %d%s made in %.1f s%s\n", key / 2, key % 2,
+		        at >= 0 ? (" (item " + std::to_string(at % 256) + (at / 256 ? " on the face" : " on the head") + ")").c_str() : at == HAIR ? "'s hair and eyes" : "",
+		        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), beside ? ", beside the game" : "");
 		tell_made(key, s);
 		save();
 		done_++;
 	}
 }
 
-bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool hair_first)
+bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool colours, bool hair)
 {
 	using clk = std::chrono::steady_clock;
 	const auto begun = clk::now();
 	int w = 0, h = 0;
+	bool gently = false;
 	// a look's first picture (the same moment of the stance for every look, so only what the look changes differs)
 	auto shot = [&](const Vf4Look &l, std::vector<uint32_t> &px) {
 		const uint64_t gen = pv_->want(fighter, costume, l);
 		static const bool log = getenv("VF4PLAY_TEST_LOG") != nullptr;
 		const auto t0 = clk::now();
-		const auto give_up = clk::now() + std::chrono::seconds(40);
 		for (;;)
 		{
 			{
 				std::lock_guard<std::mutex> g(m_);
 				if (quit_) return false;
 				if (urgent()) { left_ = true; return false; }   // (asked for meanwhile: that first, this later)
+				gently = now_ || kind_ == 3;
 			}
+			pv_->gently(gently);   // (beside the game: most of the time left to it)
 			if (pv_->first_picture_of(gen, px, w, h))
 			{
 				// (tests: VF4PLAY_TEST_SWATCH_DUMP=folder: each look's picture, by its colours, hair and eyes)
@@ -530,7 +612,8 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 				if (log) fprintf(stderr, "(test) swatches: a look's picture in %.0f ms\n", std::chrono::duration<double, std::milli>(clk::now() - t0).count());
 				return true;
 			}
-			if (pv_->state() == vf4preview::Preview::State::failed || clk::now() > give_up) return false;
+			// (beside the game it has a third of the time, and the first picture has the board's boot before it)
+			if (pv_->state() == vf4preview::Preview::State::failed || clk::now() - t0 > std::chrono::seconds(gently ? 150 : 40)) return false;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	};
@@ -555,7 +638,8 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 		pv_->untap();
 		// (15 of them, a quarter of a second at the game's pace, which this board isn't held to; no longer than that)
 		const uint32_t from = pv_->fields();
-		for (const auto until = clk::now() + std::chrono::milliseconds(250); pv_->fields() - from < 16 && clk::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		// (beside the game it's held to a third of the time: as many fields, so longer)
+		for (const auto until = clk::now() + std::chrono::milliseconds(gently ? 1500 : 250); pv_->fields() - from < 16 && clk::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		std::unordered_map<uint64_t, naomi2::TappedTex> by;   // (by content: each load puts them where it likes)
 		for (auto &kv : pv_->tapped()) by[kv.second.content] = kv.second;
 		return by;
@@ -563,18 +647,28 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 	std::vector<uint32_t> bare, px;
 	const Vf4Look base = under ? *under : Vf4Look{};   // (the look each value's drawn on)
 	std::unordered_map<uint64_t, naomi2::TappedTex> bare_tex;
-	if (!under)
+	std::vector<uint32_t> at_eight;   // (every part at value 8, or the last there is)
+	const int EIGHT = std::min(8, colours_ - 1);
+	if (colours)
 	{
+		// (every part at once first: one of the pictures wanted below, and the preview learns from it by when all four
+		// parts' colours are made, so every one after is the short way, 0.15 s and not 0.33. And before the plain look:
+		// after this fighter's hair and eyes that's what is shown already, and asked for again its picture would come
+		// back as it is, five times as fine and from in front)
+		Vf4Look l;
+		for (auto &c : l.colour) c = uint8_t(EIGHT);
+		if (!shot(l, at_eight)) return false;
 		pv_->tap(true);
 		const bool ok = shot(Vf4Look{}, bare);
 		if (ok) bare_tex = drawn();
 		pv_->tap(false);
 		if (!ok) return false;
 	}
-	// (the colors: a fighter's own run only, an item's masks have the bare look's. Called below, after the hair and
-	// eyes when a look with a hair or eye color of the player's own waits on them, else before)
+	// (the colors: a fighter's own run only, an item's masks have the bare look's)
 	auto colours_part = [&]() -> bool
 	{
+		for (auto &p : out.colour) p.fill(-1);   // (an older file's, or those a run left so far)
+		for (int k = 0; k < 4; k++) out.masks[size_t(2 + k)].clear();
 		// each color's part: the pixels that change with it alone (a pixel two change: the one that changes it most)
 		std::vector<uint8_t> part(bare.size(), 255);
 		std::vector<int> best(bare.size(), CHANGED);
@@ -582,16 +676,15 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 		// in the same place, for each value; value 8 shifts them all, or failing that value 3)
 		// (value 8's picture kept: the part's pixels, below, come from it too)
 		std::array<std::vector<uint32_t>, 4> eight;
-		// (and first of all every part at once: one of the pictures wanted below, and the preview learns from it by when
-		// all four parts' colours are made, so every one after is the short way, 0.15 s and not 0.33)
 		std::vector<std::vector<uint32_t>> values(static_cast<size_t>(colours_));
+		if (at_eight.size() != bare.size()) return false;
+		values[size_t(EIGHT)] = std::move(at_eight);
 		auto all_parts = [&](int v) {
 			if (!values[size_t(v)].empty()) return true;
 			Vf4Look l;
 			for (auto &c : l.colour) c = uint8_t(v);
 			return shot(l, values[size_t(v)]) && values[size_t(v)].size() == bare.size();
 		};
-		if (!all_parts(std::min(8, colours_ - 1))) return false;
 		pv_->tap(true);
 		for (int k = 0; k < 4; k++)
 			for (const int v : {8, 3})
@@ -663,7 +756,8 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 			Set so_far;
 			colours_of(so_far);
 			so_far.partial = so_far.making = true;
-			so_far.hair = out.hair, so_far.eyes = out.eyes, so_far.masks[0] = out.masks[0], so_far.masks[1] = out.masks[1];   // (made first: kept)
+			so_far.hair = out.hair, so_far.eyes = out.eyes, so_far.masks[0] = out.masks[0], so_far.masks[1] = out.masks[1];   // (measured before them: kept)
+			so_far.hair_made = out.hair_made, so_far.under = out.under;
 			std::lock_guard<std::mutex> g(m_);
 			const auto it = sets_.find(fighter * 2 + costume);
 			if (it != sets_.end() && (!it->second.partial || !it->second.making)) continue;   // (one made, or one with all its colors: never one with fewer)
@@ -962,7 +1056,6 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 		for (int v = 0; v < count; v++) dest[size_t(v)] = mean(pics[size_t(v)], mask, 1, 12);
 		return true;
 	};
-	if (!hair_eyes_) return under || colours_part();   // (none on the first VF4: left -1)
 	// (each from in front, else from either side, the first that sees them change: a fighter's eyes show best from one
 	// side or another, under a fringe or a headband)
 	auto seen = [](const auto &a) { for (int32_t v : a) if (v >= 0) return true; return false; };
@@ -992,50 +1085,26 @@ bool Book::make(int fighter, int costume, Set &out, const Vf4Look *under, bool h
 		pv_->camera(70, 2.8f, 0);
 		return ok;
 	};
-	if (under) return hair_part();
-	bool old = false;
+	// (a look with a hair or eye color of the player's own has its fighter's hair and eyes measured before this, a job of
+	// their own (HAIR): the owner, 20 Dec, such a color on a fighter never opened before showed only when everything was
+	// made, 20 s, the colors 16 of them and the hair and eyes the last 4)
+	if (colours)
 	{
-		std::lock_guard<std::mutex> g(m_);
-		const auto it = sets_.find(fighter * 2 + costume);
-		old = it != sets_.end() && it->second.old;
-	}
-	// (20 Dec, the owner: a hair color of his own on a fighter never opened before showed only when everything was
-	// made, 20 s, the colors 16 of them and the hair and eyes the last 4. With such a look waiting, those first: their
-	// masks told at once, the colors' chips filling after as ever. VF4PLAY_TEST_COLORS_FIRST=1: as before)
-	static const bool colours_first = getenv("VF4PLAY_TEST_COLORS_FIRST") != nullptr;
-	if (hair_first && !old && !colours_first)
-	{
-		if (!hair_part()) return false;
+		if (!colours_part()) return false;
+		if (!hair) return true;   // (none on the first VF4, or measured already)
+		out.partial = true, out.making = out.old = false;
 		{
 			std::lock_guard<std::mutex> g(m_);
-			Set p;
-			p.hair = out.hair, p.eyes = out.eyes, p.masks[0] = out.masks[0], p.masks[1] = out.masks[1];
-			p.partial = p.making = true;
-			sets_[fighter * 2 + costume] = std::move(p);
-		}
-		tell_made(fighter * 2 + costume, out);
-		done_++;
-		fprintf(stderr, "swatches: fighter %d costume %d's hair and eyes in %.1f s, its colors to come\n", fighter, costume, std::chrono::duration<double>(clk::now() - begun).count());
-		return colours_part();
-	}
-	if (!colours_part()) return false;
-	{
-		{
-			std::lock_guard<std::mutex> g(m_);
-			Set &p = sets_[fighter * 2 + costume];
-			if (p.old)   // (a format 7 one: its hair and eyes are right, and its items' masks)
-			{
-				out.hair = p.hair, out.eyes = p.eyes, out.under = std::move(p.under);
-				for (size_t i = 0; i < 2; i++) out.masks[i] = std::move(p.masks[i]);
-				p = out;
-				return true;
-			}
-			p = out;
-			p.partial = true;
+			sets_[fighter * 2 + costume] = out;
 		}
 		tell_made(fighter * 2 + costume, out);
 		done_++;
 		fprintf(stderr, "swatches: fighter %d costume %d's colors in %.1f s, its hair and eyes to come\n", fighter, costume, std::chrono::duration<double>(clk::now() - begun).count());
+	}
+	if (!under)
+	{
+		std::lock_guard<std::mutex> g(m_);
+		job_hair_ = true;
 	}
 	return hair_part();
 }

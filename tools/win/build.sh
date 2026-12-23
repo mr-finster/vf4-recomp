@@ -120,7 +120,7 @@ make -j$N CXX=${WIN_CXX:-$T-g++} OBJ=build/win/obj BIN=build/win/bin PROFDATA=no
 	SDL_CFLAGS="-I$D/sdl/include" SDL_LIBS="$D/sdl/lib/libSDL3.dll.a" \
 	FT_CFLAGS="-I$D/ft/include/freetype2" FT_LIBS="$D/ft/lib/libfreetype.a" \
 	ZSTD_CFLAGS="-I$D/zstd/include -I$D/zlib/include" ZSTD_LIBS="$D/zstd/lib/libzstd.a" \
-	$TARGETS
+	PLAY_LDLIBS="-Wl,--wrap=__mingw_vfprintf" $TARGETS
 
 # the package
 P=$D/VirtuaFighter4

@@ -8,7 +8,7 @@ scales up to 6x, widescreen and ultrawide, smooth motion up to 120 pictures a se
 and ranks, and rollback online play.</b></p>
 
 <p align="center">
-  <a href="https://github.com/mr-finster/vf4-recomp/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/mr-finster/vf4-recomp?label=release&include_prereleases"></a>
+  <a href="https://github.com/mr-finster/vf4-recomp/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/mr-finster/vf4-recomp?label=release"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%2F%20Steam%20Deck-informational">
 </p>
@@ -53,7 +53,7 @@ It is the fourth of a family: [Virtua Fighter Recomp](https://github.com/mr-fins
 | --- | --- |
 | The SH-4 program, recompiled to native code | Working: identical to the interpreter on every field checked |
 | Board, Elan, PowerVR2 (CPU renderer) | Working: the pictures match the reference's |
-| The 3D on the GPU (Display > Renderer: Auto, GPU or CPU) | Working on Metal (a Mac) and Vulkan (Windows and Linux), checked against the CPU's picture |
+| The 3D on the GPU (Display > Renderer: Auto, GPU or CPU) | Working on Metal (a Mac), Vulkan (Windows and Linux) and Direct3D 12 (Windows), checked against the CPU's picture |
 | Sound (ARM7, AICA, its DSP) | Working, with music and effects at their own volumes |
 | All five versions, cart and GD-ROM | Working (see [Versions](#versions)) |
 | Render scale up to 6x, antialiasing, widescreen and ultrawide, smooth motion | Working. Widescreen: the fights see more to the sides, and the game's 2D screens are filled out to the edges |
@@ -62,7 +62,7 @@ It is the fourth of a family: [Virtua Fighter Recomp](https://github.com/mr-fins
 | Online play | Working: rollback netplay, room codes, Quick match and Rooms with a line that watches (see [Online play](#online-play)) |
 | macOS, Windows, Linux / Steam Deck | macOS (Apple silicon and Intel, universal) tested most; Windows and Linux built and checked, real hardware testing ongoing |
 
-**This is a beta.** Please report anything that looks or plays differently from the arcade in
+Please report anything that looks or plays differently from the arcade in
 [Issues](https://github.com/mr-finster/vf4-recomp/issues), with the `log.txt` from the game's data folder.
 
 ## Versions
@@ -137,7 +137,7 @@ Change them in the menu (<kbd>Esc</kbd>, or View / Back on a pad).
 | <kbd>F4</kbd> | Free camera |
 
 Gamepads: d-pad or left stick, X guard, A punch, B kick, LT guard + punch, RB punch + kick, LB guard + kick, RT all
-three, Start. The first pad is player 1, the second player 2. Arcade sticks the game doesn't know get a fighting
+three, Start. View (Back) opens the menu, View + L3 pauses and View + R3 is the free camera. The first pad is player 1, the second player 2. Arcade sticks the game doesn't know get a fighting
 stick's layout, and Controls > Set up buttons sets any stick or pad by pressing each button in turn. A
 `gamecontrollerdb.txt` in the data folder is read too.
 
@@ -213,7 +213,7 @@ files; it tells you if not.
 - **Quick match** finds an opponent on the same version, the nearest first.
 - **Create room** gives a code to share, and **Enter code** joins one. The winner stays on, the others wait in line
   and watch the match, and the room's creator sets its rules (Dural, stage select, whether the winner may change
-  fighter, round time, the picture in 4:3 for both players).
+  fighter, round time, a limit on the ping, the picture in 4:3 for both players).
 - **Play by address** (Online > More) works without the lobby: on the same network, or over a VPN such as Tailscale.
 - Matches play the host's arcade settings, with 45-second rounds (or the room's round time). Each player's look,
   rank and card go with them.

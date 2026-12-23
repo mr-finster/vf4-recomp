@@ -808,8 +808,8 @@ menu_page page(Host &h)
 			swatches::Set sw;
 			bool have = h.swatch && h.swatch(f, costume, sw);
 			auto hex = [](int32_t c) { char b[8]; snprintf(b, sizeof b, "%06X", unsigned(c) & 0xFFFFFF); return std::string(b); };
-			auto row = [&](const std::string &label, int first, int count, bool wide, const int32_t *colours, int part = -1) {
-				bool any = !have || sw.making;
+			auto row = [&](const std::string &label, int first, int count, bool wide, const int32_t *colours, int part, bool so_far) {
+				bool any = !have || so_far;   // (so_far: not all measured yet, one with none isn't one with no effect)
 				for (int v = 0; have && v < count; v++) any = any || colours[v] >= 0;
 				r += "<div class=\"cu-chiprow" + std::string(wide ? " wide" : "") + (count > 16 ? " many" : "") + (any ? "" : " unused") + "\"><div class=\"cu-chiplabel\"><div class=\"cu-chipname\">" + E(label) + "</div>";
 				if (!any) r += "<div class=\"cu-unused\">" + E(tr::CU_NO_EFFECT) + "</div>";
@@ -830,12 +830,17 @@ menu_page page(Host &h)
 				}
 				r += "</div></div>";
 			};
-			if (cat == C_COLOURS)
-				for (int k = 0; k < 4; k++) row(tr::fill(tr::CU_COLOUR, {{"n", std::to_string(k + 1)}}), ROW * k, h.colours, false, sw.colour[size_t(k)].data(), h.own_colours ? k : -1);
+			if (cat == C_COLOURS) {
+				// (the hair and eyes measured first, 20 Dec: none of the colors yet, so still "Matching the colors")
+				bool some = !sw.making;
+				for (const auto &p : sw.colour) for (int32_t v : p) some = some || v >= 0;
+				have = have && some;
+				for (int k = 0; k < 4; k++) row(tr::fill(tr::CU_COLOUR, {{"n", std::to_string(k + 1)}}), ROW * k, h.colours, false, sw.colour[size_t(k)].data(), h.own_colours ? k : -1, sw.making);
+			}
 			else {
-				have = have && !sw.partial;   // (the colors' made first: the hair and eyes still to come)
-				row(tr::CU_HAIR_COLOR, 0, 3, true, sw.hair.data(), h.own_hair_eyes ? 5 : -1);
-				row(tr::CU_EYE_COLOR, 16, 4, true, sw.eyes.data(), h.own_hair_eyes ? 4 : -1);
+				have = have && (!sw.partial || sw.hair_made);   // (the colors' made first: the hair and eyes still to come)
+				row(tr::CU_HAIR_COLOR, 0, 3, true, sw.hair.data(), h.own_hair_eyes ? 5 : -1, false);
+				row(tr::CU_EYE_COLOR, 16, 4, true, sw.eyes.data(), h.own_hair_eyes ? 4 : -1, false);
 			}
 			if (!have && h.swatch) r += "<div class=\"cu-matching\">" + E(tr::CU_MATCHING) + "</div>";
 		}

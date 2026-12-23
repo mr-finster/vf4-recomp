@@ -284,14 +284,14 @@ bool Adapter::field_patches()
 		}
 	if (!cards_on) naomi2::vf4_cards_none_patch(board);   // (no card in the match: no empty card frames on the select)
 	if (cards_on) count_match_end();
-	if (cards_on) naomi2::vf4_cards_patch(board, cards, card_text);   // (the two players' cards, as each sent them)
+	if (cards_on) naomi2::vf4_cards_patch(board, cards, card_text, !after_rc10);   // (the two players' cards, as each sent them)
 	if (cards_on) naomi2::vf4_ranking_patch(board, ranking);   // (the room's ranking matches)
 	if (cards_on) naomi2::vf4_card_text(board, text_state, card_text, frame, card_lang);   // (the host's Card text and its language, timed by the match's frame)
 	// Game > Customize: player 1 the host's looks, player 2 the guest's (nothing set on either side: the code as made)
 	const auto &p1 = looks_of[0], &p2 = looks_of[1];   // (as the extras say: set_players)
 	bool any = false;
 	for (int f = 0; f < naomi2::VF4_FIGHTERS; f++) any = any || !(p1[size_t(f)] == naomi2::Vf4Look{}) || !(p2[size_t(f)] == naomi2::Vf4Look{});
-	naomi2::vf4_custom_patch(board, any ? p1.data() : nullptr, false, any ? p2.data() : nullptr, true);   // (own colours the same on both)
+	naomi2::vf4_custom_patch(board, any ? p1.data() : nullptr, false, any ? p2.data() : nullptr, true, after_rc10);   // (own colours the same on both)
 	return ws;
 }
 
@@ -399,7 +399,7 @@ std::string Adapter::encode(const std::string &profile, const Looks &looks, cons
 	}
 	// past here only a build that reads it all: "~1", then the card
 	auto add = [&](const std::string &e) {
-		if (s.size() + 1 + e.size() > EXTRA_LONG - 8) return;   // (room kept for own_extra's ",^x,&1" after: cut off past the session's 900 they were lost, code review 10 Dec)
+		if (s.size() + 1 + e.size() > EXTRA_LONG - 11) return;   // (room kept for own_extra's ",^x,&1,&2" after: cut off past the session's 900 they were lost, code review 10 Dec)
 		s += (first ? "" : ",") + e;
 		first = false;
 	};
@@ -529,7 +529,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 			continue;
 		}
 		if (item.size() == 2 && item[0] == '^') continue;   // (Display > Card text: peer_extra's)
-		if (item == "&1") continue;   // (a room's run of wins: host_blob_for's)
+		if (item == "&1" || item == "&2") continue;   // (a room's run of wins: host_blob_for's; after_rc10_of's)
 		if (item.size() == 2 && item[0] == '!')   // (the picture shape)
 		{
 			if (shape) *shape = digit36(item[1]);
@@ -685,23 +685,19 @@ std::string Adapter::clean_words(const std::string &text)
 	return out;
 }
 
+// (whether an extra has this item, whole, among those after its name)
+static bool has_item(const std::string &extra, const char *item)
+{
+	const size_t bar = extra.find('|'), n = strlen(item);
+	if (bar == std::string::npos) return false;
+	for (size_t at = extra.find(item, bar); at != std::string::npos; at = extra.find(item, at + 1))
+		if ((extra[at - 1] == '|' || extra[at - 1] == ',') && (at + n == extra.size() || extra[at + n] == ',')) return true;
+	return false;
+}
 // ("&1" in an extra: its build puts a room's run of wins in the fight, and stars out swear words: clean_words)
-bool Adapter::champ_of(const std::string &extra)
-{
-	const size_t bar = extra.find('|');
-	if (bar == std::string::npos) return false;
-	for (size_t at = extra.find("&1", bar); at != std::string::npos; at = extra.find("&1", at + 1))
-		if ((extra[at - 1] == '|' || extra[at - 1] == ',') && (at + 2 == extra.size() || extra[at + 2] == ',')) return true;
-	return false;
-}
-bool Adapter::names_of(const std::string &extra)
-{
-	const size_t bar = extra.find('|');
-	if (bar == std::string::npos) return false;
-	for (size_t at = extra.find("#~", bar); at != std::string::npos; at = extra.find("#~", at + 1))
-		if ((extra[at - 1] == '|' || extra[at - 1] == ',') && (at + 2 == extra.size() || extra[at + 2] == ',')) return true;
-	return false;
-}
+bool Adapter::champ_of(const std::string &extra) { return has_item(extra, "&1"); }
+bool Adapter::names_of(const std::string &extra) { return has_item(extra, "#~"); }
+bool Adapter::after_rc10_of(const std::string &extra) { return has_item(extra, "&2"); }
 std::string Adapter::own_extra() const
 {
 	// (and Display > Card text: "^0" off, "^1".. on in that language; the match's worked out from both, not the host's)
@@ -709,6 +705,8 @@ std::string Adapter::own_extra() const
 	if (const char *t = getenv("VF4_TEST_EXTRA")) e = t;   // (tests: a player's own as a log has it, its looks and card as theirs)
 	e += (e.back() == '|' ? "" : ",") + std::string("^") + base36(own_card_text ? 1 + std::clamp(own_card_lang, 0, 30) : 0);
 	e += ",&1";   // (10 Dec: a room's run of wins put in the fight: host_blob_for)
+	static const bool old = getenv("VF4_TEST_AS_RC10") != nullptr;   // (tests: an rc10, without it)
+	if (!old) e += ",&2";   // (22 Dec: what came after rc10, after_rc10. An rc10 skips it, a code it can't read)
 	return e;
 }
 
@@ -761,6 +759,7 @@ void Adapter::set_players(const std::string &e1, const std::string &e2, bool lon
 	}
 	cards_on = long_ok && any;
 	long_both = long_ok;
+	after_rc10 = after_rc10_of(extras[0]) && after_rc10_of(extras[1]);
 	// (the log's: a tester's online match had no cards and nothing said why, 12 Dec)
 	fprintf(stderr, "online: the match's cards %s (player 1's %s, player 2's %s%s)\n", cards_on ? "on" : "off", cards[0].on ? "on" : "off", cards[1].on ? "on" : "off",
 	        long_ok ? "" : "; the other build doesn't send them");
@@ -908,7 +907,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	else if (watching)   // (an older host's: no looks or cards to be had)
 	{
 		looks_of[0] = looks_of[1] = {};
-		cards_on = false;
+		cards_on = after_rc10 = false;
 	}
 	memcpy(head, blob.data(), 8);
 	if (head[0] != BLOB_MAGIC) return false;
@@ -1083,7 +1082,7 @@ void Adapter::follow(const Adapter &m, int own)
 {
 	shape = own;
 	dural = m.dural, red_face = m.red_face, test_stage = m.test_stage;
-	cards_on = m.cards_on, long_both = m.long_both, card_text = m.card_text, card_lang = m.card_lang, ranking = m.ranking;
+	cards_on = m.cards_on, long_both = m.long_both, after_rc10 = m.after_rc10, card_text = m.card_text, card_lang = m.card_lang, ranking = m.ranking;
 	champ_side = m.champ_side, champ_wins = m.champ_wins;
 	text_state = m.text_state;
 	for (int p = 0; p < 2; p++) extras[p] = m.extras[p], looks_of[p] = m.looks_of[p];

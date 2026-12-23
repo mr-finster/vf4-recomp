@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "카드 패널의 작은 글자: 아케이드 그대로 일�
 T(D_CARD_TEXT_JA, "일본어 (아케이드)")
 T(D_CARD_TEXT_EN, "영어")
 T(D_FREECAM, "자유 카메라")
-T(D_FREECAM_HELP, "카메라를 자유롭게 움직여 대전을 볼 수 있어요: WASD + 마우스(E/Space 위로, Q/Ctrl 아래로, Shift 빠르게, R 게임 카메라로 돌아가기) 또는 스틱(LT/RT 아래로/위로, Y 돌아가기). F4, 또는 패드의 Back + R3. 바뀌는 건 화면뿐이고, 게임 진행은 완전히 같아요. 시작할 때마다 꺼짐. 메뉴를 닫으면 적용돼요.")
+T(D_FREECAM_HELP, "카메라를 자유롭게 움직여 대전을 볼 수 있어요: WASD + 마우스(E/Space 위로, Q/Ctrl 아래로, Shift 빠르게, R 돌아가기) 또는 스틱(LT/RT 아래로/위로, Y 돌아가기). F4, 또는 패드의 Back + R3. 오프라인에서는 P 또는 Back + L3로 일시정지. 바뀌는 건 화면뿐이에요. 시작할 때마다 꺼짐. 메뉴를 닫으면 적용돼요.")
 T(D_FREECAM_NOT_ONLINE, "온라인 대전 중에는 안 돼요")
 T(FREECAM_ON_KEYS, "자유 카메라: WASD + 마우스, 또는 스틱. F4로 나가기")
 T(FREECAM_ON_PAD, "자유 카메라: 스틱, LT/RT 아래로/위로. Back + L3로 일시정지, Back + R3로 나가기")

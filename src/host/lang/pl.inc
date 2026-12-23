@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "Mały tekst na panelach kart: japoński jak w salonie albo 
 T(D_CARD_TEXT_JA, "Japoński (automat)")
 T(D_CARD_TEXT_EN, "Angielski")
 T(D_FREECAM, "Wolna kamera")
-T(D_FREECAM_HELP, "Lataj kamerą wokół walki: WASD + mysz (E/Spacja w górę, Q/Ctrl w dół, Shift szybciej, R powrót do kamery gry) albo gałki (LT/RT w dół/w górę, Y powrót). F4 albo Back + R3 na padzie. Zmienia się tylko obraz: gra przebiega dokładnie tak samo. Wyłączona przy każdym uruchomieniu. Działa po zamknięciu menu.")
+T(D_FREECAM_HELP, "Lataj kamerą wokół walki: WASD + mysz (E/Spacja w górę, Q/Ctrl w dół, Shift szybciej, R powrót) albo gałki (LT/RT w dół/w górę, Y powrót). F4 albo Back + R3 na padzie. P albo Back + L3: pauza offline, do zdjęcia. Zmienia się tylko obraz. Wyłączona przy każdym uruchomieniu. Działa po zamknięciu menu.")
 T(D_FREECAM_NOT_ONLINE, "Nie podczas gry online")
 T(FREECAM_ON_KEYS, "Wolna kamera: WASD + mysz albo gałki. F4, aby wyjść")
 T(FREECAM_ON_PAD, "Wolna kamera: gałki, LT/RT w dół/w górę. Back + L3 pauza, Back + R3, aby wyjść")

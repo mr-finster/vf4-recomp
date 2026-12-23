@@ -286,6 +286,7 @@ void Renderer::advance(const Ta::Frame &frame, const uint8_t *eram)
 		sc.clear();
 		sc.gpu_lit = true;   // (never drawn: its lighting not worked out at all)
 		rend::SceneBuilder b(sc, st->persist, eram);
+		b.threads = lit_threads;
 		st->motion_next.clear();
 		b.record = &st->motion_next;
 		b.view_fix = free_view.on ? free_view.m : nullptr;
@@ -406,6 +407,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	const rend::ElanPersist kept = st->persist;
 	size_t mv_ta = 0;   // shadow volumes after this are the Elan's (3D)
 	auto build = [&](rend::SceneBuilder &b) {
+		b.threads = lit_threads;
 		if (!last_rtt && blend >= 1 && keep_motion)   // (not kept with no in-betweens to make: Renderer::keep_motion)
 		{
 			st->motion_next.clear();
@@ -462,7 +464,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		if (between && tw.jumped * 4 >= tw.blended + tw.jumped && tw.jumped > 0) between = false;
 		tweens++;
 		if (between) tweens_blended++;
-		rend::SceneBuilder::between(st->pre_scene, tw, between ? std::max(0.f, blend) : 1.f, sc, 4);
+		rend::SceneBuilder::between(st->pre_scene, tw, between ? std::max(0.f, blend) : 1.f, sc, lit_threads);
 		mv_ta = st->pre_mv_ta;
 		elan_polys = st->pre_elan_polys;
 		ta_polys = st->pre_ta_polys;

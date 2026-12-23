@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "El texto pequeño de los paneles de tarjeta: japonés como 
 T(D_CARD_TEXT_JA, "Japonés (arcade)")
 T(D_CARD_TEXT_EN, "Inglés")
 T(D_FREECAM, "Cámara libre")
-T(D_FREECAM_HELP, "Vuela una cámara alrededor del combate: WASD + ratón (E/Espacio sube, Q/Ctrl baja, Mayús más rápido, R vuelve a la cámara del juego) o los sticks (LT/RT baja/sube, Y vuelve). F4, o Back + R3 en un mando. Solo cambia la imagen: el juego es exactamente el mismo. Desactivada en cada inicio. Se aplica al cerrar el menú.")
+T(D_FREECAM_HELP, "Vuela una cámara alrededor del combate: WASD + ratón (E/Espacio sube, Q/Ctrl baja, Mayús más rápido, R vuelve) o los sticks (LT/RT baja/sube, Y vuelve). F4, o Back + R3 en un mando. P, o Back + L3, pausa sin conexión para una captura. Solo cambia la imagen. Desactivada en cada inicio. Se aplica al cerrar el menú.")
 T(D_FREECAM_NOT_ONLINE, "No mientras juegas en línea")
 T(FREECAM_ON_KEYS, "Cámara libre: WASD + ratón, o los sticks. F4 para salir")
 T(FREECAM_ON_PAD, "Cámara libre: sticks, LT/RT baja/sube. Back + L3 pausa, Back + R3 para salir")

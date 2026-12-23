@@ -84,6 +84,8 @@ public:
 	// what it's for (the build, the game's files): another's is made again. "": not kept
 	std::string keep_file, keep_key;
 	bool unpaced = false;     // (before open: run as fast as it goes, not at the game's pace: the swatches', which nobody watches)
+	// (that, but beside a game being played: a third of the time at most, the rest left to it. Any time)
+	void gently(bool on);
 	bool looked_at = false;   // (before open: it's on the screen while not held, Customize's; the swatches' never is: its thread stays background work)
 	// Before open, where the window's own SDL_GPUDevice draws the game: the pictures drawn on it too, each into a
 	// texture make_surface gives (texture_of: its SDL_GPUTexture), and shown from there. Without, each is copied out

@@ -14,19 +14,30 @@ D=$PWD/build/win
 clean() { [ -d $D/obj ] && /usr/bin/find $D/obj -name '*.o' -delete -o -name '*.d' -delete; rm -rf $D/bin; }
 clean; [ -d $D/obj ] && /usr/bin/find $D/obj -name '*.gcda' -delete
 WIN_EXTRA_CFLAGS="-fprofile-generate -fprofile-update=atomic -DVF4_PROFILE_DUMP" WIN_EXTRA_LD="-fprofile-generate" tools/win/build.sh
-# the run: 4200 fields (the boot, the attract's fight), hidden and silent, its own data folder; the counts are written
-# as it quits (vf4play.cpp, VF4_PROFILE_DUMP)
-W=$D/pgo-run; rm -rf $W; cp -R $D/VirtuaFighter4 $W; mkdir -p $W/data
-G=$(cd "$(dirname "$GAME")" && pwd)/$(basename "$GAME")
-printf 'roms = Z:%s/\n' "$(dirname "$G")" > $W/data/settings.ini
-(cd $W && VF4_DATA=$W/data VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy WINEDEBUG=-all wine VirtuaFighter4.exe --game "Z:$G" --fields 4200 > $W/out.txt 2>&1) &
-P=$!
-for i in $(seq 1 420); do kill -0 $P 2>/dev/null || break; sleep 1; done
-kill $P 2>/dev/null || true; wait $P 2>/dev/null || true
+# the runs, each hidden and silent, its own data folder (the boot, the attract's fight); the counts are written as it quits
+# (vf4play.cpp, VF4_PROFILE_DUMP) and add up. The game given with smooth motion on, so its in-between pictures are in them;
+# then the other two versions with it off, where they're beside it: with one run, on, a picture with it off was built a
+# tenth slower than rc10's (23 Dec)
+W=$D/pgo-run; G=$(cd "$(dirname "$GAME")" && pwd)/$(basename "$GAME")
+run() {   # GAME SMOOTH FIELDS
+	rm -rf "${W:?}"; cp -R $D/VirtuaFighter4 $W; mkdir -p $W/data
+	# (volume 0 too: SDL_AUDIO_DRIVER=dummy alone was heard under Wine, three times the day of rc10's checks)
+	printf "roms = Z:%s/\nvolume = 0\nmusic_volume = 0\nsmooth_motion_on = $2\n" "$(dirname "$1")" > $W/data/settings.ini
+	(cd $W && VF4_DATA=$W/data VF4PLAY_HIDDEN=1 VF4PLAY_NO_DIALOGS=1 SDL_AUDIO_DRIVER=dummy WINEDEBUG=-all wine VirtuaFighter4.exe --game "Z:$1" --fields $3 > $D/pgo-out.txt 2>&1) &
+	local P=$!
+	for i in $(seq 1 420); do kill -0 $P 2>/dev/null || break; sleep 1; done
+	kill $P 2>/dev/null || true; wait $P 2>/dev/null || true
+	echo "ran $(basename "$1") (smooth motion $2)"
+}
+run "$G" 1 4200
+for o in vf4 vf4evo vf4tuned; do O=$(dirname "$G")/$o.zip; [ -f "$O" ] && [ "$O" != "$G" ] && run "$O" 0 3600; done
 N=$(/usr/bin/find $D/obj -name '*.gcda' | wc -l | tr -d ' ')
 echo "the profile: $N files"
-[ "$N" -ge 100 ] || { echo "the profile's run wrote too few counts ($N files): see $W/out.txt"; exit 1; }
+[ "$N" -ge 100 ] || { echo "the profile's run wrote too few counts ($N files): see $D/pgo-out.txt"; exit 1; }
 rm -rf $W
 clean
+# (what no run reached GCC takes for never run, and makes small and slow: smooth motion's in-betweens were, in every release
+# to rc10 (issue 33). -fprofile-partial-training builds that as without a profile, but what the runs did reach came out a
+# tenth slower with it: so the runs reach what matters instead)
 WIN_EXTRA_CFLAGS="-fprofile-use -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch" tools/win/build.sh
 echo "built with the profile: $D/VirtuaFighter4Recomp-windows.zip"

@@ -12,6 +12,11 @@
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/qos.h>
+#elif defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#undef near
+#undef far
 #endif
 
 #include <algorithm>
@@ -355,7 +360,13 @@ public:
 	void run(int parts, size_t n, const std::function<void(size_t, size_t)> &f, int want_slices = 0)
 	{
 		while ((int)th.size() < parts - 1) th.emplace_back([this] { loop(); });
+#ifdef _WIN32
+		const int as = GetThreadPriority(GetCurrentThread());   // (the helpers at the priority of the thread they're for: it waits for them)
+#endif
 		std::unique_lock<std::mutex> g(m);
+#ifdef _WIN32
+		priority = as;
+#endif
 		work = &f;
 		count = n;
 		slices = want_slices > 0 ? want_slices : (int)std::min<size_t>((size_t)parts * 4, std::max<size_t>((size_t)parts, n / 512));
@@ -379,6 +390,9 @@ private:
 	int slices = 0, next = 0, left = 0;
 	unsigned long long gen = 0;
 	bool quit = false;
+#ifdef _WIN32
+	int priority = 0;
+#endif
 	void loop()
 	{
 #if defined(__APPLE__)
@@ -391,6 +405,9 @@ private:
 			wake.wait(g, [&] { return quit || gen != seen; });
 			if (quit) return;
 			seen = gen;
+#ifdef _WIN32
+			if (static thread_local int mine = 0; mine != priority) SetThreadPriority(GetCurrentThread(), mine = priority);
+#endif
 			take(g);
 		}
 	}
@@ -425,6 +442,7 @@ Pool &pool_here()
 // that needed what it held (rc3 and rc4 on Windows: "Not Responding" after Customize, with nothing in the log;
 // reproduced under Wine, 14 Dec: "preview end: drained", then nothing)
 void thread_pool_end() { pool_here().end(); }
+void helpers_run(int threads, size_t n, const std::function<void(size_t, size_t)> &f, int slices) { pool_here().run(threads, n, f, slices); }
 
 // A model's vertex list made into vertices and triangles (ich's batch): what it takes from the Elan's state then,
 // and what it makes, numbered from 0 (joined in run_batches)
@@ -497,8 +515,8 @@ void SceneBuilder::run_batches()
 	std::vector<Batch> &bs = batch_list();
 	if (bs.empty()) return;
 	auto run = [&](size_t a, size_t b) { for (size_t i = a; i < b; i++) run_batch(bs[i]); };
-	if (bs.size() < 16) run(0, bs.size());
-	else pool_here().run(4, bs.size(), run, (int)std::min<size_t>(64, bs.size() / 4));
+	if (bs.size() < 16 || threads < 2) run(0, bs.size());
+	else pool_here().run(threads, bs.size(), run, (int)std::min<size_t>(64, bs.size() / 4));
 	// where each batch's vertices, lighting jobs, in-between vertices and triangles go; then copied there, on the
 	// helpers too
 	struct At { u32 vert; size_t job, tw, tri; };
@@ -550,8 +568,8 @@ void SceneBuilder::run_batches()
 			for (Tri x : b.tris) { x.v[0] += o.vert, x.v[1] += o.vert, x.v[2] += o.vert; *t++ = x; }
 		}
 	};
-	if (bs.size() < 16) copy(0, bs.size());
-	else pool_here().run(4, bs.size(), copy, (int)std::min<size_t>(64, bs.size() / 4));
+	if (bs.size() < 16 || threads < 2) copy(0, bs.size());
+	else pool_here().run(threads, bs.size(), copy, (int)std::min<size_t>(64, bs.size() / 4));
 	drop_batches();
 }
 
@@ -1548,9 +1566,24 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 	if (t >= 1)
 		return;
 	// each vertex's place and normal, for the lighting
-	std::vector<u32> at(out.verts.size(), 0xFFFFFFFF);   // (Scene::verts index: tw.verts index; read by the lighting's threads)
-	std::vector<float> pn(6 * tw.verts.size());
-	for (size_t i = 0; i < tw.verts.size(); i++)
+	// (both kept from picture to picture: made new each time they were a few MB fresh from the system, which Windows hands
+	// over a page at a time. And the vertices moved on the helpers, as the frame's own are made: on this thread alone it
+	// was a third of the drawing's time with smooth motion on a full stage (issue 33, 23 Dec). Each is moved on its own,
+	// so the picture's the same whatever the count)
+	static thread_local std::vector<u32> at_kept;
+	static thread_local std::vector<float> pn_kept;
+	std::vector<u32> &at = at_kept;   // (Scene::verts index: tw.verts index; references: the helpers' lambdas must see this thread's)
+	std::vector<float> &pn = pn_kept;
+	at.assign(out.verts.size(), 0xFFFFFFFF);
+	pn.resize(6 * tw.verts.size());
+	static const bool one_thread = getenv("VF4_BETWEEN_ONE") != nullptr;   // (VF4_BETWEEN_ONE=1: on this thread alone, as before)
+	auto spread = [&](size_t n, const std::function<void(size_t, size_t)> &f) {
+		const int th = one_thread ? 1 : std::max(1, std::min(threads, (int)(n / 2048)));
+		if (th == 1) f(0, n);
+		else pool_here().run(th, n, f);
+	};
+	spread(tw.verts.size(), [&](size_t a, size_t b) {
+	for (size_t i = a; i < b; i++)
 	{
 		const Tween::V &v = tw.verts[i];
 		float *q = &pn[6 * i];
@@ -1571,6 +1604,7 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 			o.v = clamp01(v.ev + n.y / 2 + 0.5f);
 		}
 	}
+	});
 	for (const Tween::M &m : tw.mvs)
 	{
 		if (!m.prev_ok) continue;
@@ -1589,9 +1623,20 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 	// lit again where they've moved, from their colours before lighting
 	const auto lt1 = std::chrono::steady_clock::now();
 	struct LT { std::chrono::steady_clock::time_point t; ~LT() { light_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } lt{lt1};
+	auto zkeys = [&] {
+		for (auto &list : out.tris)
+			spread(list.size(), [&](size_t a, size_t b) {
+				for (size_t i = a; i < b; i++)
+				{
+					Tri &tr = list[i];
+					tr.zkey = tri_zkey(out.verts[tr.v[0]].z, out.verts[tr.v[1]].z, out.verts[tr.v[2]].z);
+				}
+			});
+	};
 	if (whole.gpu_lit)   // (Lighting GPU: the frame's records, each moved vertex's point and normal where it is now)
 	{
-		for (size_t i = 0; i < tw.verts.size(); i++)
+		spread(tw.verts.size(), [&](size_t a, size_t b) {
+		for (size_t i = a; i < b; i++)
 		{
 			const Tween::V &v = tw.verts[i];
 			if (!v.prev_ok || v.vert >= out.lit.size() || out.lit[v.vert].set == LIT_NONE) continue;
@@ -1599,9 +1644,8 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 			LitV &l = out.lit[v.vert];
 			l.pos[0] = q[0], l.pos[1] = q[1], l.pos[2] = q[2], l.n[0] = q[3], l.n[1] = q[4], l.n[2] = q[5];
 		}
-		for (auto &list : out.tris)
-			for (Tri &tr : list)
-				tr.zkey = tri_zkey(out.verts[tr.v[0]].z, out.verts[tr.v[1]].z, out.verts[tr.v[2]].z);
+		});
+		zkeys();
 		return;
 	}
 	const LightJob *jobs = (const LightJob *)tw.jobs.data();
@@ -1632,9 +1676,7 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 	{
 		pool_here().run(th, n, run);
 	}
-	for (auto &list : out.tris)
-		for (Tri &tr : list)
-			tr.zkey = tri_zkey(out.verts[tr.v[0]].z, out.verts[tr.v[1]].z, out.verts[tr.v[2]].z);
+	zkeys();
 }
 
 void light_cpu(Scene &sc)

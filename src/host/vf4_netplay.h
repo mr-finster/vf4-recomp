@@ -201,6 +201,9 @@ public:
 	void count_match_end();
 	void champion_patch();
 	bool long_both = false;          // (both builds read a whole extra: own colours sent and worn)
+	// (what the builds after rc10 do otherwise in the game's memory with the online version the same, 22 Dec: vf4_custom_patch
+	// says what. Only with both builds' word, the extra's "&2": with an rc10 both play as rc10s)
+	bool after_rc10 = false;
 	bool card_text = false;          // (the match's: the host's blob's)
 	int card_lang = 0;
 	int ranking = 2;
@@ -216,6 +219,7 @@ public:
 	static int text_of(const std::string &extra);
 	static bool champ_of(const std::string &extra);
 	static bool names_of(const std::string &extra);   // ("#~": its build writes a card's name as typed: name_typed)
+	static bool after_rc10_of(const std::string &extra);   // ("&2": its build does what came after rc10: after_rc10)
 	// (a card's name, team or comment with its swear words starred out, a whole word at a time: what this build sends of
 	// its own, and with another such build ("&1"), what both put in the match of either's: alike on both sides)
 	static std::string clean_words(const std::string &text);

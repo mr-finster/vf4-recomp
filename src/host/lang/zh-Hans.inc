@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "卡片面板上的小字：像街机一样的日文，或�
 T(D_CARD_TEXT_JA, "日文 (街机)")
 T(D_CARD_TEXT_EN, "English")
 T(D_FREECAM, "自由视角")
-T(D_FREECAM_HELP, "让镜头在对战周围自由飞行：WASD + 鼠标（E/空格 上升，Q/Ctrl 下降，Shift 加速，R 回到游戏的镜头），或摇杆（LT/RT 下降/上升，Y 回到游戏的镜头）。F4，或手柄上的 Back + R3。只改变画面：游戏进行完全相同。每次启动时为关。关闭菜单后生效。")
+T(D_FREECAM_HELP, "让镜头在对战周围自由飞行：WASD + 鼠标（E/空格 上升，Q/Ctrl 下降，Shift 加速，R 返回），或摇杆（LT/RT 下降/上升，Y 返回）。F4，或手柄上的 Back + R3。离线时按 P 或 Back + L3 暂停后截图。只改变画面。每次启动时为关。关闭菜单后生效。")
 T(D_FREECAM_NOT_ONLINE, "在线对战时不可用")
 T(FREECAM_ON_KEYS, "自由视角：WASD + 鼠标，或摇杆。按 F4 退出")
 T(FREECAM_ON_PAD, "自由视角：摇杆，LT/RT 下降/上升。按 Back + L3 暂停，Back + R3 退出")

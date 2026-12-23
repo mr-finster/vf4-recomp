@@ -677,14 +677,14 @@ void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
 } // namespace
 
 std::atomic<bool> trans_order_on{true};
-static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode);
-void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small)
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads);
+void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int threads)
 {
 	static const int mode = getenv("VF4_TRANS_ORDER") ? atoi(getenv("VF4_TRANS_ORDER")) : 1;
 	if (!mode || !trans_order_on.load(std::memory_order_relaxed) || tris.size() < 2 || cell < 1) return;
-	if (mode < 2) { order_translucent_do(sc, tris, width, height, cell, cull_small, mode); return; }
+	if (mode < 2) { order_translucent_do(sc, tris, width, height, cell, cull_small, mode, threads); return; }
 	const auto t0 = std::chrono::steady_clock::now();
-	order_translucent_do(sc, tris, width, height, cell, cull_small, mode);
+	order_translucent_do(sc, tris, width, height, cell, cull_small, mode, threads);
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	static double sum = 0, worst = 0;
 	static int calls = 0;
@@ -692,26 +692,79 @@ void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int h
 	if (++calls % 200 == 0) fprintf(stderr, "trans order: %d frames, %.2f ms each on average, %.2f the worst\n", calls, sum / calls, worst);
 }
 
-static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode)
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads)
 {
 	const auto t0 = std::chrono::steady_clock::now();
 	struct F { float z; u32 k, next; };   // (next: the one behind it at its pixel, one more; 0 none)
 	struct Pair { u64 key; u32 count; };
+	// The pairs, each once, with how many pixels want it: a table (slots: a place in uniq, one more; 0 free. A power of
+	// two, at most half full), the same pair at the next pixel most often
+	struct Pairs
+	{
+		std::vector<u32> slots;
+		std::vector<Pair> uniq;
+		u32 last[2] = {};   // (the last two pairs' places, one more)
+		void clear()
+		{
+			uniq.clear();
+			if (slots.size() < 4096) slots.resize(4096);
+			std::fill(slots.begin(), slots.end(), 0);
+			last[0] = last[1] = 0;
+		}
+		size_t slot_of(u64 key) const
+		{
+			size_t at = size_t(key * 0x9E3779B97F4A7C15ull >> 32) & (slots.size() - 1);
+			while (slots[at] && uniq[slots[at] - 1].key != key) at = (at + 1) & (slots.size() - 1);
+			return at;
+		}
+		void want(u64 key, u32 count)
+		{
+			for (u32 l : last)
+				if (l && uniq[l - 1].key == key) { uniq[l - 1].count += count; return; }
+			size_t at = slot_of(key);
+			if (!slots[at])
+			{
+				if ((uniq.size() + 1) * 2 > slots.size())
+				{
+					slots.assign(slots.size() * 2, 0);
+					for (u32 i = 0; i < uniq.size(); i++) slots[slot_of(uniq[i].key)] = i + 1;
+					at = slot_of(key);
+				}
+				uniq.push_back({key, 0});
+				slots[at] = (u32)uniq.size();
+			}
+			uniq[slots[at] - 1].count += count;
+			last[1] = last[0], last[0] = slots[at];
+		}
+	};
+	// A triangle ready to be looked at: the game's pixels it's over, its edges and how its depth goes
+	struct Set { int i0, i1, step; double ea[3], eb[3], ec[3], zdx, zdy; float az, ax, ay; };
+	struct Rows { int j0, j1; };   // (its rows: looked through by every band, so apart from the rest; none: j1 -1)
+	// Rows of the picture looked at by one thread (the pixels are each their own: the same whoever does them)
+	struct Band
+	{
+		std::vector<F> fr;
+		std::vector<u32> over;   // (the pixels with two or more)
+		Pairs pairs;
+		size_t pieces = 0, wrong = 0;
+	};
 	// (kept from picture to picture, a thread its own; found once here: each use of a thread's own variable is a call on
 	// Windows, and these are used a few hundred thousand times a picture)
 	struct Work
 	{
-		std::vector<u32> ids, head, over, indeg, first, out, slots, after, before, waiting, fill, weight, seen, lowest, group, held;
+		std::vector<u32> ids, head, indeg, first, out, after, before, waiting, fill, weight, seen, lowest, group, held;
 		std::vector<int> gain;
 		std::vector<std::pair<int, u32>> best;
-		std::vector<F> fr;
 		std::vector<u64> edges;
-		std::vector<Pair> uniq;
 		std::vector<Tri> moved;
+		std::vector<Set> sets;
+		std::vector<Rows> rows;
+		std::vector<Band> bands;
+		Pairs all;
 	};
 	static thread_local Work work;
 	Work &w = work;
-	auto &[ids, head, over, indeg, first, out, slots, after, before, waiting, fill, weight, seen, lowest, group, held, gain, best, fr, edges, uniq, moved] = w;
+	auto &[ids, head, indeg, first, out, after, before, waiting, fill, weight, seen, lowest, group, held, gain, best, edges, moved, sets, rows, bands, all] = w;
 	ids.clear();
 	// (the larger a triangle, the sparser it's looked at: over 1000 of the game's pixels, a stage's water or glass, on
 	// every fourth each way; over 60 on every second; hair's are smaller, on every one. All on every one took a frame's
@@ -726,15 +779,22 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	const int gw = (width + cell - 1) / cell, gh = (height + cell - 1) / cell;
 	// each triangle's depth at the game's pixel centres it covers (as the rasterizers reject and cull), put in its place
 	// among its pixel's as it comes, nearest first: they come in the key's order, the farthest first, so it's nearly
-	// always the first. (The pixels with two or more: over)
-	u32 pieces = 0;
-	over.clear();
+	// always the first
 	head.assign((size_t)gw * gh, 0);
 	// (as std::ceil and std::floor of a number held to what an int takes: calls into the C library on x86, several a row)
 	auto up = [](double v) { v = std::clamp(v, -1e6, 1e6); const int i = (int)v; return i + (i < v); };
 	auto down = [](double v) { v = std::clamp(v, -1e6, 1e6); const int i = (int)v; return i - (i > v); };
-	for (u32 k = 0; k < n; k++)
+	const double half = cell * 0.5;
+	// (on the drawing's helpers, as what follows: a third of the drawing thread's time was this, 23 Dec.
+	// VF4_TRANS_ORDER_ONE=1: all on this one)
+	static const bool one = getenv("VF4_TRANS_ORDER_ONE") != nullptr;
+	const bool many = !one && threads > 1 && n >= 256;
+	if (sets.size() < n) sets.resize(n);
+	rows.resize(n);
+	auto set_up = [&](size_t from, size_t to) {
+	for (size_t k = from; k < to; k++)
 	{
+		rows[k] = {0, -1};
 		const Tri &t = tris[ids[k]];
 		const Vert &a = sc.verts[t.v[0]], &b = sc.verts[t.v[1]], &c = sc.verts[t.v[2]];
 		if (!(a.z > 0 && b.z > 0 && c.z > 0) || !(std::fabs(a.x) < 1e25f && std::fabs(b.x) < 1e25f && std::fabs(c.x) < 1e25f))
@@ -747,121 +807,130 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		const float xmn = std::min(a.x, std::min(b.x, c.x)), xmx = std::max(a.x, std::max(b.x, c.x));
 		const float ymn = std::min(a.y, std::min(b.y, c.y)), ymx = std::max(a.y, std::max(b.y, c.y));
 		if (!(ymx >= 0 && ymn < height && xmx >= 0 && xmn < width)) continue;
-		const double half = cell * 0.5;
 		// (held to the grid before they're whole numbers: a corner far off the screen is too big for one, and x86 and ARM
 		// make different ones of it)
 		const int i0 = std::clamp(up((xmn - half) / cell), 0, gw), i1 = std::clamp(down((xmx - half) / cell), -1, gw - 1);
 		const int j0 = std::clamp(up((ymn - half) / cell), 0, gh), j1 = std::clamp(down((ymx - half) / cell), -1, gh - 1);
 		if (i0 > i1 || j0 > j1) continue;
-		const int step = std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1;
+		rows[k] = {j0, j1};
+		Set &q = sets[k];
+		q.i0 = i0, q.i1 = i1;
+		q.step = std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1;
 		// (each row's span from the three edges, then the depth stepped along it)
 		const double idet = 1.0 / det;
-		const double zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;
-		const double zdy = (((double)c.z - a.z) * ((double)b.x - a.x) - ((double)b.z - a.z) * ((double)c.x - a.x)) * idet;
+		q.zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;
+		q.zdy = (((double)c.z - a.z) * ((double)b.x - a.x) - ((double)b.z - a.z) * ((double)c.x - a.x)) * idet;
+		q.az = a.z, q.ax = a.x, q.ay = a.y;
 		const Vert *vv[3] = {&a, &b, &c};
-		double ea[3], eb[3], ec[3];
 		for (int e = 0; e < 3; e++)
 		{
-			const Vert &p = *vv[e], &q = *vv[(e + 1) % 3];
-			ea[e] = (double)p.y - q.y; eb[e] = (double)q.x - p.x; ec[e] = -(ea[e] * p.x + eb[e] * p.y);
-			if (det < 0) { ea[e] = -ea[e]; eb[e] = -eb[e]; ec[e] = -ec[e]; }
-		}
-		for (int j = (j0 + step - 1) / step * step; j <= j1; j += step)
-		{
-			const double py = j * (double)cell + half;
-			double xl = i0 * (double)cell + half, xr = i1 * (double)cell + half;
-			bool empty = false;
-			for (int e = 0; e < 3 && !empty; e++)
-			{
-				const double r = eb[e] * py + ec[e];   // ea * x + r >= 0
-				if (ea[e] == 0) { if (r < 0) empty = true; continue; }
-				const double cut = -r / ea[e];
-				if (ea[e] > 0) xl = std::max(xl, cut); else xr = std::min(xr, cut);
-			}
-			if (empty || xl > xr) continue;
-			const int ia = (std::max(i0, up((xl - half) / cell)) + step - 1) / step * step, ib = std::min(i1, down((xr - half) / cell));
-			if (ia > ib) continue;
-			float z = (float)(a.z + zdx * (ia * (double)cell + half - a.x) + zdy * (py - a.y));
-			const float zstep = (float)(zdx * cell * step);
-			const size_t more = pieces + size_t(ib - ia) / step + 1;
-			if (more > fr.size()) fr.resize(std::max(more, fr.size() * 2 + 65536));
-			F *const fp = fr.data() - 1;   // (a piece's number is its place, one more)
-			u32 *const hp = head.data();
-			size_t cidx = (size_t)j * gw + ia;
-			for (int i = ia; i <= ib; i += step, cidx += (size_t)step, z += zstep)
-			{
-				const u32 f = hp[cidx], me = ++pieces;
-				fp[me] = {z, k, f};
-				if (!f) { hp[cidx] = me; continue; }
-				if (!fp[f].next) over.push_back((u32)cidx);
-				if (!(fp[f].z > z)) { hp[cidx] = me; continue; }
-				u32 b = f;   // (behind the last that's nearer; as deep as another: nearer than it, the key's order)
-				while (fp[b].next && fp[fp[b].next].z > z) b = fp[b].next;
-				fp[me].next = fp[b].next;
-				fp[b].next = me;
-			}
+			const Vert &p1 = *vv[e], &p2 = *vv[(e + 1) % 3];
+			q.ea[e] = (double)p1.y - p2.y; q.eb[e] = (double)p2.x - p1.x; q.ec[e] = -(q.ea[e] * p1.x + q.eb[e] * p1.y);
+			if (det < 0) { q.ea[e] = -q.ea[e]; q.eb[e] = -q.eb[e]; q.ec[e] = -q.ec[e]; }
 		}
 	}
-	if (over.empty()) return;
-	// every neighbouring pair at a pixel is an order two triangles must have
-	// (each pair once, with how many pixels want it: a table, the same pair at the next pixel most often. Kept one a pixel
-	// and sorted, a frame's took 2 to 4 ms, and slower PCs dropped pictures on rc6)
+	};
+	if (many) helpers_run(threads, n, set_up, threads * 2);
+	else set_up(0, n);
+	// The rows in bands, three a thread (what's see-through is most often in some of them only)
+	const int nbands = many ? std::min(threads * 3, gh) : 1;
+	if ((int)bands.size() < nbands) bands.resize(nbands);
+	auto look = [&](Band &bd, int row0, int row1) {   // (rows row0 to row1, that one not)
+		std::vector<F> &fr = bd.fr;
+		std::vector<u32> &over = bd.over;
+		u32 pieces = 0;
+		over.clear();
+		for (u32 k = 0; k < n; k++)
+		{
+			const auto [j0, j1] = rows[k];
+			if (j1 < row0 || j0 >= row1) continue;
+			const Set &q = sets[k];
+			const int step = q.step, i0 = q.i0, i1 = q.i1, je = std::min(j1, row1 - 1);
+			const float zstep = (float)(q.zdx * cell * step);
+			for (int j = (std::max(j0, row0) + step - 1) / step * step; j <= je; j += step)
+			{
+				const double py = j * (double)cell + half;
+				double xl = i0 * (double)cell + half, xr = i1 * (double)cell + half;
+				bool empty = false;
+				for (int e = 0; e < 3 && !empty; e++)
+				{
+					const double r = q.eb[e] * py + q.ec[e];   // ea * x + r >= 0
+					if (q.ea[e] == 0) { if (r < 0) empty = true; continue; }
+					const double cut = -r / q.ea[e];
+					if (q.ea[e] > 0) xl = std::max(xl, cut); else xr = std::min(xr, cut);
+				}
+				if (empty || xl > xr) continue;
+				const int ia = (std::max(i0, up((xl - half) / cell)) + step - 1) / step * step, ib = std::min(i1, down((xr - half) / cell));
+				if (ia > ib) continue;
+				float z = (float)(q.az + q.zdx * (ia * (double)cell + half - q.ax) + q.zdy * (py - q.ay));
+				const size_t more = pieces + size_t(ib - ia) / step + 1;
+				if (more > fr.size()) fr.resize(std::max(more, fr.size() * 2 + 16384));
+				F *const fp = fr.data() - 1;   // (a piece's number is its place, one more)
+				u32 *const hp = head.data();
+				size_t cidx = (size_t)j * gw + ia;
+				for (int i = ia; i <= ib; i += step, cidx += (size_t)step, z += zstep)
+				{
+					const u32 f = hp[cidx], me = ++pieces;
+					fp[me] = {z, k, f};
+					if (!f) { hp[cidx] = me; continue; }
+					if (!fp[f].next) over.push_back((u32)cidx);
+					if (!(fp[f].z > z)) { hp[cidx] = me; continue; }
+					u32 b = f;   // (behind the last that's nearer; as deep as another: nearer than it, the key's order)
+					while (fp[b].next && fp[fp[b].next].z > z) b = fp[b].next;
+					fp[me].next = fp[b].next;
+					fp[b].next = me;
+				}
+			}
+		}
+		bd.pieces = pieces;
+		// every neighbouring pair at a pixel is an order two triangles must have
+		// (each pair once, with how many pixels want it. Kept one a pixel and sorted, a frame's took 2 to 4 ms, and slower
+		// PCs dropped pictures on rc6)
+		bd.pairs.clear();
+		size_t wrong = 0;
+		for (u32 cidx : over)
+			for (u32 at = head[cidx]; fr[at - 1].next; at = fr[at - 1].next)
+			{
+				const F &near = fr[at - 1], &far = fr[near.next - 1];
+				const u32 ka = far.k, kb = near.k;
+				if (ka == kb) continue;
+				// (as good as one depth, a layer laid on another: the list's order, which the key's order kept, is
+				// kept here too, as a pair of its own, or moving one of them for another pair's sake could swap them)
+				if (near.z - far.z <= near.z * 1e-6f)
+					bd.pairs.want((u64)std::min(ka, kb) << 32 | std::max(ka, kb), 1);
+				else
+				{
+					bd.pairs.want((u64)ka << 32 | kb, 1);
+					wrong += ka > kb;
+				}
+			}
+		bd.wrong = wrong;
+	};
+	if (nbands == 1) look(bands[0], 0, gh);
+	else
+		helpers_run(threads, (size_t)nbands, [&](size_t a, size_t b) {
+			for (size_t i = a; i < b; i++) look(bands[i], int((size_t)gh * i / nbands), int((size_t)gh * (i + 1) / nbands));
+		}, nbands);
+	size_t wrong = 0, twoway = 0, pieces = 0;
+	for (int i = 0; i < nbands; i++) wrong += bands[i].wrong, pieces += bands[i].pieces;
+	if (!wrong) return;   // (the key's order already draws every pixel seen in order)
+	if (nbands > 1)   // (the bands' pairs together; what comes below is the same whatever order they come in)
+	{
+		all.clear();
+		for (int i = 0; i < nbands; i++)
+			for (const Pair &p : bands[i].pairs.uniq) all.want(p.key, p.count);
+	}
+	const Pairs &pairs = nbands > 1 ? all : bands[0].pairs;
 	edges.clear();
 	weight.clear();
-	// (slots: a place in uniq, one more; 0 free. A power of two, at most half full)
-	uniq.clear();
-	if (slots.size() < 4096) slots.resize(4096);
-	std::fill(slots.begin(), slots.end(), 0);
-	auto slot_of = [&](u64 key) {
-		size_t at = size_t(key * 0x9E3779B97F4A7C15ull >> 32) & (slots.size() - 1);
-		while (slots[at] && uniq[slots[at] - 1].key != key) at = (at + 1) & (slots.size() - 1);
-		return at;
-	};
-	u32 last[2] = {};   // (the last two pairs' places, one more)
-	auto want = [&](u64 key) {
-		for (u32 l : last)
-			if (l && uniq[l - 1].key == key) { uniq[l - 1].count++; return; }
-		size_t at = slot_of(key);
-		if (!slots[at])
-		{
-			if ((uniq.size() + 1) * 2 > slots.size())
-			{
-				slots.assign(slots.size() * 2, 0);
-				for (u32 i = 0; i < uniq.size(); i++) slots[slot_of(uniq[i].key)] = i + 1;
-				at = slot_of(key);
-			}
-			uniq.push_back({key, 0});
-			slots[at] = (u32)uniq.size();
-		}
-		uniq[slots[at] - 1].count++;
-		last[1] = last[0], last[0] = slots[at];
-	};
-	size_t wrong = 0, twoway = 0;
-	for (u32 cidx : over)
-		for (u32 at = head[cidx]; fr[at - 1].next; at = fr[at - 1].next)
-		{
-			const F &near = fr[at - 1], &far = fr[near.next - 1];
-			const u32 ka = far.k, kb = near.k;
-			if (ka == kb) continue;
-			// (as good as one depth, a layer laid on another: the list's order, which the key's order kept, is
-			// kept here too, as a pair of its own, or moving one of them for another pair's sake could swap them)
-			if (near.z - far.z <= near.z * 1e-6f)
-				want((u64)std::min(ka, kb) << 32 | std::max(ka, kb));
-			else
-			{
-				want((u64)ka << 32 | kb);
-				wrong += ka > kb;
-			}
-		}
-	if (!wrong) return;   // (the key's order already draws every pixel seen in order)
 	// (two triangles that pass through each other are in front of one another at different pixels: the order most
 	// of their pixels want is kept, the other dropped; as many each way, the key's)
-	for (const Pair &p : uniq)
+	for (const Pair &p : pairs.uniq)
 	{
 		const u64 e = p.key;
-		if (const u32 at = slots[slot_of(e << 32 | e >> 32)])
+		if (const u32 at = pairs.slots[pairs.slot_of(e << 32 | e >> 32)])
 		{
-			const u32 other = uniq[at - 1].count;
+			const u32 other = pairs.uniq[at - 1].count;
 			if (p.count < other || (p.count == other && (e >> 32) > (u32)e)) { twoway++; continue; }
 		}
 		edges.push_back(e);
@@ -899,6 +968,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	for (u32 k = 0; k < n; k++)
 	{
 		if (seen[k]) continue;
+		if (indeg[k] == indeg[k + 1]) { seen[k] = ~0u; out.push_back(k); continue; }   // (nothing it waits for: most of them)
 		waiting.assign(1, k);
 		held.push_back(k);
 		seen[k] = lowest[k] = ++when;
@@ -957,7 +1027,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		if (ms > worst || mode >= 3)
 		{
 			worst = std::max(worst, ms);
-			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, (size_t)pieces, edges.size(), wrong, twoway, forced, ms);
+			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, pieces, edges.size(), wrong, twoway, forced, ms);
 		}
 	}
 }
@@ -1079,7 +1149,7 @@ void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 
 	// Translucent triangles back to front (smallest 1/w first), stable
 	cx.sorted_tr = sc.tris[L_TRANS];
 	sort_by_zkey(cx.sorted_tr, cx.sort_tmp);
-	order_translucent(sc, cx.sorted_tr, width, height, opt.scale, cx.cull_small);
+	order_translucent(sc, cx.sorted_tr, width, height, opt.scale, cx.cull_small, opt.threads);
 	cx.lists[0] = &sc.tris[L_OPAQUE];
 	cx.lists[1] = &sc.tris[L_PUNCH];
 	cx.lists[2] = getenv("VF4_PIXEL_SORT") ? &sc.tris[L_TRANS] : &cx.sorted_tr;   // (sorted per pixel: the list's own order)

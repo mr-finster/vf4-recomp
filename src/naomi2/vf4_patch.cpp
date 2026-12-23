@@ -542,6 +542,11 @@ struct CustomAt
 	// Final Tuned's select's words: each player's fighter, then each one's costume (0 A, 1 B, 2 and 3 the VF1 model in
 	// A's and B's colours; the VF1 model itself is asked for with rob_obj_alt_req, the costume left 0 or 1); 0 none
 	uint32_t select_words = 0;
+	// The two in the fight as the select left them, a word each: player 1's fighter, player 2's, then their costumes (0 A,
+	// 1 B, the other way round for the crossed fighters, COSTUMES_CROSSED; Final Tuned's 2 and 3 the VF1 model's). Every
+	// version's (22 Dec: main RAM with the same two fighters picked in A and in B; then nine fighters picked with Punch
+	// alone, which is A for player 1: 1 for the crossed ones, 0 for the others, in all three games)
+	uint32_t picked = 0;
 	// Final Tuned's change moves: the look record's word at +0x1A, bits 5 (A) and 6 (B), where a card's choices go
 	// (VF.NET's "tec_1p"); the fight's setup (0x0C063A60) copies them into its own word (fight work +0x1C0, bits 7 and
 	// 8, the move scripts' test, 0x0C069960) only for a card, a test the code patch takes out; 0 none
@@ -559,17 +564,21 @@ struct CustomAt
 constexpr uint32_t VF4_LOOK_BASE = 192;
 const CustomAt *custom_at(const Board &board)
 {
-	static const CustomAt EVO_CART = {
-		{{0xAF758, 0x8B04, 0xA004}, {0xAF782, 0xD01A, 0xD021}, {0xAF790, 0xD016, 0xD01D}, {0xAD620, 0xD059, 0xD061},
+	static const CustomAt EVO_CART = [] {
+		CustomAt c{{{0xAF758, 0x8B04, 0xA004}, {0xAF782, 0xD01A, 0xD021}, {0xAF790, 0xD016, 0xD01D}, {0xAD620, 0xD059, 0xD061},
 		 {0xAD638, 0x8B07, 0xA007}},
 		{{0xAF808, 0x0C2711A4, 0x0C019D38}, {0xAD7A8, 0x0C334118, 0x0C019D38}},
 		0x19D38, 0x31B0DC, 0xAC, 0x241BE8, 0x134218, 0x28A078, 0x28A1A8, 12, 0x3001CC};
+		c.picked = 0x241D30;
+		return c;
+	}();
 	// Evolution's disc: no region tests on the way (and it loads the items' models, which the cart has none of):
 	// only the card tests, items and colours
 	static const CustomAt EVO_DISC = [] {
 		CustomAt c{{{0xB1D1E, 0x8B04, 0xA004}, {0xAFB6A, 0x8B07, 0xA007}}, {}, 0,
 		           0x31B55C, 0xAC, 0x30EA9C, 0, 0x290BFC, 0, 0, 0};
 		c.costume_swap = 0x144D08;   // (the same sixteen bytes as Final Tuned's at 0x1682FC, found by them, 15 Dec)
+		c.picked = 0x24CC84;
 		return c;
 	}();
 	// Final Tuned's disc: the Evo disc's shape (two card tests, a human's bit 2 of a byte), its records 0x68 apart (the
@@ -584,7 +593,7 @@ const CustomAt *custom_at(const Board &board)
 		c.items_at[1] = 0x34;
 		c.hair_eyes_at = 0x4E;
 		c.items_counted = true;
-		c.select_words = 0x2926E0;
+		c.select_words = c.picked = 0x2926E0;
 		c.moves_at = 0x1A;
 		c.costume_swap = 0x1682FC;
 		return c;
@@ -613,7 +622,7 @@ const CustomAt *custom_at(const Board &board)
 		c.item_entry = 28;
 		c.item_first = 33;
 		c.look_base = VF4_LOOK_BASE;
-		c.fighters = disc ? 0x168414 : 0x16382C;
+		c.fighters = c.picked = disc ? 0x168414 : 0x16382C;
 		return c;
 	};
 	static const CustomAt VF4_CART = first_vf4(false), VF4_DISC = first_vf4(true);
@@ -888,8 +897,15 @@ void solve_shift(uint32_t from, uint32_t to, int &bright, int &sat, int &hue)
 // shifted from the part's colour as made to it. The part's colour as made not known yet (its swatches being made):
 // the textures left as made. Both versions: Evolution's entries carry the same shift, its texture lit white too.
 constexpr uint32_t NEUTRAL = 0xCCCCCC;
-void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool same_everywhere)
+// (crossed_right: a crossed fighter's own part colours go to the costume they were chosen for. The table's costume c is the
+// one the game's c ^ 1 reads, and took costume c's colours: with a dressing of its own on Type B, Type A wore B's own
+// colours, or the game's second one where B had none, and B wore A's. Unseen while both costumes were dressed alike, till
+// 3 Dec. Seen 22 Dec: Wolf and Sarah in Final Tuned and Wolf in Evolution, red asked for on Type A alone and white shown.
+// Off only online with an rc10, which has it so in the game's memory. VF4_PARTS_CROSSED=1: as before)
+void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool same_everywhere, bool crossed_right)
 {
+	static const bool parts_crossed = getenv("VF4_PARTS_CROSSED") != nullptr;
+	if (parts_crossed) crossed_right = false;
 	const ColourTab *t = colour_tab(board);
 	if (!t) return;
 	uint8_t *r = board.ram.data();
@@ -900,14 +916,15 @@ void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool
 		{
 			for (int c = 0; c < 2; c++)
 			{
+				const int seen = c ^ (COSTUMES_CROSSED >> f & 1);   // (the costume picked, and the swatches', that the table's c is)
 				// (each costume's own: B's when it has its own dressing, 3 Dec)
-				const uint32_t mine_rgb = looks[f].as_costume(c).rgb[k];
-				const uint32_t rgb = mine_rgb ? mine_rgb : looks2 ? looks2[f].as_costume(c).rgb[k] : 0;
+				const int dressed = crossed_right ? seen : c;
+				const uint32_t mine_rgb = looks[f].as_costume(dressed).rgb[k];
+				const uint32_t rgb = mine_rgb ? mine_rgb : looks2 ? looks2[f].as_costume(dressed).rgb[k] : 0;
 				if (!rgb) continue;
 				const uint32_t R = rgb >> 16 & 255, G = rgb >> 8 & 255, B = rgb & 255;
 				std::vector<uint32_t> at;
 				colour_words(board, *t, f, c, k, 1, at);
-				const int seen = c ^ (COSTUMES_CROSSED >> f & 1);   // (the swatches' costume)
 				const int32_t made = same_everywhere ? -1 : made_on_screen[f][seen][k].load();   // (online: not this machine's measure)
 				bool masked = same_everywhere;   // (online: as if known, the game's side the same on both; the renderer's own)
 				if (!same_everywhere)
@@ -946,6 +963,22 @@ void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool
 	// own hair and eye colours: value 1's textures recoloured where the game's own values differ (recolour.h); own
 	// colours, a part's textures as made (a texture with a colour of its own is shifted to light grey, so no longer as
 	// made: not matched)
+	// (a costume nobody in the fight wears is left out: a fighter's two share some textures, and the one worn took the other's
+	// own colours there, the last of the two in the list, once both were measured: 22 Dec, Sarah in Final Tuned, red on A and
+	// blue on B, her belt and soles blue on A. Only while a fight's on, its loading done: the select, and Customize's preview
+	// on its way to one, as before. VF4_BOTH_COSTUMES=1: always)
+	int worn[2] = {-1, -1};
+	static const bool both_costumes = getenv("VF4_BOTH_COSTUMES") != nullptr;
+	const CustomAt *at = custom_at(board);
+	if (const uint32_t ph = vf4_fight_phase(board); at && at->picked && !both_costumes && ph >= 5 && ph <= 15)
+		for (int pl = 0; pl < 2; pl++)
+		{
+			const uint32_t f = rd32(r, at->picked + 4u * uint32_t(pl)), c = rd32(r, at->picked + 8 + 4u * uint32_t(pl));
+			if (f < uint32_t(VF4_FIGHTERS) && c < 4) worn[pl] = int(f * 2 + ((c ^ COSTUMES_CROSSED >> f) & 1));
+		}
+	auto not_worn = [&worn](int f, int c) {
+		return (worn[0] >> 1 == f || worn[1] >> 1 == f) && worn[0] != f * 2 + c && worn[1] != f * 2 + c;
+	};
 	{
 		auto list = std::make_shared<std::vector<TexRecolour>>();
 		std::lock_guard<std::mutex> g(masks_m);
@@ -953,15 +986,16 @@ void own_colours(Board &board, const Vf4Look *looks, const Vf4Look *looks2, bool
 			for (int part = 0; part < 6; part++)
 			{
 				auto own = [part](const Vf4Look &l) { return part >= 2 ? l.rgb[part - 2] : part ? l.eye_rgb : l.hair_rgb; };
-				for (int c = 0; c < 2; c++)   // (the swatches' costume c: the game's c ^ crossed, its own dressing)
+				for (int c = 0; c < 2; c++)   // (the costume picked, and the swatches')
 				{
-					// (hair and eyes: the swatches' costume is the game's own. The crossing is the colour table's, the
-					// parts'; put on these two as well, a crossed fighter's Type A took Type B's own hair colour and B took
-					// A's, none at all when the other costume had none: 21 Dec, Wolf with a dressing of his own on B,
-					// purple hair on A, grey in the fight. Unseen while both costumes were dressed alike.
-					// VF4_MASKS_CROSSED=1: as before)
+					// (its textures take its own colours. The crossing is the colour table's alone (above): put on these as
+					// well, a crossed fighter's Type A took Type B's own hair colour and B took A's, none at all when the
+					// other costume had none: 21 Dec, Wolf with a dressing of his own on B, purple hair on A, grey in the
+					// fight; and their parts, 22 Dec, as the table's words were (crossed_right). VF4_MASKS_CROSSED=1: hair
+					// and eyes as before)
 					static const bool crossed_all = getenv("VF4_MASKS_CROSSED") != nullptr;
-					const int g = part < 2 && !crossed_all ? c : c ^ int(COSTUMES_CROSSED >> f & 1);
+					if (not_worn(f, c)) continue;
+					const int g = (part < 2 ? !crossed_all : crossed_right) ? c : c ^ int(COSTUMES_CROSSED >> f & 1);
 					const uint32_t rgb = own(looks[f].as_costume(g)) ? own(looks[f].as_costume(g)) : looks2 ? own(looks2[f].as_costume(g)) : 0;
 					if (!rgb) continue;
 					for (const auto &m : masks_of[f][c][part]) list->push_back({m, rgb & 0xFFFFFF});
@@ -1034,7 +1068,41 @@ static void shaved_head(Board &board, bool on)
 	if (const uint32_t want = on ? now : was; rd32(r, at) != want) ram_set(board, at, &want, uint32_t(4));
 }
 
-bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere)
+// Final Tuned's old life gauge and timer, VF1's, for a match with both players on the VF1 model (GitHub issue 31). The
+// select's end (0x0C04D200) asks for it (0x0C28ED30 = 1) when both picked the model with their card's P+K
+// (rob_alt_model_card, 0x0C299258 + side). Customize's is asked for with rob_obj_alt_req (0x0C293D8C + side), which the
+// loader sets from the card's only later, so the test takes either, for each player: a match of one of each has it too.
+// Its words from 0x0C04D27C, the second address in the padding after the function. (Online only where both builds have
+// it, vf4_netplay.cpp's after_rc10_of: the two sides compare main RAM, and rc10's has the test as made. And only with a
+// VF1 model on in a look: an rc10 watching two others stays in step else.) VF4_NO_VF1_GAUGE=1: as made
+static void vf1_gauge(Board &board, bool on)
+{
+	static constexpr uint32_t AT = 0x4D27C, WORD = 0x4D2D0, PAD = 0x00090009, CARD = 0x0C299258, REQ = 0x0C293D8C;
+	static const uint16_t MADE[] = {0xD211, 0x6120, 0x2118, 0x8905, 0x6123, 0x7101, 0x6110, 0x2118, 0xE401, 0x8B00};
+	static const uint16_t EITHER[] = {
+		0xD211,   // 0C04D27C mov.l @(0x0C04D2C4),r2   the cards' two (as made)
+		0xD314,   //          mov.l @(0x0C04D2D0),r3   the asked for's two
+		0x6121,   //          mov.w @r2,r1
+		0x6431,   //          mov.w @r3,r4
+		0x241B,   //          or r1,r4                 a byte a player
+		0x6148,   //          swap.b r4,r1
+		0x2419,   //          and r1,r4                both
+		0xE101,   //          mov #1,r1
+		0xA001,   //          bra 0x0C04D292           the call, r4 what's asked
+		0x2419,   //          and r1,r4
+	};
+	const std::vector<uint8_t> &rom = board.cart.rom;
+	if (!board.cart.gdrom || rom.size() < 0x138 || memcmp(&rom[0x134], "BHX", 4) != 0) return;
+	static const bool off = getenv("VF4_NO_VF1_GAUGE") != nullptr;
+	const uint8_t *r = board.ram.data();
+	const bool made = memcmp(r + AT, MADE, sizeof MADE) == 0 && rd32(r, WORD) == PAD, ours = memcmp(r + AT, EITHER, sizeof EITHER) == 0 && rd32(r, WORD) == REQ;
+	if (rd32(r, 0x4D2C4) != CARD || (!made && !ours)) return;   // (not the game's code there, or not yet)
+	const bool want = on && !off;
+	if (want && made) ram_set(board, WORD, &REQ, 4), ram_set(board, AT, EITHER, sizeof EITHER);
+	else if (!want && ours) ram_set(board, AT, MADE, sizeof MADE), ram_set(board, WORD, &PAD, 4);
+}
+
+bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere, bool after_rc10)
 {
 	const CustomAt *c = custom_at(board);
 	if (!c || !custom_in_place(board, *c)) return false;
@@ -1052,7 +1120,10 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 			if (board.cpu.rec) board.cpu.rec->code_written(p.at, 4);
 		}
 	shaved_head(board, looks != nullptr);
-	own_colours(board, looks, looks2, same_everywhere);
+	bool vf1_on = false;
+	for (int f = 0; f < VF4_FIGHTERS; f++) vf1_on = vf1_on || (looks && looks[f].vf1) || (looks2 && looks2[f].vf1);
+	vf1_gauge(board, vf1_on && after_rc10);
+	own_colours(board, looks, looks2, same_everywhere, after_rc10);
 	if (!looks) return true;
 	for (int pl = 0; pl < 2; pl++)
 	{
@@ -1088,7 +1159,7 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 		const int f = (c->fighters ? r[c->fighters + 4u * pl] : rec[3]) & 15;
 		if (f >= VF4_FIGHTERS) continue;
 		// (each costume's group its own dressing: A's at the first place, B's at the second, 3 Dec; the hair and eyes'
-		// byte A's low half, B's high)
+		// byte A's high half, B's low)
 		uint8_t he_of[2] = {};
 		for (int g = 0; g < 2; g++)
 		{
@@ -1108,8 +1179,11 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 						items[k] = uint8_t(l.item[k] - c->look_base - 1 + c->item_first);
 				}
 			ram_set(board, uint32_t(rec - r) + c->items_at[g], items, 4);   // (ram_set: the page marked for the rollback's saves)
+			// (an own colour: value 1's place. The first VF4 has none of them, no table known: a look with one, made in the
+			// other games, has the colour chosen under it there. It had value 1, the game's second: 22 Dec)
+			const bool own = !after_rc10 || colour_tab(board);
 			uint32_t colours = 0;
-			for (int k = 0; k < 4 && !vf1; k++) colours |= uint32_t((l.rgb[k] ? 1 : l.colour[k]) & ((1u << c->colour_bits) - 1)) << (c->colour_bits * k);   // (an own colour: value 1's place)
+			for (int k = 0; k < 4 && !vf1; k++) colours |= uint32_t((l.rgb[k] && own ? 1 : l.colour[k]) & ((1u << c->colour_bits) - 1)) << (c->colour_bits * k);
 			ram_set(board, uint32_t(rec - r) + c->colours_at[g], &colours, c->colour_bits == 4 ? 2 : 4);
 			he_of[g] = uint8_t(((l.hair_rgb ? 1 : l.hair) & 3) << 2 | ((l.eye_rgb ? 1 : l.eye) & 3));   // (own hair and eye colours: value 1's place)
 		}
@@ -1640,6 +1714,14 @@ uint64_t owned_bits(const uint8_t *ram, int f, const std::bitset<256> &owned)
 			if (const int b = item_bit(ram, f, i); b >= 0) v |= uint64_t(1) << b;
 	return v;
 }
+// The games a card says were played, all of them (2 Dec, the testers: a total means something, a card's plays left don't).
+// The records are the matches against people since 19 Dec, and summed up they had a player of the computer's at 0 or 1
+int card_plays(const Vf4Card &c)
+{
+	int games = 0;
+	for (const Vf4CardFighter &e : c.fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
+	return c.plays >= 0 ? c.plays : games;
+}
 void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const CardsAt &at)
 {
 	memset(out, 0, 128);
@@ -1657,9 +1739,7 @@ void card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram, const Car
 	// (its plays left, the low 9 bits (Final Tuned's 0x200 a mark it keeps; 0 the card refused), the game taking one
 	// as it's read: here the profile's games played, all fighters', counting up instead (2 Dec, the testers: a total
 	// played means something, plays left doesn't). One more than that written, so it shows the total; at most 510)
-	int games = 0;
-	for (const Vf4CardFighter &e : c.fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
-	const int left = std::clamp(games + 1, 1, 511);
+	const int left = std::clamp(card_plays(c) + 1, 1, 511);
 	p[17] = uint8_t(left), p[18] = uint8_t((left >> 8) | (ft ? 0x02 : 0x00));
 	const int body = ft ? 26 : 28;                    // (the body, after its CRC: its play id, experience, points, ... the emblem, the name)
 	p[body] = 0x60, p[body + 1] = 0x48;
@@ -1985,9 +2065,7 @@ bool first_cards_patch(Board &board, const Vf4Card (&cards)[2], bool english)
 			rec[4] = uint8_t(std::min(level, 21));
 			half(6, d.promote && level < 10 ? 94 : 0);
 			half(8, d.wins), half(10, d.losses);
-			int games = 0;
-			for (const Vf4CardFighter &e : c.fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
-			half(0x1A, std::min(games, 32767));
+			half(0x1A, std::min(card_plays(c), 32767));
 			half(0x1E, 1);
 			rec[0x33] = 0xFF;   // (no emblem)
 			const std::string e = c.name_typed ? card_name_euc(c.name) : std::string();
@@ -2007,7 +2085,7 @@ bool first_cards_patch(Board &board, const Vf4Card (&cards)[2], bool english)
 // match with rc6, which has none, would go out of step)
 bool vf4_cards_supported(const Board &board) { return cards_at(board) != nullptr || first_vf4(board); }
 
-bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
+bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english, bool long_comments)
 {
 	if (first_vf4(board)) return first_cards_patch(board, cards, english);
 	const CardsAt *at = cards_at(board);
@@ -2073,9 +2151,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 			uint16_t now;
 			memcpy(&now, r + at, 2);
 			if (now == 0) continue;   // (no card read in yet)
-			int games = 0;
-			for (const Vf4CardFighter &e : cards[p].fighters) games += std::max(0, e.wins) + std::max(0, e.losses);
-			const uint16_t want = uint16_t(std::clamp(games, 1, 32767));
+			const uint16_t want = uint16_t(std::clamp(card_plays(cards[p]), 1, 32767));
 			if (now != want) ram_set(board, at, &want, 2);
 		}
 	}
@@ -2479,15 +2555,13 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english)
 				uint32_t phase;
 				memcpy(&phase, r + 0x243148, 4);
 				const uint32_t slot = BAR_SLOTS + 8u * uint32_t(p);
-				// (20 Dec, oneframekill: "difficult to read as it goes by so quickly"; the owner's choice: up from the
-				// player's entrance till the round starts. Once shown it's held through the rest of the phase, the other's
-				// entrance and the Ready poses. VF4_COMMENT_SHORT=1: the entrance only, as before)
-				static const bool brief = getenv("VF4_COMMENT_SHORT") != nullptr;
 				const bool entrance = r[0x37BA30 + 0x86Cu * uint32_t(p) + 6] == 1 && r[0x37BA30 + 0x86Cu * uint32_t(1 - p) + 6] != 1;   // (both at 1: the Ready poses, no one's entrance)
-				// (and both from the first entrance, the owner's second choice: player 2's is the last entrance before the
-				// round, so held alone it stayed its 2.8 s)
+				// (rc10 alone had both up from the first entrance till the round starts, oneframekill's wish ("goes by so
+				// quickly"); theirs too that it goes back, 22 Dec: "it looked better and original", the two at once "looks
+				// off". Kept for a match with an rc10, which has it so in the game's memory. VF4_COMMENT_LONG=1: always)
+				static const bool always_long = getenv("VF4_COMMENT_LONG") != nullptr;
 				const bool either = (r[0x37BA30 + 6] == 1) != (r[0x37BA30 + 0x86Cu + 6] == 1);
-				if (phase == 7 && (brief ? entrance : either || r[slot] == uint8_t(ID[p])))
+				if (phase == 7 && (long_comments || always_long ? either || r[slot] == uint8_t(ID[p]) : entrance))
 				{
 					const uint8_t id = uint8_t(ID[p]);
 					const uint16_t hold = 2;   // (held each field while it plays; out as soon as it ends)

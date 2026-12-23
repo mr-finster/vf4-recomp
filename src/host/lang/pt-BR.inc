@@ -137,7 +137,7 @@ T(D_CARD_TEXT_HELP, "O texto pequeno dos painéis do cartão: japonês como no f
 T(D_CARD_TEXT_JA, "Japonês (fliperama)")
 T(D_CARD_TEXT_EN, "Inglês")
 T(D_FREECAM, "Câmera livre")
-T(D_FREECAM_HELP, "Voe com uma câmera ao redor da luta: WASD + mouse (E/Espaço sobe, Q/Ctrl desce, Shift mais rápido, R volta à câmera do jogo) ou os analógicos (LT/RT desce/sobe, Y volta). F4, ou Back + R3 no controle. Só a imagem muda: o jogo é exatamente o mesmo. Desligada a cada início. Vale ao fechar o menu.")
+T(D_FREECAM_HELP, "Voe com uma câmera ao redor da luta: WASD + mouse (E/Espaço sobe, Q/Ctrl desce, Shift mais rápido, R volta) ou os analógicos (LT/RT desce/sobe, Y volta). F4, ou Back + R3 no controle. P, ou Back + L3, pausa offline para uma imagem. Só a imagem muda. Desligada a cada início. Vale ao fechar o menu.")
 T(D_FREECAM_NOT_ONLINE, "Não enquanto joga online")
 T(FREECAM_ON_KEYS, "Câmera livre: WASD + mouse, ou os analógicos. F4 para sair")
 T(FREECAM_ON_PAD, "Câmera livre: analógicos, LT/RT desce/sobe. Back + L3 pausa, Back + R3 para sair")

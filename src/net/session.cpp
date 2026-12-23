@@ -880,6 +880,10 @@ void Session::quit(uint8_t reason)
 	Out q(QUIT, token);
 	if (reason) q.u8(reason);   // (after the rest: a build that reads none is as before)
 	for (int i = 0; i < 3; i++) send_packet(q.b);
+	// (tests: VF4PLAY_TEST_PING_MS's packets still held go now, this last one with them: nothing polls this session again,
+	// and the other side waited out its time instead of being told)
+	for (const auto &h : held_out) link.send(h.second.data(), h.second.size());
+	held_out.clear();
 	finish(End::quit, "You left the match.");
 }
 

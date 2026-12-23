@@ -8,11 +8,15 @@ set -e
 cd "$(dirname "$0")/../.."
 VERSION=${VF4_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
 export VF4_VERSION=$VERSION
-tools/mac/build_release.sh
 NAME="Virtua Fighter 4 Recomp"
 # (its own folder, made again each time: never build/release, where the app may be played from with its saves beside it)
 OUT=${VF4_PACKAGE_OUT:-build/package}   # (VF4_PACKAGE_OUT: another folder, a check's, the one played from left alone)
 APP="$OUT/$NAME.app"
+# (nor any folder with more in it than a package: the app played from there has its saves and settings beside it, and
+# they'd go with the old package)
+MORE=$(/bin/ls -A "$OUT" 2>/dev/null | /usr/bin/grep -vxE "$NAME\.app|pkg|VirtuaFighter4Recomp-mac.*\.zip|README\.txt|LICENSES\.txt|\.DS_Store" | head -5 | tr '\n' ' ' || true)
+[ -z "$MORE" ] || { echo "package.sh: $OUT has more in it than a package ($MORE): not touched. Name another folder with VF4_PACKAGE_OUT" >&2; exit 1; }
+tools/mac/build_release.sh
 rm -rf "$OUT" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets"
 cp build/rel/bin/vf4play "$APP/Contents/MacOS/$NAME"
 strip -S -x "$APP/Contents/MacOS/$NAME"   # (no debug info: it holds the build's own paths)

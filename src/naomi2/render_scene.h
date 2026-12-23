@@ -1,6 +1,7 @@
 // The renderer's inside: what a frame turns into before drawing (screen-space triangles with their polygon
 // state), the builder that makes it from the TA and Elan streams, and the rasterizer that draws it.
 #pragma once
+#include <functional>
 #include "recolour.h"
 
 #include <cstdint>
@@ -125,7 +126,7 @@ struct Scene;
 // One order for every rasterizer. cell: the picture's pixels to one of the game's; cull_small as the rasterizers'.
 // VF4_TRANS_ORDER=0 without, =2 says what it did.
 extern std::atomic<bool> trans_order_on;   // (false: left out for now, the computer can't keep up: vf4play's)
-void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small);
+void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small, int threads);
 
 // Modifier volume triangle, already projected
 struct MvTri
@@ -182,6 +183,7 @@ struct Scene
 };
 // A scene built for the GPU's lighting, lit on the CPU (drawn there after all): its colours as light_vertex makes them
 void light_cpu(Scene &sc);
+void helpers_run(int threads, size_t n, const std::function<void(size_t, size_t)> &f, int slices);   // (elan_geom.cpp: f over [0, n) on this thread and its lighting helpers, in so many slices)
 void thread_pool_end();   // (elan_geom.cpp: this thread's lighting helpers ended, before the thread ends)
 
 // The Elan's state that lasts between frames
@@ -260,6 +262,7 @@ public:
 	// Runs the lighting left for later (vertices of polygon lists the near plane doesn't cut), on `threads` threads;
 	// call once the streams are in. The results are the same as lighting each vertex where it was made.
 	void finish(int threads);
+	int threads = 4;   // (the batches' own: the host's count, fewer on a small machine)
 	u64 elan_polys = 0, elan_culled = 0, ta_polys = 0;
 	// Smooth motion: record, the lists' vertices kept (a frame drawn whole); blend_from with t below 1, each list
 	// placed t of the way from its match there to here (one that's moved further than its size, as at a cut, isn't)

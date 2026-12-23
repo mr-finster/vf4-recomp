@@ -309,8 +309,14 @@ struct Preview::Impl
 		board->maple.buttons[0] = buttons;
 		board->maple.buttons[1] = 0;
 		field_done = false;
+		const bool soft = gentle.load(std::memory_order_relaxed);
+		const auto from = soft ? clk::now() : clk::time_point{};
 		while (!field_done) board->cpu.run();
+		// (beside a game being played: twice as long left to it as this field took. Flat out, a tester's i7-3770 had the
+		// game at 8 fields a second beside this board, rc4)
+		if (soft) std::this_thread::sleep_for(std::min<clk::duration>(2 * (clk::now() - from), std::chrono::milliseconds(200)));
 	}
+	std::atomic<bool> gentle{false};   // (Preview::gently)
 	// the fight's phase: 5 the stage's fly-in, 6 and 7 the entrances, 8 a round's start, 9 its "Ready", 10 the fight
 	uint32_t phase() const { return vf4_fight_phase(*board); }   // (Evolution's numbers on every version)
 	// the camera round player 1 (where the stage starts them: on most at x -1 facing along x, floor at 4, though some
@@ -666,6 +672,7 @@ float Preview::crop() const
 uint32_t Preview::fields() const { return d->shown_fields.load(std::memory_order_relaxed); }
 void Preview::alone(bool on) { d->alone = on; }
 void Preview::detail(int scale) { d->want_scale = std::clamp(scale, 1, 12); }
+void Preview::gently(bool on) { d->gentle.store(on, std::memory_order_relaxed); }
 
 void Preview::tap(bool on)
 {

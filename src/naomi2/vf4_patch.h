@@ -101,7 +101,7 @@ uint32_t vf4_music_base(const Board &board);
 // changes until a look's set. Then each field, each human player's record gets their fighter's look. The first VF4
 // (cart and disc) dresses a card's player from the card's own record (items and colours, no hair or eyes; no region
 // test): its card tests pass, and its test that the card owns the item. Call every field; null looks: the code as it was.
-inline constexpr int VF4_FIGHTERS = 16;   // (the game's own numbers: 0 Akira, 1 Sarah, ... 13 Dural (none), 15 Goh)
+inline constexpr int VF4_FIGHTERS = 16;   // (the game's own numbers: 0 Akira, 1 Sarah, ... 13 Dural (none), 14 Goh, 15 Brad)
 struct Vf4Look
 {
 	uint8_t item[4] = {};     // the item in each of the 4 places (its number in the fighter's list), 0 none
@@ -184,7 +184,10 @@ void vf4_custom_masks(int fighter, int costume, int part, std::vector<TexMask> m
 uint64_t vf4_custom_made_changes();   // (a count of them: a look with own colours shown again when it moves)
 bool vf4_custom_patch(Board &board, const Vf4Look *looks /* VF4_FIGHTERS of them, or null */, bool both = false /* the CPU's too */,
                       const Vf4Look *looks2 = nullptr /* player 2's, if not the same */,
-                      bool same_everywhere = false /* online: own colours from their values alone, not this machine's measures */);
+                      bool same_everywhere = false /* online: own colours from their values alone, not this machine's measures */,
+                      bool after_rc10 = true /* online: what the builds after rc10 do otherwise in the game's memory (Final Tuned's VF1 life gauge for
+                      Customize's VF1 models; the crossed fighters' own part colours in the costume they were chosen for), where both have it.
+                      vf4_cards_patch's long_comments is the same, the other way round */);
 
 // A fight as it stands, for Game > Items earned by playing (src/host/unlocks.h), read each field: the fight's phase
 // (vf4_fight_phase's, Evolution's numbers: 9 a round's Ready, 12-14 its end, 15 the match's end), each player at the keys or not
@@ -301,6 +304,8 @@ struct Vf4Card
 	std::string comment;       // (Final Tuned: said in the bottom bar as the fight's intro starts, as VF.NET's PR was; up to 24, plain ASCII)
 	int emblem = 0;            // 0 none, 1-174
 	int fighter = 0;           // the card's own (not follow)
+	int plays = -1;            // the games played, all of them, the computer's too: the panel's PLAYS (-1: the records' below, against people:
+	                           // online, where that's all that's sent)
 	bool follow = false;
 	std::array<Vf4CardFighter, VF4_FIGHTERS> fighters{};
 	std::array<Vf4CardTitles, VF4_FIGHTERS> titles{};
@@ -365,7 +370,9 @@ bool vf4_cards_supported(const Board &board);
 int vf4_cards_format(const Board &board);   // (the version's card: 4 Final Tuned's, 2 Evolution's (the disc); 0 none)
 void vf4_card_make(const Vf4Card &c, uint8_t out[128], const uint8_t *ram = nullptr /* main RAM: the game's rank table */);
 // Call every field (outside lockstep: offline only); true while it's in force (Final Tuned, the game in place)
-bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english = true);   // (english: the first VF4's panel's words)
+// (english: the first VF4's panel's words. long_comments: Final Tuned's comments as rc10 has them, both from the first entrance till
+// the round starts: online with an rc10)
+bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english = true, bool long_comments = false);
 void vf4_cards_boot_patch(Board &board);
 void vf4_cards_none_patch(Board &board);   // (a match with no cards: the readers out of use, each frame)   // (an online match's boot: the readers in use, the cards not yet)
 // Final Tuned's own item awards, offline (docs/ITEMS-RESEARCH.md). vf4_card_item_bit: the card's bit for fighter f's

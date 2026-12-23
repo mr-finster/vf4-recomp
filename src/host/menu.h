@@ -84,6 +84,9 @@ public:
 	// (tests: the page of rows shown, if it doesn't fit whole: its rows past their space, where they'd scroll, or the
 	// panel past the window's bottom, or the help under them wider than the panel; empty if it fits, or a screen is shown)
 	std::string page_fit();
+	// (tests: a help text laid out in its place under the rows, a translation as small as it's let be: how much more it
+	// needs if it's cut, else empty)
+	std::string help_fit(const std::string &h);
 	void set_title(const std::string &text);    // (PAUSED; a match goes on under the menu: ONLINE MATCH)
 	void select_row(int i) { select(i); }
 	void set_test_held(int held) { m_test_held = held; }   // (tests: the left button down (1) or up (0) as SDL would say; -1 SDL's own)
@@ -232,6 +235,7 @@ private:
 
 	void build();                         // the current page into the document
 	void show_help();                     // the selected item's help under the items
+	void lay_help(const std::string &rml);
 	void scroll_to_selected();
 	void move(int d);
 	void move2d(int dx, int dy);          // (a screen's) to the nearest item that way

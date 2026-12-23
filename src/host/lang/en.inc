@@ -142,7 +142,7 @@ T(D_CARD_TEXT_HELP, "The small text on the game's card panels: Japanese as at th
 T(D_CARD_TEXT_JA, "Japanese (arcade)")
 T(D_CARD_TEXT_EN, "English")
 T(D_FREECAM, "Free camera")   // Display > Free camera: On / Off (not saved)
-T(D_FREECAM_HELP, "Fly a camera around the fight: WASD + mouse (E/Space up, Q/Ctrl down, Shift faster, R back to the game's camera), or the sticks (LT/RT down/up, Y back). F4, or Back + R3 on a pad. P, or Back + L3 on a pad, pauses the fight offline and the camera still moves, for a picture. Only the picture changes: the game plays exactly the same. Off at each start. It takes effect when the menu closes.")
+T(D_FREECAM_HELP, "Fly a camera around the fight: WASD + mouse (E/Space up, Q/Ctrl down, Shift faster, R back to the game's), or the sticks (LT/RT down/up, Y back). F4, or Back + R3 on a pad. P, or Back + L3, pauses offline for a picture. Only the picture changes. Off at each start. It takes effect when the menu closes.")
 T(D_FREECAM_NOT_ONLINE, "Not while playing online")   // (Free camera's value in a match of the player's own)
 T(FREECAM_ON_KEYS, "Free camera: WASD + mouse, or the sticks. F4 to leave")   // a toast as it turns on from the keyboard (key names as printed)
 T(FREECAM_ON_PAD, "Free camera: sticks, LT/RT down/up. Back + L3 pauses, Back + R3 to leave")   // ...from a pad
