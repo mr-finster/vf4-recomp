@@ -88,10 +88,10 @@ between those you have, and Game > Add a version finds more. Nothing in them is 
 | Linux (x86-64) | The same, with a Vulkan driver | The same, with a Vulkan driver |
 | Mac (Apple silicon) | Any M1 | Any M1 or newer |
 | Mac (Intel), macOS 11+ | A quad-core Core i5 or i7 | A 6-core Core i5 or i7 with Radeon graphics |
-| Steam Deck | Any model, Resolution 1x or 2x | Any model, Resolution 1x or 2x |
+| Steam Deck | Any model, Render scale 1x or 2x | Any model, Render scale 1x or 2x |
 | Linux on ARM (ARM64) | Faster than a Raspberry Pi 5, which is likely to run below full speed | An 8-core board with a Vulkan driver |
 
-**Minimum** plays at full speed most of the time at 1x, and can dip on the heaviest stages. **Recommended** is for a steady 60 at 4x. Every system needs 8 GB of memory and about 1 GB of free space with all five versions.
+**Minimum** plays at full speed most of the time at 1x, and can dip on the heaviest stages. **Recommended** is for a steady 60 at 4x (2x on the Steam Deck). Every system needs 8 GB of memory and about 1 GB of free space with all five versions.
 
 The game leans on one or two fast processor cores more than on the graphics card, and the first Virtua Fighter 4 is the heaviest version. The graphics card needs Vulkan or Direct3D 12 (Metal on a Mac). Without them the processor draws the 3D (Display > Quality > 3D renderer: CPU), which is slower.
 
