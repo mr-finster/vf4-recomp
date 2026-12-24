@@ -70,6 +70,7 @@ def main():
     ap.add_argument('--url', default='https://vf4-recomp.pages.dev')
     ap.add_argument('--version', default=None)
     ap.add_argument('--youtube', required=True, help="the trailer's YouTube video ID (the Watch popup)")
+    ap.add_argument('--packages', help="a folder with the release's four downloads (else the ones in build/)")
     args = ap.parse_args()
     if not args.version:   # the latest release tag, never a made-up number
         args.version = subprocess.run(['git', 'describe', '--tags', '--abbrev=0'], cwd=ROOT, capture_output=True,
@@ -91,6 +92,7 @@ def main():
         'DECK': os.path.join(ROOT, 'build', 'linux-x86_64', 'VirtuaFighter4Recomp-linux-x86_64.tar.gz'),
         'ARM': os.path.join(ROOT, 'build', 'linux-arm64', 'VirtuaFighter4Recomp-linux-arm64.tar.gz'),
     }
+    if args.packages: pk = {k: os.path.join(os.path.abspath(args.packages), os.path.basename(v)) for k, v in pk.items()}
     for src in pk.values():
         if not os.path.exists(src) or not carries(src, args.version):
             raise SystemExit(f'{os.path.relpath(src, ROOT)} is not the {args.version} build (rebuild it from the tag)')

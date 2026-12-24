@@ -84,8 +84,8 @@ main{--s:1; position:relative; z-index:1; width:100%; min-width:0; margin-block:
 .cta{position:relative; z-index:5; margin-top:1.3rem; display:flex; gap:.7rem; justify-content:center; flex-wrap:wrap;
   animation:riseIn .7s cubic-bezier(.2,.7,.3,1) .55s backwards}
 .get{display:inline-flex; align-items:center; gap:.55rem; font-weight:700; font-size:1.02rem; text-decoration:none;
-  color:#0A0314; background:var(--accent); padding:.75rem 1.5rem; border-radius:999px; transition:background .18s}
-.get:hover{background:var(--accent-soft)}
+  color:#fff; background:var(--accent); padding:.75rem 1.5rem; border-radius:999px; transition:background .18s}
+.get:hover{background:var(--accent-soft); color:#0A0314}
 .get small{font-weight:600; font-size:.78rem; opacity:.62}
 .get.alt{background:transparent; color:var(--ink); box-shadow:inset 0 0 0 1.5px var(--line)}
 .get.alt:hover{box-shadow:inset 0 0 0 1.5px var(--ink); background:transparent}
@@ -342,7 +342,7 @@ dialog .x:hover{background:rgba(255,255,255,.2)}
           <li><b>3D upscaled up to 6x,</b> the NAOMI 2's look kept crisp.</li>
           <li><b>Widescreen and ultrawide.</b> The fights see more to the sides, and the game's 2D screens are filled out to the edges.</li>
           <li><b>Smooth motion up to 120 fps.</b></li>
-          <li><b>The 3D on your GPU</b> (Metal or Vulkan), checked against the CPU's picture.</li>
+          <li><b>The 3D on your GPU</b> (Metal, Vulkan or Direct3D 12), checked against the CPU's picture.</li>
           <li><b>Customize</b> every fighter: items, colors of your own, the VF1 model on Final Tuned, saved looks and share codes.</li>
           <li><b>VF.NET-style cards and ranks:</b> profiles with names, teams and comments, ranks to earn, items to unlock, on every version.</li>
           <li><b>Online play:</b> rollback netplay, room codes, Quick match, and Rooms with a line that watches, shared with Virtua Fighter 1, 2 and 3.</li>
@@ -415,6 +415,14 @@ dialog .x:hover{background:rgba(255,255,255,.2)}
     <span class="info"><button class="lnk" aria-expanded="false">Changelog</button>
       <div class="pop" role="dialog" aria-label="Changelog">
         <p><b>%VERSION%</b> &middot; %DATE%</p>
+        <ul>
+          <li><b>Smooth motion</b> keeps going on busy stages: snow, broken floor tiles and dust no longer make it drop out, and the snow on Lion's stage no longer slows it down.</li>
+          <li><b>Customize.</b> Switching characters quickly never leaves someone with the wrong textures, and Remove works from the categories too.</li>
+          <li><b>Online.</b> The first match starts sooner when you host.</li>
+          <li><b>Final Tuned.</b> The VF1 model stays on for every stage, and P+K on the select screen gives it from 1st dan.</li>
+          <li>Plays v1.0.0 online.</li>
+        </ul>
+        <p><b>v1.0.0</b></p>
         <ul>
           <li><b>The first release.</b> All five arcade versions of Virtua Fighter 4, recompiled, with everything above.</li>
         </ul>
