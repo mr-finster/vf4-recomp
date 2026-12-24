@@ -70,6 +70,7 @@ def main():
     ap.add_argument('--url', default='https://vf4-recomp.pages.dev')
     ap.add_argument('--version', default=None)
     ap.add_argument('--youtube', required=True, help="the trailer's YouTube video ID (the Watch popup)")
+    ap.add_argument('--date', type=datetime.date.fromisoformat, default=None, help="the version's day, 2026-12-24 (else today)")
     ap.add_argument('--packages', help="a folder with the release's four downloads (else the ones in build/)")
     args = ap.parse_args()
     if not args.version:   # the latest release tag, never a made-up number
@@ -112,7 +113,7 @@ def main():
     icon.resize((180, 180), Image.LANCZOS).save(os.path.join(img, 'icon-180.png'), optimize=True)
 
     page = open(os.path.join(ROOT, 'tools', 'site', 'index.html')).read()
-    today = datetime.date.today()
+    today = args.date or datetime.date.today()
     subs = {
         '%SITE_URL%': args.url.rstrip('/'),
         '%YOUTUBE_ID%': args.youtube,

@@ -79,6 +79,7 @@ struct Ctx
 	std::vector<u32> mvbins_dummy;
 	const std::vector<Tri> *lists[3];
 	std::vector<Tri> sorted_tr, sort_tmp;
+	size_t solid = 0;   // (so many of sorted_tr are solid, at its start: solid_first)
 };
 
 inline int wrap(int i, int n, bool clamp, bool flip)
@@ -186,7 +187,8 @@ static thread_local std::vector<Frag> *frag_out = nullptr;
 static thread_local u32 frag_seq = 0;
 
 // Draws one triangle into rows [by0, by1) of the frame. pass: 0 opaque, 1 punch-through, 2 translucent
-void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
+// solid: one of pass 2 that hides what it covers, its depth written (solid_first)
+void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1, bool solid = false)
 {
 	const Scene &sc = *cx.sc;
 	const PState &st = cx.ps[t.poly];
@@ -458,6 +460,8 @@ void draw_tri(Ctx &cx, const Tri &t, int pass, int by0, int by1)
 				srow[x] = (u8)((srow[x] & 0x7F) | (st.shadow ? 0x80 : 0));
 				if (cx.fog_shadows) cx.fogged[(size_t)y * cx.width + x] = fogged;
 			}
+			else if (solid)
+				dz = z;
 		}
 	}
 }
@@ -650,7 +654,7 @@ void draw_band(Ctx &cx, int band)
 		return;
 	}
 	for (u32 i : cx.bins[2][band])
-		draw_tri(cx, (*cx.lists[2])[i], 2, by0, by1);
+		draw_tri(cx, (*cx.lists[2])[i], 2, by0, by1, i < cx.solid);
 }
 
 void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
@@ -677,22 +681,89 @@ void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
 } // namespace
 
 std::atomic<bool> trans_order_on{true};
-static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads);
-void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int threads)
+std::atomic<int64_t> trans_order_ns{0};
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads, size_t from);
+// A vertex's alpha as it's drawn: its own, and where the GPU lights it (Scene::gpu_lit) with what its lights add or take,
+// as shaders/raster.vert's light() has it: the game fades a stage's near fence with such a light, so the vertex alone
+// says 1 for one all but gone
+static float drawn_alpha(const Scene &sc, u32 v)
+{
+	const float a = sc.verts[v].col[3];
+	if (!sc.gpu_lit || v >= sc.lit.size()) return a;
+	const LitV &l = sc.lit[v];
+	if (l.set == LIT_NONE) return a;
+	const size_t at = (size_t)(l.set & ~LIT_TEX) * LIGHT_SET_FLOATS;
+	if (at + LIGHT_SET_FLOATS > sc.light_sets.size()) return 0;
+	const float *const h = &sc.light_sets[at];
+	float add = 0;
+	for (int i = 0; i < (int)h[0]; i++)
+	{
+		const float *const q = h + 16 + 20 * i;
+		const int routing = (int)q[3], fl = (int)q[15], dmode = (int)q[7];
+		if (!(fl & 2) || !(routing & 4)) continue;   // (none of the alpha's)
+		float c = q[0], d[3] = {q[4], q[5], q[6]};
+		if (!(fl & 1))
+		{
+			const float t[3] = {q[8] - l.pos[0], q[9] - l.pos[1], q[10] - l.pos[2]};
+			const float far = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+			for (int k = 0; k < 3; k++) d[k] = far > 0 ? t[k] / far : t[k];
+			if (q[16] != 1 || q[17] != 0) c *= std::clamp(q[17] * ((fl & 8) ? far : 1 / far) + q[16], 0.f, 1.f);
+			if (q[18] != 1 || q[19] != 0) c *= std::clamp((1 - (d[0] * q[12] + d[1] * q[13] + d[2] * q[14])) * q[19] + q[18], 0.f, 1.f);
+		}
+		float f = (routing & 8) ? -2.f : 2.f;
+		const float dn = l.n[0] * d[0] + l.n[1] * d[1] + l.n[2] * d[2];
+		if (dmode == 0) f *= std::max(dn, 0.f);
+		else if (dmode == 1) f *= std::fabs(dn);
+		add += c * f;
+	}
+	return a + add;
+}
+size_t solid_first(const Scene &sc, std::vector<Tri> &tris, std::vector<Tri> &tmp)
+{
+	static const bool on = !getenv("VF4_SOLID_FIRST") || atoi(getenv("VF4_SOLID_FIRST"));
+	if (!on) return 0;
+	// (a polygon's words asked once for a run of its triangles)
+	u32 last = ~0u;
+	bool solid = false;
+	size_t n = 0;
+	tmp.clear();
+	for (size_t i = 0; i < tris.size(); i++)
+	{
+		const Tri &t = tris[i];
+		if (t.poly != last)
+		{
+			last = t.poly;
+			const Poly &p = sc.polys[t.poly];
+			const u32 tsp = p.tsp, src = tsp >> 29, dst = tsp >> 26 & 7, format = p.tcw >> 27 & 7;
+			solid = p.elan3d && ((src == 4 && dst == 5) || (src == 1 && dst == 0)) && !(tsp >> 24 & 3)   // (alpha over what's there, or plain; no second buffer)
+				&& (tsp >> 22 & 3) != 3 && !(tsp >> 21 & 1)                                            // (not the fog's alpha, nor a clamped one)
+				&& (!p.texture || (tsp >> 19 & 1) || format == 1 || format == 3);                      // (its texture's alpha not used, or none: 565, YUV)
+		}
+		if (solid && drawn_alpha(sc, t.v[0]) >= 0.999f && drawn_alpha(sc, t.v[1]) >= 0.999f && drawn_alpha(sc, t.v[2]) >= 0.999f)
+			tris[n++] = t;
+		else
+			tmp.push_back(t);
+	}
+	std::copy(tmp.begin(), tmp.end(), tris.begin() + (std::ptrdiff_t)n);
+	return n;
+}
+void order_translucent(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int threads, size_t from)
 {
 	static const int mode = getenv("VF4_TRANS_ORDER") ? atoi(getenv("VF4_TRANS_ORDER")) : 1;
-	if (!mode || !trans_order_on.load(std::memory_order_relaxed) || tris.size() < 2 || cell < 1) return;
-	if (mode < 2) { order_translucent_do(sc, tris, width, height, cell, cull_small, mode, threads); return; }
+	if (!mode || !trans_order_on.load(std::memory_order_relaxed) || tris.size() < from + 2 || cell < 1) return;
 	const auto t0 = std::chrono::steady_clock::now();
-	order_translucent_do(sc, tris, width, height, cell, cull_small, mode, threads);
-	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	order_translucent_do(sc, tris, width, height, cell, cull_small, mode, threads, from);
+	const auto took = std::chrono::steady_clock::now() - t0;
+	trans_order_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count(), std::memory_order_relaxed);
+	if (mode < 2) return;
+	const double ms = std::chrono::duration<double, std::milli>(took).count();
 	static double sum = 0, worst = 0;
 	static int calls = 0;
 	sum += ms; worst = std::max(worst, ms);
 	if (++calls % 200 == 0) fprintf(stderr, "trans order: %d frames, %.2f ms each on average, %.2f the worst\n", calls, sum / calls, worst);
 }
 
-static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads)
+static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads, size_t from)
 {
 	const auto t0 = std::chrono::steady_clock::now();
 	struct F { float z; u32 k, next; };   // (next: the one behind it at its pixel, one more; 0 none)
@@ -772,7 +843,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	static const double big_env = getenv("VF4_TRANS_ORDER_BIG") ? atof(getenv("VF4_TRANS_ORDER_BIG")) : 1000;
 	static const double mid_env = getenv("VF4_TRANS_ORDER_MID") ? atof(getenv("VF4_TRANS_ORDER_MID")) : 60;
 	const double big = big_env * 2.0 * cell * cell, mid = mid_env * 2.0 * cell * cell;
-	for (u32 i = 0; i < tris.size(); i++)
+	for (u32 i = (u32)from; i < tris.size(); i++)
 		if (sc.polys[tris[i].poly].elan3d) ids.push_back(i);
 	const u32 n = (u32)ids.size();
 	if (n < 2) return;
@@ -1149,7 +1220,8 @@ void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 
 	// Translucent triangles back to front (smallest 1/w first), stable
 	cx.sorted_tr = sc.tris[L_TRANS];
 	sort_by_zkey(cx.sorted_tr, cx.sort_tmp);
-	order_translucent(sc, cx.sorted_tr, width, height, opt.scale, cx.cull_small, opt.threads);
+	cx.solid = getenv("VF4_PIXEL_SORT") ? 0 : solid_first(sc, cx.sorted_tr, cx.sort_tmp);
+	order_translucent(sc, cx.sorted_tr, width, height, opt.scale, cx.cull_small, opt.threads, cx.solid);
 	cx.lists[0] = &sc.tris[L_OPAQUE];
 	cx.lists[1] = &sc.tris[L_PUNCH];
 	cx.lists[2] = getenv("VF4_PIXEL_SORT") ? &sc.tris[L_TRANS] : &cx.sorted_tr;   // (sorted per pixel: the list's own order)

@@ -2806,36 +2806,43 @@ int main(int argc, char **argv)
 				log_say("hitch: field %lld's drawing took %.0f ms (%d picture(s) at %dx: built %.0f, rastered %.0f, %llu texture(s) decoded)\n", (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
 			if (slow_log && d > 0.9 / field_rate.load())   // (tests: which moment's drawing went over its field, to find it again)
 				fprintf(stderr, "(test) slow drawing at %llu ms, field %lld: %.1f ms for %d picture(s) at %dx (built %.1f, rastered %.1f, %llu texture(s) decoded)\n", (unsigned long long)SDL_GetTicks(), (long long)job->field, d * 1000, k, renderer.scale, built_ms, rastered_ms, (unsigned long long)decoded);
-			// The see-through pieces' ordering (long hair's, order_translucent) left out while the drawing can't keep up,
-			// whatever Lower detail when busy says: it costs 2 ms and more a picture on a slow PC, and rc6's, dearer
-			// still, had two testers' dropping pictures. Over 90% of a field's time in most of the last second's
-			// fields: out; back after a minute under 75%, longer each time it has to go again (to 8 minutes)
+			// The see-through pieces' ordering (long hair's, a fence's bars', order_translucent) left out while the drawing
+			// can't keep up, whatever Lower detail when busy says: it costs 2 ms and more a picture on a slow PC, and rc6's,
+			// dearer still, had two testers' dropping pictures. Over 90% of a field's time in most of the last second's
+			// fields: out, if it's a twentieth of a field's time or more (else it's something else's doing, and out it saves
+			// nothing). While it's out the dojo's fence flickers (issue 35), so it's back as soon as there's room: after 5
+			// seconds with the drawing and what it cost under 75%, twice as long each time it has to go again within a
+			// minute of coming back (to 8 minutes), so a PC without the room isn't asked over and over. (1.0.1 and before:
+			// after a minute at the soonest, for one busy second)
+			const double ordered = naomi2::rend::trans_order_ns.exchange(0, std::memory_order_relaxed) * 1e-9;
 			if (!rtt && !booting)
 			{
-				static double late = 0, mean = 0;
-				static int wait_s = 60;
-				static clk::time_point calm = clk::time_point{};
+				static double late = 0, mean = 0, cost = 0;
+				static int wait_s = 5;
+				static clk::time_point calm = clk::time_point{}, back = clk::time_point{};
 				const double field_s = 1 / field_rate.load();
 				const auto now = clk::now();
 				late = late * 0.98 + (d > 0.9 * field_s ? 0.02 : 0);
 				mean = mean * 0.98 + d * 0.02;
 				if (naomi2::rend::trans_order_on)
 				{
-					if (late > 0.5)
+					cost = cost * 0.98 + ordered * 0.02;
+					if (late > 0.5 && cost > 0.05 * field_s)
 					{
 						naomi2::rend::trans_order_on = false;
 						calm = {};
-						fprintf(stderr, "vf4play: drawing busy (%.1f ms a field): see-through pieces' ordering (hair) left out for now\n", mean * 1000);
+						wait_s = back != clk::time_point{} && now - back < std::chrono::seconds(60) ? std::min(wait_s * 2, 480) : 5;
+						fprintf(stderr, "vf4play: drawing busy (%.1f ms a field, %.1f of it the ordering): see-through pieces' ordering (hair, fences) left out for now\n", mean * 1000, cost * 1000);
 					}
 				}
-				else if (mean > 0.75 * field_s) calm = {};
+				else if (mean + cost > 0.75 * field_s) calm = {};
 				else if (calm == clk::time_point{}) calm = now;
 				else if (now - calm > std::chrono::seconds(wait_s))
 				{
 					naomi2::rend::trans_order_on = true;
 					late = 0;
-					wait_s = std::min(wait_s * 2, 480);
-					fprintf(stderr, "vf4play: drawing calm (%.1f ms a field): see-through pieces' ordering back\n", mean * 1000);
+					back = now;
+					fprintf(stderr, "vf4play: drawing calm (%.1f ms a field) for %d s: see-through pieces' ordering back\n", mean * 1000, wait_s);
 				}
 			}
 			// The governor, as VF1-VF3 Recomp's: a field's drawing (its render to a texture, its in-betweens and its

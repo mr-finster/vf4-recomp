@@ -126,7 +126,16 @@ struct Scene;
 // One order for every rasterizer. cell: the picture's pixels to one of the game's; cull_small as the rasterizers'.
 // VF4_TRANS_ORDER=0 without, =2 says what it did.
 extern std::atomic<bool> trans_order_on;   // (false: left out for now, the computer can't keep up: vf4play's)
-void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small, int threads);
+extern std::atomic<int64_t> trans_order_ns;   // (how long it took since last asked, every picture's together: vf4play's)
+// from: the triangles before it left as they are (solid_first's)
+void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small, int threads, size_t from = 0);
+// The sorted translucent list's 3D triangles that hide all they cover (every corner's alpha 1, nothing in the texture
+// to see through) moved to its start, in the order they had; how many. They're drawn with their depth written, so what's
+// in front of what is right at every pixel, two passing through each other too, and what's really see-through goes over
+// them. The dojo's fence is such pieces, in this list so the game can fade those by the camera: its rails and posts go
+// through one another, no order of whole triangles is right, and bits of them came and went (issue 36).
+// VF4_SOLID_FIRST=0 (tests): none
+size_t solid_first(const Scene &sc, std::vector<Tri> &sorted, std::vector<Tri> &tmp);
 
 // Modifier volume triangle, already projected
 struct MvTri

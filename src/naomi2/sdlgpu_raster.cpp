@@ -86,7 +86,7 @@ struct PS
 	int depth_mode, cull, clip_mode, sx0, sy0, sx1, sy1;
 	bool zwrite, shadow, blend_plain;
 };
-struct Run { u32 first, count, poly; };
+struct Run { u32 first, count, poly; bool solid = false; };   // (solid: solid_first's, the depth written)
 // (two polygons drawn as one run: everything a run's draw takes from its polygon the same, byte for byte, the pass apart
 // (set as it's drawn). A run broke at every polygon, so a model of many polygons with one material was a draw each:
 // an independent performance audit, 18 Dec. The run's draw uses its first polygon's, the same, so the picture is too)
@@ -291,6 +291,14 @@ public:
 		dummy = SDL_CreateGPUTexture(dev, &tci);
 		if (!sampler || !dummy)
 			return false;
+		// (the solid see-through pieces' pipelines made now, not at a fight's first: some stages have none made for a cut-out
+		// piece by then, and a driver that takes its time over one would hold that picture up)
+		for (const bool lit : {false, true})
+		{
+			lit_now = lit;
+			pipeline(K_POLY, 1, 0, true, 6, true, S_SHADOW_WRITE);
+		}
+		lit_now = false;
 		fprintf(stderr, "sdl gpu: %s\n", SDL_GetGPUDeviceDriver(dev));
 		return true;
 	}
@@ -793,7 +801,8 @@ private:
 		// takes the third vertex's colours, and the first vertex is the provoking one here)
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
-		order_translucent(sc, sorted, out_w, out_h, out_opt.scale, cull_small, out_opt.threads);   // (the vertices are in the picture's own pixels)
+		const size_t solid = solid_first(sc, sorted, sort_tmp);
+		order_translucent(sc, sorted, out_w, out_h, out_opt.scale, cull_small, out_opt.threads, solid);   // (the vertices are in the picture's own pixels)
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		for (int pass = 0; pass < 3; pass++)
@@ -820,11 +829,12 @@ private:
 				if (s.clip_mode == 2 && (s.sx0 >= std::min(s.sx1, width) || s.sy0 >= std::min(s.sy1, height)))
 					continue;
 				static const bool per_poly = getenv("VF4_GPU_RUN_PER_POLY") != nullptr;   // (test: a run a polygon, as before)
-				if (!rs.empty() && rs.back().first + rs.back().count == idx.size() &&
+				const bool hides = pass == 2 && size_t(&t - lists[pass]->data()) < solid;
+				if (!rs.empty() && rs.back().solid == hides && rs.back().first + rs.back().count == idx.size() &&
 				    (rs.back().poly == t.poly || (!per_poly && same_draw(ps[rs.back().poly], ps[t.poly]))))
 					rs.back().count += 3;
 				else
-					rs.push_back({(u32)idx.size(), 3, t.poly});
+					rs.push_back({(u32)idx.size(), 3, t.poly, hides});
 				idx.push_back(t.v[2]);
 				idx.push_back(t.v[0]);
 				idx.push_back(t.v[1]);
@@ -1039,14 +1049,16 @@ private:
 			{
 				PS &s = ps[r.poly];
 				s.g.pass = pass;
-				SDL_GPUGraphicsPipeline *want = pass == 2
+				// (a solid one as a cut-out one's drawn, plain with its depth written: a pipeline most fights have made already.
+				// Its shadow bit, written too, is read by nothing after this)
+				SDL_GPUGraphicsPipeline *want = r.solid ? pipeline(K_POLY, 1, 0, true, 6, true, S_SHADOW_WRITE) : pass == 2
 					? pipeline(K_POLY, s.g.src_instr, s.g.dst_instr, s.blend_plain, 6, false, S_NONE)
 					: pipeline(K_POLY, s.g.src_instr, s.g.dst_instr, s.blend_plain, pass == 0 ? s.depth_mode : 6,
 					           pass == 1 || s.zwrite, S_SHADOW_WRITE);
 				if (!want)
 					continue;
 				if (want != cur) { SDL_BindGPUGraphicsPipeline(rp, want); cur = want; }
-				if (pass != 2)
+				if (pass != 2 || r.solid)
 					SDL_SetGPUStencilReference(rp, s.shadow ? 0x80 : 0);
 				if (s.clip_mode == 2)
 				{

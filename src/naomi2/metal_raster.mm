@@ -295,7 +295,7 @@ struct PS
 };
 
 // What a run of triangles of one polygon needs
-struct Run { u32 first, count, poly; };
+struct Run { u32 first, count, poly; bool solid = false; };   // (solid: solid_first's, the depth written)
 
 enum Stencil { S_SHADOW_WRITE, S_NONE, S_MV_XOR, S_MV_OR, S_SUM_INCL, S_SUM_EXCL, S_CLEARVOL, S_SHADOW_APPLY, S_SHADOW_FOG };
 
@@ -662,7 +662,8 @@ private:
 		// Each is sent starting from its third vertex (flat shading takes the third vertex's colours).
 		sorted = sc.tris[L_TRANS];
 		sort_by_zkey(sorted, sort_tmp);
-		order_translucent(sc, sorted, width, height, opt.scale, cull_small, opt.threads);
+		const size_t solid = solid_first(sc, sorted, sort_tmp);
+		order_translucent(sc, sorted, width, height, opt.scale, cull_small, opt.threads, solid);
 		const std::vector<Tri> *lists[3] = {&sc.tris[L_OPAQUE], &sc.tris[L_PUNCH], &sorted};
 		idx.clear();
 		float maxz = 0;
@@ -690,10 +691,11 @@ private:
 				if (s.clip_mode == 2 && (s.sx0 >= std::min(s.sx1, width) || s.sy0 >= std::min(s.sy1, height)))
 					continue;
 				maxz = std::max(maxz, std::max(a.z, std::max(b.z, c.z)));
-				if (!rs.empty() && rs.back().poly == t.poly && rs.back().first + rs.back().count == idx.size())
+				const bool hides = pass == 2 && size_t(&t - lists[pass]->data()) < solid;
+				if (!rs.empty() && rs.back().poly == t.poly && rs.back().solid == hides && rs.back().first + rs.back().count == idx.size())
 					rs.back().count += 3;
 				else
-					rs.push_back({(u32)idx.size(), 3, t.poly});
+					rs.push_back({(u32)idx.size(), 3, t.poly, hides});
 				idx.push_back(t.v[2]);
 				idx.push_back(t.v[0]);
 				idx.push_back(t.v[1]);
@@ -796,10 +798,10 @@ private:
 			{
 				PS &s = ps[r.poly];
 				s.g.pass = pass;
-				id<MTLRenderPipelineState> want = s.blend_plain ? p_plain : p_blend;
+				id<MTLRenderPipelineState> want = s.blend_plain || r.solid ? p_plain : p_blend;
 				if (want != cur) { [enc setRenderPipelineState:want]; cur = want; }
 				if (pass == 2)
-					[enc setDepthStencilState:state(6, false, S_NONE)];
+					[enc setDepthStencilState:state(6, r.solid, S_NONE)];
 				else
 				{
 					[enc setDepthStencilState:state(pass == 0 ? s.depth_mode : 6, pass == 1 || s.zwrite, S_SHADOW_WRITE)];
