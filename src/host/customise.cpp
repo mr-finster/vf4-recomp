@@ -227,6 +227,33 @@ void steer(float dt)
 	cam.clamp();
 }
 
+// The panel's dark over the fighter's picture: #070b1c at 0.8 to 400dp, then fading out over 700dp on a smoothstep curve,
+// the window's whole height. Colours at the corners of one mesh whose strips share them (boxes side by side left a
+// faint seam). It was an image, fade.png, till 1.0.1: on a GTX 1060 (Vulkan) its last four texels were another
+// memory's after quick fighter switches, a thin blue line down the window at 1100dp (issue 31). No image, nothing to spoil
+void draw_shade(SDL_Renderer *r, float dp)
+{
+	int w = 0, h = 0;
+	if (!(dp > 0) || !SDL_GetCurrentRenderOutputSize(r, &w, &h)) return;
+	constexpr int N = 56;   // (12.5dp a strip)
+	SDL_Vertex v[(N + 2) * 2];
+	int idx[(N + 1) * 6];
+	for (int i = 0; i < N + 2; i++)
+	{
+		const float t = i ? float(i - 1) / N : 0, x = i ? (400 + 700 * t) * dp : 0;
+		const SDL_FColor c{0x07 / 255.f, 0x0B / 255.f, 0x1C / 255.f, 0.8f * (1 - t * t * (3 - 2 * t))};
+		v[i * 2] = {{x, 0}, c, {}};
+		v[i * 2 + 1] = {{x, float(h)}, c, {}};
+	}
+	for (int i = 0; i <= N; i++)
+	{
+		const int a = i * 2, q[6] = {a, a + 2, a + 1, a + 1, a + 2, a + 3};
+		std::copy(q, q + 6, idx + i * 6);
+	}
+	SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+	SDL_RenderGeometry(r, nullptr, v, (N + 2) * 2, idx, (N + 1) * 6);
+}
+
 } // namespace
 
 menu_page page(Host &h)
@@ -682,6 +709,7 @@ menu_page page(Host &h)
 		cam_box = box;
 		if (cam != cam_sent && h.camera) { h.camera(cam.yaw, cam.dist, cam.height); cam_sent = cam; }
 		if (h.picture) h.picture(r, box);
+		draw_shade(r, box.x / 640);   // (#picture starts at 640dp: customise.rcss)
 	};
 
 	p.screen = [&h, look, removes, all, tiles, exists, is_on, profile, slot_name, earned, progress, rank, locked, game_item, vf1_locked, owned_in, cat_shown, fix_cat, price_of, gold](int sel, bool pad) {
@@ -696,7 +724,6 @@ menu_page page(Host &h)
 		if (pic == 0 || pic == 3) r += "<div class=\"cu-wait\">" + E(pic == 3 ? std::string(tr::CU_NO_PREVIEW) : std::string(tr::CU_GETTING_READY)) + "</div>";
 		r += "</div>";
 		r += "<div class=\"cu-strip\"></div>";   // (the dark behind the hints along the bottom, over the fighter's legs)
-		r += "<div class=\"cu-fade\"></div>";   // (the panel's dark, its right edge soft: customise.rcss)
 		// the stage behind them, over the picture's top right: its key, then "Stage  < Dojo >"
 		if (!h.stages.empty()) {
 			const auto it = std::find(h.stages.begin(), h.stages.end(), h.stage);
