@@ -903,24 +903,36 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			// (and how far its vertices moved apart from their mean move, squared: a list moved as one piece, a face as the
 			// camera swings, ~0; one of particles each born again elsewhere, the Great Wall's rain splashes, as far as they moved)
 			float spread = 0;
-			auto measure = [&](const Motion::List &l, float &most, float &size) {
-				const float *f0 = blend_from->verts.data() + 6 * (size_t)l.first;
+			// (its vertices now, worked out once: the snow of the first VF4's castle, thousands of lists alike, each measured
+			// against every other one of the last frame, had them again each time, three times the frame's building with a
+			// burst of it on the screen (issue 33, 24 Dec))
+			static thread_local std::vector<float> dv, now;
+			dv.resize(3 * (size_t)count), now.resize(3 * (size_t)count);
+			for (u32 i = 0; i < count; i++)
+			{
+				const u8 *v = vtx + i * vsz;
+				to_view(rdf(v + 4), rdf(v + 8), rdf(v + 12), now[3 * i], now[3 * i + 1], now[3 * i + 2]);
+				depth += std::fabs(now[3 * i + 2]) / (float)count;
+			}
+			auto size_of = [&](const Motion::List &l) {
+				if (l.size >= 0) return l.size;
+				const float *f = blend_from->verts.data() + 6 * (size_t)l.first;
 				float lo[3] = {1e38f, 1e38f, 1e38f}, hi[3] = {-1e38f, -1e38f, -1e38f};
+				for (u32 i = 0; i < l.count; i++, f += 6)
+					for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], f[k]), hi[k] = std::max(hi[k], f[k]);
+				return l.size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+			};
+			// (false: some vertex moved further than `most_at_all`, or as far as `under`: not measured to the end)
+			auto measure = [&](const Motion::List &l, float &most, float most_at_all = 1e38f, float under = 1e38f) {
+				const float *f0 = blend_from->verts.data() + 6 * (size_t)l.first;
 				most = 0;
-				depth = 0;
 				float mean[3] = {0, 0, 0};
-				static thread_local std::vector<float> dv;
-				dv.resize(3 * (size_t)count);
 				for (u32 i = 0; i < count; i++)
 				{
-					const u8 *v = vtx + i * vsz;
-					float x, y, z;
-					to_view(rdf(v + 4), rdf(v + 8), rdf(v + 12), x, y, z);
-					depth += std::fabs(z) / (float)count;
 					const float *f = f0 + 6 * i;
-					for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], f[k]), hi[k] = std::max(hi[k], f[k]);
-					const float dx = x - f[0], dy = y - f[1], dz = z - f[2];
+					const float dx = now[3 * i] - f[0], dy = now[3 * i + 1] - f[1], dz = now[3 * i + 2] - f[2];
 					most = std::max(most, dx * dx + dy * dy + dz * dz);
+					if (most > most_at_all || most >= under) return false;
 					dv[3 * i] = dx, dv[3 * i + 1] = dy, dv[3 * i + 2] = dz;
 					mean[0] += dx / (float)count, mean[1] += dy / (float)count, mean[2] += dz / (float)count;
 				}
@@ -930,14 +942,15 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 					const float ex = dv[3 * i] - mean[0], ey = dv[3 * i + 1] - mean[1], ez = dv[3 * i + 2] - mean[2];
 					spread = std::max(spread, ex * ex + ey * ey + ez * ez);
 				}
-				size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+				return true;
 			};
 			// (a small list's size for whether it's still itself: at least a tenth of its distance from the eye, 3 Dec.
 			// Eyes, eyelids and teeth in a close-up moved three times their own tiny size between frames as the camera
 			// swung, weren't blended, and an in-between drew them where they are now while the face around was drawn
 			// between: the eyeballs out of their lids for a picture (oneframekill, foops). A cut is told as before)
 			auto kept = [&](float size) { return std::max(size, 0.1f * depth); };
-			const auto far = [](float most, float size) { return most > size * size * 0.5625f + 1e-6f; };
+			const auto far_from = [](float size) { return size * size * 0.5625f + 1e-6f; };
+			const auto far = [&](float most, float size) { return most > far_from(size); };
 			int got = -1;
 			float most = 0, size = 0;
 			auto it = blend_from->index.find(key);
@@ -945,7 +958,8 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			if (it != blend_from->index.end() && blend_from->lists[it->second].count == count)
 			{
 				got = (int)it->second;
-				measure(blend_from->lists[got], most, size);
+				size = size_of(blend_from->lists[got]);
+				measure(blend_from->lists[got], most);
 			}
 			// Found by its place among the lists alike but moved further than 3/4 of its size, or not found: the
 			// nearest of the lists alike, if one is near. The game leaves out lists it judges out of view (the
@@ -957,17 +971,30 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			// sea patches each found an alike near enough, the cut went untold, and its in-between drew the sea torn
 			// between the two views: caughtagain.mov, 3'34"00)
 			const bool own_far = got >= 0 && far(most, size);
-			if (got < 0 || far(most, kept(size)))
+			if (count && (got < 0 || far(most, kept(size))))
 			{
-				const auto range = blend_from->alike.equal_range(list_base);
+				const auto [near_at, fresh] = blend_from->near_of.try_emplace(list_base);
+				std::vector<Motion::Near> &near = near_at->second;
+				if (fresh)
+				{
+					const auto range = blend_from->alike.equal_range(list_base);
+					for (auto a = range.first; a != range.second; ++a)
+					{
+						const Motion::List &l = blend_from->lists[a->second];
+						if (l.count != count) continue;
+						const float *f = blend_from->verts.data() + 6 * (size_t)l.first;
+						near.push_back({f[0], f[1], f[2], size_of(l), a->second});
+					}
+				}
 				int best = -1;
 				float best_most = 0, best_size = 0, best_spread = 0; const float spread0 = spread;   // (its own match's, if none alike is nearer)
-				for (auto a = range.first; a != range.second; ++a)
+				for (const Motion::Near &a : near)
 				{
-					if ((int)a->second == got || blend_from->lists[a->second].count != count) continue;
-					float m, s;
-					measure(blend_from->lists[a->second], m, s);
-					if (!far(m, kept(s)) && (best < 0 || m < best_most)) best = (int)a->second, best_most = m, best_size = s, best_spread = spread;
+					// (its first vertex alone too far already: most of them)
+					const float dx = now[0] - a.x, dy = now[1] - a.y, dz = now[2] - a.z, one = dx * dx + dy * dy + dz * dz, limit = far_from(kept(a.size));
+					if (one > 1.0001f * std::min(limit, best < 0 ? 1e37f : best_most) || (int)a.list == got) continue;
+					float m;
+					if (measure(blend_from->lists[a.list], m, limit, best < 0 ? 1e38f : best_most)) best = (int)a.list, best_most = m, best_size = a.size, best_spread = spread;
 				}
 				if (best >= 0) got = best, most = best_most, size = best_size, spread = best_spread;
 				else spread = spread0;

@@ -197,12 +197,15 @@ struct ElanPersist
 // lists alike it is in the frame (the game sends the same lists in the same order each frame, fighters too).
 struct Motion
 {
-	struct List { u64 key; u32 first, count; };
+	struct List { u64 key; u32 first, count; mutable float size = -1; };   // (size: across, the most of its three ways; worked out when first asked for)
 	std::vector<List> lists;
 	std::vector<float> verts;                    // 6 floats a vertex: x, y, z, nx, ny, nz
 	std::unordered_map<u64, u32> index;          // key: lists index
 	std::unordered_multimap<u64, u32> alike;     // the lists alike (the key before its place among them): lists indices
-	void clear() { lists.clear(); verts.clear(); index.clear(); alike.clear(); }
+	// (alike's, side by side for looking through: each one's first vertex and its size; made for a key when first asked for)
+	struct Near { float x, y, z, size; u32 list; };
+	mutable std::unordered_map<u64, std::vector<Near>> near_of;
+	void clear() { lists.clear(); verts.clear(); index.clear(); alike.clear(); near_of.clear(); }
 };
 
 // Smooth motion: whether the camera cut between two frames, by the lists found in both: blended, or jumped (moved too far
