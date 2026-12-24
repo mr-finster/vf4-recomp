@@ -977,14 +977,15 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			if (got >= 0)
 			{
 				from = blend_from->verts.data() + 6 * (size_t)blend_from->lists[got].first;
-				// moved further than 3/4 of its size: counted (a quarter of the lists so is a cut, render.cpp); further
+				// moved further than 3/4 of its size: counted (CutVotes, render_scene.h); further
 				// than three times it (a list that's another now): not blended
 				// (a list of 4 vertices or fewer, a particle (the Snow Castle's falling snow, 1,300 of its 3,000 lists): no vote,
 				// its flakes each another now were half the frames' "cuts", smooth motion stuttering there on a fast screen)
 				if (count > 4)
 				{
-					if (own_far || far(most, size)) jumped++;
-					else blended++;
+					const bool jump = own_far || far(most, size), big = size >= 0.1f * depth;
+					(jump ? votes.jumped : votes.blended)++;
+					if (big) (jump ? votes.big_jumped : votes.big_blended)++;
 				}
 				if (most > kept(size) * kept(size) * 9 + 1e-6f) from = nullptr;
 				// (its vertices moved apart further than 3/4 of its size: particles, each another now, not blended: an in-between
@@ -1485,7 +1486,7 @@ void SceneBuilder::finish(int threads)
 	hide_shadows();
 	if (tween)
 	{
-		tween->blended = blended, tween->jumped = jumped;
+		tween->votes = votes;
 		tween->models = models;
 		tween->jobs.assign((const u8 *)jobs.data(), (const u8 *)(jobs.data() + jobs.size()));
 		tween->unlit.resize(jobs.size());

@@ -24,6 +24,7 @@
 //
 // Pacing follows the display (vsync), one field per 1/60 s of refreshes, with the core on its own thread at most two
 // fields ahead; see "Timing" below.
+#include "boot_ahead.h"
 #include "../naomi2/board.h"
 #include "../naomi2/naomi_eeprom.h"
 #include "../naomi2/render.h"
@@ -2244,6 +2245,10 @@ int main(int argc, char **argv)
 			for (int f = 0; f < VF4_FIGHTERS; f++)
 			{
 				shared_cards[pl].owned[size_t(f)] = unl.profiles[size_t(prof)].fighters[size_t(f)].owned;
+				// (the VF1 model, item 136, which the select's P+K asks of the card: the arcade's from 1st dan, and in none
+				// of the lists items are earned from, so no card had it and P+K did nothing: issue 31, 23 Dec)
+				if (cfg.all_items || unlocks::rank_of(unl.profiles[size_t(prof)].fighters[size_t(f)].points) >= unlocks::VF1_RANK)
+					shared_cards[pl].owned[size_t(f)].set(136);
 				shared_cards[pl].coins[size_t(f)] = uint8_t(std::clamp(unl.profiles[size_t(prof)].fighters[size_t(f)].coins, 0, 3));
 			}
 		}
@@ -3204,7 +3209,7 @@ int main(int argc, char **argv)
 				any = looks_set;
 			}
 			// (each player dressed from their own profile: a mirror match two looks)
-			vf4_custom_patch(*board, any ? mine[0].data() : nullptr, false, any ? mine[1].data() : nullptr);
+			vf4_custom_patch(*board, any ? mine[0].data() : nullptr, false, any ? mine[1].data() : nullptr, false, true, true);
 		}
 		{
 			// Progress: a match's end (offline only: an online match runs its own field hook)
@@ -5651,6 +5656,60 @@ int main(int argc, char **argv)
 	online.adapter.rec_build = [&] { if (rec) rec->ensure(board->cpu); };   // (compiled only if it's neither the build running nor a kept one)
 	online.adapter.rec_hurry = [&] { if (rec) rec->hurry(board->cpu); };
 	online.adapter.rec_in_game = [&] { if (rec) rec->resume_game(); };   // (a kept boot's state loaded: past the game's entry)
+	// (the boot of a match this side would host, made on another board while they wait: boot_ahead.h)
+	vf4net::BootAhead pre;
+	static const bool no_ahead = getenv("VF4PLAY_NO_PREBOOT") != nullptr;
+	auto ahead_take = [&] {
+		std::vector<uint8_t> st;
+		const uint64_t key = pre.key();
+		if (!pre.take(st)) return;
+		online.adapter.keep_boot(key, std::move(st));
+		fprintf(stderr, "online: the match's boot made ahead, in %.1f s, while waiting\n", pre.seconds());
+	};
+	online.adapter.ahead = [&](uint64_t key) {
+		if (pre.key() != key) { pre.stop(); return; }   // (another match's: this one's own now, with nothing beside it)
+		const uint64_t t0 = SDL_GetTicks();
+		while (pre.running()) { online.adapter.booting(); SDL_Delay(15); }
+		if (SDL_GetTicks() - t0 > 30) fprintf(stderr, "online: the match's boot under way already: waited %.1f s for it\n", double(SDL_GetTicks() - t0) / 1000);
+		ahead_take();
+	};
+	auto ahead_tick = [&] {
+		static uint64_t looked = 0;
+		if (no_ahead || SDL_GetTicks() - looked < 250) return;
+		looked = SDL_GetTicks();
+		auto &hs = online.adapter.host_start;
+		if (!pre.running()) ahead_take();
+		if (!online.in_room2() && !online.hosting_soon() && !online.waiting() && !online.playing() && !match_on) {   // (online left)
+			if (!hs.on && !pre.key()) return;
+			pre.stop();
+			hs.on = false;
+			online.adapter.forget_boots();
+			return;
+		}
+		if (match_on || pre.running() || !online.hosting_soon()) return;
+		// the start's settings, battery RAM and clock: taken once, again only when the player changes a setting (the battery
+		// RAM read twice alike: the game may be writing it)
+		const uint8_t *ee = nvram_away ? own_eeprom : board->maple.eeprom, *sr = nvram_away ? own_sram : board->sram;
+		std::vector<uint8_t> ram(sr, sr + sizeof own_sram);
+		if (memcmp(ram.data(), sr, ram.size())) return;
+		int now_set[SETTING_COUNT] = {}, was_set[SETTING_COUNT] = {};
+		const bool can = vf4_settings_read(*board, ram.data(), now_set), had = hs.on && vf4_settings_read(*board, hs.sram.data(), was_set);
+		if (!hs.on || can != had || memcmp(now_set, was_set, sizeof now_set)) {
+			memcpy(hs.eeprom, ee, sizeof hs.eeprom);
+			hs.sram = std::move(ram);
+			hs.rtc = board->aica.rtc_start;
+			hs.on = true;
+		}
+		// (a card in the match when either player has one: with none here, the other's most likely; without one last)
+		const std::vector<uint8_t> blob = online.soon_blob();
+		for (const bool cards : {true, false}) {
+			if (!cards && online.adapter.own_card.on) break;
+			const uint64_t key = vf4net::Adapter::key_for(blob, cards);
+			if (!key || online.adapter.has_boot(key) || pre.key() == key) continue;   // (the same one failed: not again)
+			pre.start(zip, export_bios, blob, cards);
+			break;
+		}
+	};
 	online.adapter.on_begin = [&] {
 		if (!nvram_away)   // (this player's own, given back after the match)
 		{
@@ -6064,6 +6123,7 @@ int main(int argc, char **argv)
 			}
 			fprintf(stderr, "online: %s\n", Online::log_masked(n.text.en()).c_str());
 		}
+		ahead_tick();
 		if (online.in_room2()) {   // (a room's seat or watched match over: still in the room)
 			if (match_on && !online.playing()) end_seat();
 			// (in a room, none of its matches played or watched here now (between seats, connecting, waiting for the next to

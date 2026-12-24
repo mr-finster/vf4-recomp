@@ -1154,6 +1154,37 @@ void Online::room2_react()
 
 // A new pair at the table: watching stopped, the session before (the loser's, this side the winner) quit, a fresh
 // session with the opponent the lobby gives, on the room's link, with its token and terms
+void Online::room2_rules()
+{
+	const RoomMember &m = *r2;
+	adapter.own_stage_select = m.has_rules ? (m.rule_stage ? 1 : 0) : -1;
+	adapter.room_dural_off = m.has_rules && !m.rule_dural;
+	adapter.own_ranking = m.has_rules ? m.rule_ranking : 2;   // (the room's ranking matches, in the host's start)
+	adapter.own_round_time = m.has_rules ? m.rule_time : 45;   // (and its round time)
+	adapter.own_four3 = m.has_rules && m.rule_four3;   // (and 4:3 for both)
+}
+
+// Waiting for a player whose match this side would host (alone at a room's table, a code's, Quick match's): its boot can
+// be made ahead (boot_ahead.h), from the start that match would have
+bool Online::hosting_soon() const
+{
+	if (session && session->game_started()) return false;
+	if (r2) return r2->step == 2 && r2->have_state && !r2->test && r2->pos == 0 && r2->has_a != r2->has_b && ph == Phase::off;
+	return st == Step::searching || (ph == Phase::hosting && (st == Step::getting_ready || st == Step::opening || st == Step::waiting));
+}
+
+std::vector<uint8_t> Online::soon_blob()
+{
+	if (!r2) return adapter.host_blob();
+	const int stage = adapter.own_stage_select, ranking = adapter.own_ranking, time = adapter.own_round_time;
+	const bool dural = adapter.room_dural_off, four3 = adapter.own_four3;
+	room2_rules();
+	std::vector<uint8_t> b = adapter.host_blob();
+	adapter.own_stage_select = stage, adapter.own_ranking = ranking, adapter.own_round_time = time;
+	adapter.room_dural_off = dural, adapter.own_four3 = four3;
+	return b;
+}
+
 void Online::room2_seat()
 {
 	RoomMember &m = *r2;
@@ -1245,11 +1276,7 @@ void Online::room2_seat()
 	}
 	// (the room's rules, in the host's start (its blob): the stage as the creator set it (the arcade's Stage select:
 	// Selective, the challenger's pick; Random, the game's own next stage), and Dural off for both when the room says so)
-	adapter.own_stage_select = m.has_rules ? (m.rule_stage ? 1 : 0) : -1;
-	adapter.room_dural_off = m.has_rules && !m.rule_dural;
-	adapter.own_ranking = m.has_rules ? m.rule_ranking : 2;   // (the room's ranking matches, in the host's start)
-	adapter.own_round_time = m.has_rules ? m.rule_time : 45;   // (and its round time)
-	adapter.own_four3 = m.has_rules && m.rule_four3;   // (and 4:3 for both)
+	room2_rules();
 	// (Max ping, the room's rule: a new pair's ping measured once connected, before the match (Online::poll, as Random's);
 	// never for the same two seated again after a match that went wrong, or a session started again: they've played)
 	m.check_ping = m.has_rules && m.rule_ping > 0 && m.phase == "CONNECTING" && !again;

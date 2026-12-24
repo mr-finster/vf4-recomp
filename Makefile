@@ -131,7 +131,7 @@ $(OBJ)/third_party/rmlui/%.o: CXXFLAGS += $(RML_CFLAGS) $(FT_CFLAGS) $(SDL_CFLAG
 $(OBJ)/src/host/%.o: CXXFLAGS += $(SDL_CFLAGS) $(RML_CFLAGS)
 $(OBJ)/src/host/vf4_preview.o: CXXFLAGS += $(ZSTD_CFLAGS)
 # The menus (shared with VF1-VF3 Recomp: menu, i18n; this game's strings: text, lang/)
-HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/wide_view.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
+HOST = src/host/vf4play.cpp src/host/vf4_preview.cpp src/host/boot_ahead.cpp src/host/wide_view.cpp src/host/customise.cpp src/host/looks.cpp src/host/unlocks.cpp src/host/card_art.cpp src/host/swatches.cpp src/host/item_names.cpp src/host/menu.cpp src/host/i18n.cpp src/host/text.cpp src/host/games.cpp \
 	src/host/online.cpp src/host/online_room.cpp src/host/lan_list.cpp src/host/links.cpp $(NETPLAY)
 # The version (git describe: the online handshake's), and the lobby the room codes use (VF1-VF3 Recomp's tools/lobby):
 # its https address, .lobby-url's (one line, kept out of git) if unset, "none" for none (Online then offers only the
@@ -227,7 +227,12 @@ $(BIN)/padseatstest: tools/padseatstest.cpp src/host/pad_seats.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck $(BIN)/stretchtest $(BIN)/padseatstest
+# texversiontest: every decoded texture's version its own, with the caches decoding at once on their own threads
+$(BIN)/texversiontest: tools/texversiontest.cpp src/naomi2/pvr_tex.cpp src/naomi2/render_scene.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -pthread tools/texversiontest.cpp src/naomi2/pvr_tex.cpp -o $@
+
+test: $(BIN)/texversiontest $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest $(BIN)/shadertest $(BIN)/linktest $(BIN)/armcheck $(BIN)/stretchtest $(BIN)/padseatstest
 	$(BIN)/langtest
 	$(BIN)/datafoldertest
 	$(BIN)/unlocktest $(BIN)
@@ -238,6 +243,7 @@ test: $(BIN)/langtest $(BIN)/datafoldertest $(BIN)/unlocktest $(BIN)/updatetest 
 	$(BIN)/stretchtest > /dev/null
 	$(BIN)/stretchtest --rate > /dev/null; test $$? -eq 1
 	$(BIN)/padseatstest
+	$(BIN)/texversiontest
 
 $(BIN)/gdinfo: $(call objs,src/naomi2/gdrom.cpp src/naomi2/romset.cpp tools/gdinfo.cpp) $(CHDR_OBJ)
 	@mkdir -p $(dir $@)

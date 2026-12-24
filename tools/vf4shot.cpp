@@ -1047,7 +1047,7 @@ int main(int argc, char **argv)
 					if (*q == ';') q++;
 				}
 			}
-			vf4_custom_patch(board, looks);
+			vf4_custom_patch(board, looks, false, nullptr, false, true, !getenv("VF4_NO_VF1_KEPT"));
 		}
 		// VF4SHOT_TRACK=FILE: where the fighters stand, each field, and the game's camera: "FIELD X1 Y1 Z1 X2 Y2 Z2 EX EY EZ
 		// AX AY AZ TX TY TZ FOV" (the eye, the point looked at, the eye on its way: vf4_camera_get's). The fight's

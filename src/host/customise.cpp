@@ -454,8 +454,25 @@ menu_page page(Host &h)
 		h.menu.refresh();
 	};
 
-	// X / Delete on a tile: its place (or its colour's row, the hair, the eyes) back as made
-	auto remove = [put_on](int t) { put_on(cat, is_place(cat) ? 0 : cat == C_COLOURS ? t / ROW * ROW : cat == C_MOVES ? t / 2 * 2 : t < 16 ? 0 : 16); };
+	// X / Delete. On a tile: its place (or its colour's row, the hair, the eyes) back as made
+	auto remove_tile = [put_on](int t) { put_on(cat, is_place(cat) ? 0 : cat == C_COLOURS ? t / ROW * ROW : cat == C_MOVES ? t / 2 * 2 : t < 16 ? 0 : 16); };
+	// on a category, all of it back as made; on any other row (the pointer moved off the tile put on, issue 31) the item
+	// of the place shown, and nothing where the category shown is more than one thing (its colours aren't lost by chance)
+	auto removes = [](int sel) { return (sel >= TILE && sel < TILE + TILES) || (sel >= CAT && sel < CAT + CATS) || is_place(cat); };
+	auto remove = [&h, look, set_look, with, send, remove_tile, removes](int sel) {
+		if (!removes(sel)) return;
+		if (sel >= TILE && sel < TILE + TILES) { remove_tile(sel - TILE); return; }
+		const int c = sel >= CAT && sel < CAT + CATS ? sel - CAT : cat;
+		Vf4Look l = look();
+		if (is_place(c)) l = with(l, c, 0);
+		else if (c == C_COLOURS) for (int row = 0; row < 4; row++) l = with(l, c, row * ROW);
+		else if (c == C_MOVES) for (int m = 0; m < 2; m++) l = with(l, c, m * 2);
+		else l = with(with(l, c, 0), c, 16);
+		if (l == look()) return;
+		set_look(l);
+		h.changed();
+		send(look());
+	};
 
 	menu_page p{tr::G_CUSTOMISE, "", {}};
 	p.items.resize(COUNT);
@@ -519,8 +536,8 @@ menu_page page(Host &h)
 			put_on(cat, t);
 			h.menu.refresh();
 		};
-		p.items[TILE + t].clear = [&h, remove, t] { remove(t); h.menu.refresh(); };
 	}
+	for (int i = 0; i < COUNT; i++) p.items[i].clear = [&h, remove, i] { remove(i); h.menu.refresh(); };
 	p.start = CAT + cat;
 	// a category's opened by a click, Enter or A (or Right, into its grid), as an item's put on: the pointer passing over
 	// one, on its way to the items, changes nothing (a tester's, 17 Dec); from the grid, Left comes back to the category shown
@@ -620,7 +637,8 @@ menu_page page(Host &h)
 			case SDL_GAMEPAD_BUTTON_BACK: step_stage(+1); return true;   // (View: the stage, from anywhere)
 			case SDL_GAMEPAD_BUTTON_NORTH: random(); h.menu.refresh(); return true;   // (Y: random; X, the west, removes)
 			case SDL_GAMEPAD_BUTTON_WEST:
-				if (const int sel = h.menu.selected(); sel >= TILE) { remove(sel - TILE); h.menu.refresh(); }
+				remove(h.menu.selected());
+				h.menu.refresh();
 				return true;
 			default: return false;
 			}
@@ -666,7 +684,7 @@ menu_page page(Host &h)
 		if (h.picture) h.picture(r, box);
 	};
 
-	p.screen = [&h, look, all, tiles, exists, is_on, profile, slot_name, earned, progress, rank, locked, game_item, vf1_locked, owned_in, cat_shown, fix_cat, price_of, gold](int sel, bool pad) {
+	p.screen = [&h, look, removes, all, tiles, exists, is_on, profile, slot_name, earned, progress, rank, locked, game_item, vf1_locked, owned_in, cat_shown, fix_cat, price_of, gold](int sel, bool pad) {
 		const int f = fighter();
 		fix_cat();   // (a look, fighter or pasted code with the VF1 model on: Moves)
 		std::string r = "<div class=\"cu\">";
@@ -923,8 +941,8 @@ menu_page page(Host &h)
 		const std::string help_text = for_sale > 0 ? tr::fill(tr::CU_HELP_BUY, {{"price", std::to_string(for_sale) + " G"}, {"have", std::to_string(gold()) + " G"}})
 		                                           : std::string(tr::get(help));
 		r += "<div class=\"cu-foot\"><div class=\"cu-help\">" + E(help_text) + "</div><div class=\"cu-hints\">";
-		if (pad) r += hint("Y", tr::HINT_RANDOM) + hint("X", tr::HINT_REMOVE) + hint("B", tr::HINT_BACK) + hint("A", tr::HINT_PUT_ON);
-		else r += hint("R", tr::HINT_RANDOM) + hint("Del", tr::HINT_REMOVE) + hint("Esc", tr::HINT_BACK) + hint("Enter", tr::HINT_PUT_ON);
+		if (pad) r += hint("Y", tr::HINT_RANDOM) + (removes(sel) ? hint("X", tr::HINT_REMOVE) : "") + hint("B", tr::HINT_BACK) + hint("A", tr::HINT_PUT_ON);
+		else r += hint("R", tr::HINT_RANDOM) + (removes(sel) ? hint("Del", tr::HINT_REMOVE) : "") + hint("Esc", tr::HINT_BACK) + hint("Enter", tr::HINT_PUT_ON);
 		r += "</div></div></div>";
 		return r;
 	};

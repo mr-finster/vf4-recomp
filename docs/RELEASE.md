@@ -68,6 +68,8 @@ because the online checks only asked whether the two sides agreed, not whether w
    And **`tools/win/restart-check.sh PACKAGE.zip ROMS OUT`** (OUT a short path) with its `canary`, under Wine: a restart
    comes back as the first copy, its log in log.txt. And, when a menu text changed, one start with
    `VF4PLAY_TEST_HELPS=1` and a page of the menu open: "(test) helps: ... 0 cut" in the log.
+`tools/mac/customize-switch.sh ROMS OUT`: fighters switched quickly in Customize, each the one asked for in its own textures (108 pictures; 1.0's code fails 28)
+`VF4_TEST_LOBBY=... tools/mac/boot-ahead.sh ROMS OUT`: a slow processor's first online match: a room's holder with its boot slowed to 20 s (1.0's way, the canary, comes to a void match)
 4. **Lived in, not fresh.** Any check written from now on runs on a data folder made by an earlier start as well as
    on a new one (the matrix's seed folders are the pattern). A feature checked only on a fresh folder isn't checked.
 5. **The last release's folder.** Before publishing, the new Mac package is started once on a copy of a data folder

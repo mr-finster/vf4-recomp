@@ -187,7 +187,8 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks /* VF4_FIGHTERS of them
                       bool same_everywhere = false /* online: own colours from their values alone, not this machine's measures */,
                       bool after_rc10 = true /* online: what the builds after rc10 do otherwise in the game's memory (Final Tuned's VF1 life gauge for
                       Customize's VF1 models; the crossed fighters' own part colours in the costume they were chosen for), where both have it.
-                      vf4_cards_patch's long_comments is the same, the other way round */);
+                      vf4_cards_patch's long_comments is the same, the other way round */,
+                      bool vf1_kept = false /* offline play: the VF1 model from stage to stage against the computer */);
 
 // A fight as it stands, for Game > Items earned by playing (src/host/unlocks.h), read each field: the fight's phase
 // (vf4_fight_phase's, Evolution's numbers: 9 a round's Ready, 12-14 its end, 15 the match's end), each player at the keys or not

@@ -2,6 +2,7 @@
 // RGBA8, and keeps them between frames while the video RAM behind them hashes the same.
 #include "render_scene.h"
 
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 
@@ -225,8 +226,11 @@ const Texture *TexCache::get(u32 tcw, u32 tsp, const u8 *vram, const u32 *pvr)
 	}
 	t.texels.resize(total);
 	decoded++;
-	static u64 versions = 0;
-	t.version = ++versions;
+	// (one count for every cache, the game's, Customize's and the swatches', each decoding on its own thread: atomic. Till
+	// 1.0 it wasn't, two decodes could be given the same, and the graphics card's copy is found by it alone: a texture
+	// drawn with another's picture. tools/texversiontest.cpp)
+	static std::atomic<u64> versions{0};
+	t.version = versions.fetch_add(1, std::memory_order_relaxed) + 1;
 
 	// Each texel's value by table, not worked out one by one (a new scene's textures are decoded while its first
 	// frame is drawn): the 16-bit formats' colours for every value, the palette's and the VQ codebook's entries

@@ -6,9 +6,11 @@
 #include "../naomi2/vf4_settings.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace vf4net {
 
@@ -21,7 +23,7 @@ constexpr int BOOT_MOST = 1800;               // fields: the boot's cap (as the 
 }
 
 std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural, bool red_face, int stage_select, bool card_text, int card_lang, int ranking, int round_time,
-                                        const uint8_t *eeprom, const uint8_t *sram, bool four3)
+                                        const uint8_t *eeprom, const uint8_t *sram, bool four3, const uint32_t *rtc)
 {
 	std::vector<uint8_t> b(BLOB_BYTES);
 	if (four3) shape = naomi2::SHAPE_4_3;
@@ -33,7 +35,7 @@ std::vector<uint8_t> Adapter::make_blob(const Board &board, int shape, int dural
 	memcpy(b.data(), head, 8);
 	memcpy(b.data() + 8, eeprom ? eeprom : board.maple.eeprom, 128);
 	memcpy(b.data() + 8 + 128, sram ? sram : board.sram, 32768);
-	memcpy(b.data() + 8 + 128 + 32768, &board.aica.rtc_start, 4);
+	memcpy(b.data() + 8 + 128 + 32768, rtc ? rtc : &board.aica.rtc_start, 4);
 	// (the battery RAM's arcade settings as the match plays them: first to 3 rounds, as VF1-VF3's online matches (tests'
 	// VF4_TEST_VS_ROUNDS=n, shorter matches for a run with many of them); a Rooms 2 room's stage rule (stage_select: 0 the
 	// game's own next stage, Random; 1 Selective; -1 the host's own setting); a round's time (round_time: 30, 45 or 60 s,
@@ -883,6 +885,36 @@ bool Adapter::preboot(const std::vector<uint8_t> &blob)
 	return begin(b) && !began_kept;
 }
 
+void Adapter::keep_boot(uint64_t key, std::vector<uint8_t> &&state)
+{
+	std::erase_if(kept_boots, [&](const KeptBoot &k) { return k.key == key; });
+	if (kept_boots.size() >= 2) kept_boots.erase(kept_boots.begin());
+	kept_boots.push_back({key, std::move(state)});
+}
+
+uint64_t Adapter::key_for(const std::vector<uint8_t> &blob, bool cards)
+{
+	uint32_t head[2];
+	if (blob.size() != BLOB_BYTES) return 0;
+	memcpy(head, blob.data(), 8);
+	if (head[0] != BLOB_MAGIC) return 0;
+	int s = int(head[1] >> 4 & 15);
+	if (s >= naomi2::SHAPE_COUNT) s = naomi2::SHAPE_4_3;
+	return boot_key(blob, s) ^ (cards ? 0x9E3779B97F4A7C15ull : 0);
+}
+
+bool Adapter::boot_state(const std::vector<uint8_t> &blob, bool cards, std::vector<uint8_t> &state)
+{
+	const uint64_t key = key_for(blob, cards);
+	if (!key) return false;
+	watching = false, is_host = true, peer_shape = -1, cards_on = cards;
+	kept_boots.clear();
+	if (!begin(blob) || kept_boots.empty() || kept_boots.back().key != key) return false;
+	state = std::move(kept_boots.back().state);
+	kept_boots.clear();
+	return true;
+}
+
 bool Adapter::begin(const std::vector<uint8_t> &blob)
 {
 	uint32_t head[2];
@@ -953,6 +985,7 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	// said otherwise: the whole boot, and none kept from before)
 	const uint64_t key = boot_key(blob, shape) ^ (cards_on ? 0x9E3779B97F4A7C15ull : 0);   // (a boot with the card readers in use isn't one without)
 	if (whole_next) kept_boots.clear();
+	else if (ahead && !has_boot(key)) ahead(key);   // (one being made on another board: waited for, and kept)
 	whole_next = began_kept = false;
 	for (const KeptBoot &k : kept_boots)
 		if (k.key == key && board.load_state(k.state.data(), k.state.size()))
@@ -966,8 +999,12 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	frame = 0;   // (before the boot too: its field patches read it (the card text's every-30th), and the last match's count
 	             // was each side's own: a desync at frame 0)
 	// the boot, unseen, to the field the game's program is in RAM (the same field on both sides)
+	// (tests: VF4_TEST_SLOW_BOOT=MS: each field of a boot that much longer, a slow processor's)
+	static const int slow = getenv("VF4_TEST_SLOW_BOOT") ? atoi(getenv("VF4_TEST_SLOW_BOOT")) : 0;
 	for (int f = 0; f < BOOT_MOST && in_boot && !game_loaded(); f++)
 	{
+		if (give_up && give_up()) return false;
+		if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
 		if (run) run(true);
 		else
 		{
@@ -986,6 +1023,8 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 			memcpy(&mode, board.ram.data() + ph - 12, 4);
 			memcpy(&phase, board.ram.data() + ph, 4);
 			if (mode == 1 && phase >= 7 && phase < 0x100) break;
+			if (give_up && give_up()) return false;
+			if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
 			if (run) run(true);
 			else
 			{
@@ -997,10 +1036,9 @@ bool Adapter::begin(const std::vector<uint8_t> &blob)
 	if (in_boot)
 	{
 		in_boot = false;
-		std::erase_if(kept_boots, [&](const KeptBoot &k) { return k.key == key; });
-		if (kept_boots.size() >= 2) kept_boots.erase(kept_boots.begin());
-		kept_boots.push_back({key, {}});
-		board.save_state(kept_boots.back().state);
+		std::vector<uint8_t> made;
+		board.save_state(made);
+		keep_boot(key, std::move(made));
 	}
 	frame = 0;
 	// The match's program compiled now, unseen, not a dozen frames into the match: its own patches (the cards', the

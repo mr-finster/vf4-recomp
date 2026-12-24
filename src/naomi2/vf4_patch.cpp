@@ -1102,7 +1102,7 @@ static void vf1_gauge(Board &board, bool on)
 	else if (!want && ours) ram_set(board, AT, MADE, sizeof MADE), ram_set(board, WORD, &PAD, 4);
 }
 
-bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere, bool after_rc10)
+bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Look *looks2, bool same_everywhere, bool after_rc10, bool vf1_kept)
 {
 	const CustomAt *c = custom_at(board);
 	if (!c || !custom_in_place(board, *c)) return false;
@@ -1151,6 +1151,15 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 			{
 				const uint8_t want = mine[f].vf1 ? 1 : r[ALT_CARD + pl] ? r[ALT_REQ + pl] : 0;
 				ram_set(board, ALT_REQ + uint32_t(pl), &want, 1);   // (ram_set: its page marked for the rollback's saves)
+			}
+			// (against the computer the next stages come with no select, and each one's loading takes the model from the
+			// card's flag alone, which the game's own P+K leaves set: Customize's was gone from stage 2 on (issue 31,
+			// 23 Dec). So the card's flag too, once the fight's on: after the select's end, where the game writes it
+			// itself. vf1_kept, offline alone: online there's a select before every match, and the two sides' memory is compared)
+			else if (vf1_kept && human && ph && mode == 3 && mine[r[c->records + c->rec_size * uint32_t(pl) + 3] & 15].vf1 && !r[ALT_CARD + pl])
+			{
+				const uint8_t one = 1;
+				ram_set(board, ALT_CARD + uint32_t(pl), &one, 1);
 			}
 			// (the VF1 model asked for, by this or the game's own pick: no items or colours on it)
 			vf1 = r[ALT_REQ + pl] || r[ALT_CARD + pl] || costume == 2 || costume == 3;

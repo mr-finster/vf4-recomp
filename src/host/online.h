@@ -210,6 +210,8 @@ public:
 	// Enter code: into the room's line (a /v1 room's code: as enter_code). False, and why, if it couldn't start
 	bool room2_create(const OnlineSettings &s, tr::line &error);
 	bool room2_enter(const OnlineSettings &s, const std::string &code, tr::line &error, bool next = false);   // (next: Play next, a room as before's code joined in its line)
+	bool hosting_soon() const;
+	std::vector<uint8_t> soon_blob();   // (the start such a match would have: hosting_soon)
 	bool in_room2() const { return r2 != nullptr; }   // (a member, or becoming one: whatever it's doing, watching, in line, playing)
 	const RoomMember *room2() const { return r2.get(); }
 	double (*clock)() = nullptr;   // (poll's clock, for a session to read as it takes each packet: set by main; tests: none)
@@ -558,6 +560,7 @@ private:
 	// (the challenger's boot made while the holder's ending plays: Adapter::preboot, from the lobby's start of the
 	// holder's last match. pre_step: 1 the match's id asked, 2 its start, 0 done or not to be had)
 	void room2_preboot();
+	void room2_rules();   // (the room's rules put in the adapter, for the start its host makes)
 	std::shared_ptr<Fetch> pre_job;
 	int pre_step = 0;
 	std::string pre_token;

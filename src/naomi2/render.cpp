@@ -401,8 +401,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		}
 	};
 	// Smooth motion (a screen, not a render to a texture): a frame drawn whole keeps its 3D; an in-between blends
-	// with the last one kept and leaves the Elan's lasting state (the projection) as it found it. One where a
-	// quarter or more of the lists matched have jumped is a cut: drawn again as this frame, nothing blended.
+	// with the last one kept and leaves the Elan's lasting state (the projection) as it found it. One across
+	// a camera cut (CutVotes) is drawn again as this frame, nothing blended.
 	bool between = blend < 1 && !last_rtt && st->motion_ok;
 	const rend::ElanPersist kept = st->persist;
 	size_t mv_ta = 0;   // shadow volumes after this are the Elan's (3D)
@@ -459,9 +459,9 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	bool recorded = false;
 	if (tweened)
 	{
-		// (a quarter or more of the lists matched having jumped is a cut: the frame itself)
+		// (a camera cut: the frame itself)
 		const rend::Tween &tw = st->tween;
-		if (between && tw.jumped * 4 >= tw.blended + tw.jumped && tw.jumped > 0) between = false;
+		if (between && tw.votes.cut()) between = false;
 		tweens++;
 		if (between) tweens_blended++;
 		rend::SceneBuilder::between(st->pre_scene, tw, between ? std::max(0.f, blend) : 1.f, sc, lit_threads);
@@ -482,7 +482,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		std::optional<rend::SceneBuilder> built;
 		built.emplace(sc, st->persist, eram);
 		build(*built);
-		if (between && built->jumped * 4 >= built->blended + built->jumped && built->jumped > 0)
+		if (between && built->votes.cut())
 		{
 			between = false;
 			sc.clear();

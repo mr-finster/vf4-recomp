@@ -66,6 +66,7 @@ int main(int argc, char **argv)
 		sscanf(c, "%f,%f,%f", &y, &dd, &h);
 		pv.camera(y, dd, h);
 	}
+	if (const char *x = getenv("VF4PREVIEW_ACROSS")) pv.across(float(atof(x)));   // (the fighter off the middle, as Customize has them: -1 to 1 of the half-width)
 	if (getenv("VF4PREVIEW_ALONE")) pv.alone(true);   // (no stage behind the fighter)
 	if (const char *s = getenv("VF4PREVIEW_STAGE")) pv.stage(atoi(s));   // (a stage's number, vf4_stages')
 	for (int a = 3; a < argc; a++)
@@ -100,7 +101,11 @@ int main(int argc, char **argv)
 		}
 		auto t1 = clk::now();
 		if (const char *at = strchr(argv[a], '@')) pv.stage(atoi(at + 1));   // ("@N" at the end: on stage N, vf4_stages')
-		pv.want(f, c, look);
+		// (VF4PREVIEW_CUT=MS: a look with colours asked for as Customize's quick switching does: the fighter plain, and MS later, that
+		// one perhaps not there yet, the look: tools/mac/customize-switch.sh)
+		if (const char *cut = getenv("VF4PREVIEW_CUT"); cut && look.colour[0] + look.colour[1] + look.colour[2] + look.colour[3])
+			pv.want(f, c, naomi2::Vf4Look{}), std::this_thread::sleep_for(std::chrono::milliseconds(atoi(cut)));
+		const uint64_t gen = pv.want(f, c, look);
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		while (pv.state() != vf4preview::Preview::State::showing && pv.state() != vf4preview::Preview::State::failed)
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -152,7 +157,7 @@ int main(int argc, char **argv)
 		{
 			std::vector<uint32_t> px;
 			int w = 0, h = 0;
-			while (!pv.first_picture(px, w, h)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			while (!pv.first_picture_of(gen, px, w, h)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
 			// VF4PREVIEW_THUMBS=1: the first request is the bare fighter; each later one is written cropped to where it
 			// differs from that (the item), a square with room round it, and its size printed ("thumb N pixels x y side")
 			int cx = 0, cy = 0, cw = w, ch = h;

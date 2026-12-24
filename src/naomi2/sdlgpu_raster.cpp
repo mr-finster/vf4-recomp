@@ -462,7 +462,7 @@ private:
 	std::vector<Tri> sorted, sort_tmp;
 	std::vector<float> mvdata;
 	// textures made this frame, uploaded in its copy pass
-	struct Pending { SDL_GPUTexture *t; const Texture *src; };
+	struct Pending { SDL_GPUTexture *t; const Texture *src; u64 version; };
 	std::vector<Pending> pending;
 
 	SDL_GPUBuffer *ensure(SDL_GPUBuffer *b, u32 &cap, u32 bytes, SDL_GPUBufferUsageFlags usage)
@@ -656,7 +656,7 @@ private:
 		if (!g)
 			return dummy;
 		texs[t->version] = {g, frame};
-		pending.push_back({g, t});
+		pending.push_back({g, t, t->version});
 		return g;
 	}
 
@@ -741,6 +741,8 @@ private:
 
 		// Polygon states and textures (metal_raster.mm's)
 		tc.new_frame();
+		for (const Pending &pd : pending)   // (made for a picture given up before their texels were sent: not kept, they'd show whatever was in the card's memory)
+			if (auto it = texs.find(pd.version); it != texs.end() && it->second.t == pd.t) { SDL_ReleaseGPUTexture(dev, pd.t); texs.erase(it); }
 		pending.clear();
 		ps.resize(sc.polys.size());
 		static const float lod_bias[16] = {0, -4, -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -1002,6 +1004,7 @@ private:
 					o += (u32)(pd.src->lw[l] * pd.src->lh[l] * 4);
 				}
 			SDL_EndGPUCopyPass(cp);
+			pending.clear();
 		}
 
 		SDL_GPUColorTargetInfo cti{};

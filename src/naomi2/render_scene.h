@@ -205,6 +205,22 @@ struct Motion
 	void clear() { lists.clear(); verts.clear(); index.clear(); alike.clear(); }
 };
 
+// Smooth motion: whether the camera cut between two frames, by the lists found in both: blended, or jumped (moved too far
+// for their size). A quarter of them jumped is a cut, as long as a quarter of the big ones have (a tenth of their distance
+// from the eye across, or more: the stage, the bodies), or three fifths of all. The small ones alone jump all the time where
+// they're particles, each another now: the snow of the Snow Castle, a floor's broken pieces, a landing's dust. Counted alike
+// with the rest they made a "cut" of up to a quarter of a stage's in-betweens, each drawn as the frame itself, smooth
+// motion gone at every knockdown there (issue 33, 23 Dec)
+struct CutVotes
+{
+	u64 blended = 0, jumped = 0, big_blended = 0, big_jumped = 0;
+	bool cut() const
+	{
+		return jumped > 0 && jumped * 4 >= blended + jumped &&
+		       (big_jumped * 4 >= big_blended + big_jumped || jumped * 5 >= (blended + jumped) * 3);
+	}
+};
+
 // Smooth motion: what an in-between needs of its frame built whole, to be made from it (SceneBuilder::between)
 // rather than built again: each of the Elan's vertices in Scene::verts, with its view-space position and normal
 // now and, where its list was matched, in the last frame drawn whole; its projection; its colours before lighting
@@ -220,13 +236,13 @@ struct Tween
 	std::vector<u8> jobs;        // the lighting (SceneBuilder's, opaque)
 	std::vector<Unlit> unlit;    // each job's vertex's colours before it
 	std::vector<u8> models;
-	u64 blended = 0, jumped = 0;
+	CutVotes votes;
 	u16 proj_of(const float p[4])
 	{
 		if (projs.empty() || memcmp(projs.back().data(), p, 16) != 0) projs.push_back({p[0], p[1], p[2], p[3]});
 		return u16(projs.size() - 1);
 	}
-	void clear() { verts.clear(); mvs.clear(); projs.clear(); jobs.clear(); unlit.clear(); models.clear(); blended = jumped = 0; }
+	void clear() { verts.clear(); mvs.clear(); projs.clear(); jobs.clear(); unlit.clear(); models.clear(); votes = {}; }
 };
 
 // Builds a Scene from a frame's TA and Elan streams (ta_lists.cpp and elan_geom.cpp)
@@ -269,7 +285,7 @@ public:
 	Motion *record = nullptr;
 	const Motion *blend_from = nullptr;
 	float t = 1;
-	u64 blended = 0, jumped = 0;   // lists blended; matched but moved too far
+	CutVotes votes;
 	// Smooth motion: tween, what the frame's in-betweens are made from (with blend_from, the last frame drawn
 	// whole, and t 1); between() makes one, t of the way from that frame to this, into `out`
 	Tween *tween = nullptr;

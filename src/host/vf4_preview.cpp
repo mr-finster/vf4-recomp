@@ -273,6 +273,12 @@ struct Preview::Impl
 	Vf4Look mid_look, ready_look;
 	int mid_stage = -1, ready_stage = -1;
 	uint32_t ready_field = 0;
+	// (Ready's save made by the colours' fast way and nothing drawn from it yet: not sure to be a fight that goes on. Lau's
+	// Type B in Final Tuned, its first three colours put on together, came to one that never asked for a picture again
+	// (24 Dec, in vf4preview every time; the app took the same change well, why isn't known). sure_look: the last look seen drawn)
+	bool unsure = false;
+	Vf4Look sure_look{};
+	uint32_t asked = 0;   // (the pictures the game asked for: Ta::on_render)
 	// (a fighter, costume and colour's part, fighter x 8 + costume x 4 + part, whose colour to or from "as made" loads
 	// more than colours do: the costume's own texture for "as made", a recoloured copy otherwise, for some fighters)
 	std::set<int> from_as_made;
@@ -480,6 +486,7 @@ bool Preview::Impl::load(const std::string &zip, std::string &error)
 	};
 	x.board->ta.capture = true;
 	x.board->ta.on_render = [&x](const Ta::Frame &f) {
+		x.asked++;
 		if (!x.draw || x.phase() != READY) return;   // (the fight's first field, before the loop goes back: not shown)
 		if (x.field < x.show_from) return;   // (made before the jump: the game's camera, with its 2D)
 		// Smooth motion: k - 1 in-betweens from the frame before (only the field before's, drawn whole since the last
@@ -1104,8 +1111,9 @@ void Preview::Impl::loop(const std::string &zip)
 			{
 				Again a = std::move(*k);
 				again.erase(k);
-				if (others) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), ways = {};
+				if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), ways = {};
 				s_ready = std::move(a.ready), ready_field = a.field, ready_look = look, ready_stage = stage;
+				unsure = false;
 			}
 			back(s_ready);
 			field = ready_field;
@@ -1114,7 +1122,8 @@ void Preview::Impl::loop(const std::string &zip)
 		}
 		else
 		{
-		if (others) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), s_ready.clear();
+		if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)});
+		if (others) s_ready.clear();
 		while (again.size() > AGAIN) again.pop_back();
 		const auto fast_t0 = clk::now();
 		double fast_ms[4] = {};
@@ -1306,6 +1315,8 @@ void Preview::Impl::loop(const std::string &zip)
 				}
 				keep(s_ready);
 				field = ready_field;
+				if (!unsure) sure_look = ready_look;
+				unsure = true;
 				ready_look = look;
 				lap(3);
 				if (test_log) fprintf(stderr, "(test) colours alone: %.0f ms, %u fields%s\n", fast_ms[3], d.len, d.len < mid_len ? ", the short way" : "");
@@ -1315,7 +1326,11 @@ void Preview::Impl::loop(const std::string &zip)
 		{
 			const auto way_t0 = clk::now();
 			ways = {};
-			if (!same) again.clear();
+			// (another fighter or costume: Ready's save is the one before's, not this one's. Kept, and this loading cut short by
+			// the next request, that one was taken for the same fighter's with only a look to change: the one before shown
+			// again, or this one's colours put into their save, a weave of one's textures on the other till another was loaded
+			// (issue 31, Pai's arms, 23 Dec))
+			if (!same) again.clear(), s_ready.clear();
 			Base &base = bases[costume ? 1 : 0];
 			bool short_way = !same && base.learned && base.vf1 == look.vf1;
 			bool changed = false, had_load = false;
@@ -1479,6 +1494,7 @@ void Preview::Impl::loop(const std::string &zip)
 			ready_field = field;
 			ready_look = look;
 			ready_stage = stage;
+			unsure = false;
 		}
 		}
 		if (!listed)
@@ -1502,6 +1518,8 @@ void Preview::Impl::loop(const std::string &zip)
 		}
 		// Ready, at the game's own pace, over and over till something changes, through the camera asked for
 		const uint32_t ready_at = field;
+		const uint32_t asked_from = asked;
+		uint32_t unasked = 0;   // (fields run since with no picture asked for)
 		draw = true;
 		show_from = field + 6;
 		auto next = clk::now();
@@ -1557,6 +1575,21 @@ void Preview::Impl::loop(const std::string &zip)
 					fprintf(stderr, "(test) %s: %.1f fields a second, %.1f ms a field, drawing %.1f (build %.1f, gpu %.1f) at %dx\n", p.looked_at ? "preview" : "swatches", n / s, busy / n * 1e3,
 					        render_s / n * 1e3, build_ms / n, gpu_ms / n, ren.scale);
 					since = clk::now(), n = 0, busy = 0, render_s = 0, build_ms = 0, gpu_ms = 0;
+				}
+			}
+			if (unsure)
+			{
+				if (asked != asked_from) unsure = false;
+				else if (++unasked >= 30)   // (the fast way's fight stands still: this look the full way, and its parts from now on)
+				{
+					if (test_log) fprintf(stderr, "(test) colours alone: no picture came of it, the full way\n");
+					for (int k = 0; k < 4; k++)
+						if (made_up(look, k) != made_up(sure_look, k)) from_as_made.insert(fighter * 8 + costume * 4 + k);
+					unsure = false;
+					s_ready.clear(), s_mid.clear();
+					std::lock_guard<std::mutex> g(m);
+					if (want_gen == gen) done_gen = gen - 1;   // (taken again)
+					break;
 				}
 			}
 			shown_fields.fetch_add(1, std::memory_order_relaxed);

@@ -117,7 +117,7 @@ public:
 	// (eeprom, sram: the EEPROM and battery RAM to send, if not the board's own; four3: 4:3 for both players whatever
 	// either chose, a room's rule)
 	static std::vector<uint8_t> make_blob(const naomi2::Board &board, int shape, int dural = 0, bool red_face = true, int stage_select = -1, bool card_text = false, int card_lang = 0, int ranking = 2, int round_time = 45,
-	                                      const uint8_t *eeprom = nullptr, const uint8_t *sram = nullptr, bool four3 = false);
+	                                      const uint8_t *eeprom = nullptr, const uint8_t *sram = nullptr, bool four3 = false, const uint32_t *rtc = nullptr);
 
 	bool begin(const std::vector<uint8_t> &blob) override;
 	void save(std::vector<uint8_t> &state) override;
@@ -229,7 +229,7 @@ public:
 	// A match's blob as it's played, for its watchers: the shape the two sides play in it (the host's own may not be:
 	// 4:3 when the guest chose another), so a watcher plays the same
 	std::vector<uint8_t> played_blob(std::vector<uint8_t> blob) const;
-	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking, own_round_time, own_eeprom, own_sram, own_four3); }
+	std::vector<uint8_t> host_blob() const { return make_blob(board, own_shape, room_dural_off ? 0 : own_dural, own_red_face, own_stage_select, own_card_text, own_card_lang, own_ranking, own_round_time, host_start.on ? host_start.eeprom : own_eeprom, host_start.on ? host_start.sram.data() : own_sram, own_four3, host_start.on ? &host_start.rtc : nullptr); }
 	// (the player's own EEPROM and battery RAM while the board has a match's (a room's next session): the blob's from
 	// these, never as the last match left the board's, whose battery RAM the game writes in a versus (its records):
 	// a room's every session then missed the kept boot, 10 Dec)
@@ -253,6 +253,19 @@ public:
 	// them; if the real start differs after all, its key does and the match boots as before. False: nothing made
 	// (no blob, or that boot's kept already).
 	bool preboot(const std::vector<uint8_t> &blob);
+	// (boot_ahead.h: a match's boot made on another board while this one plays. boot_state: this blob's boot alone, the state
+	// it ends in; key_for: which boot that is, 0 not a blob; keep_boot: one made there, kept as if booted here; has_boot: it's
+	// kept. ahead: begin's word before it boots, with the boot it needs: a chance to give one just made or nearly)
+	bool boot_state(const std::vector<uint8_t> &blob, bool cards, std::vector<uint8_t> &state);
+	static uint64_t key_for(const std::vector<uint8_t> &blob, bool cards);
+	void keep_boot(uint64_t key, std::vector<uint8_t> &&state);
+	bool has_boot(uint64_t key) const { for (const KeptBoot &k : kept_boots) if (k.key == key) return true; return false; }
+	std::function<void(uint64_t key)> ahead;
+	std::function<bool()> give_up;   // (asked each field of a boot: true, it's left)
+	// (a room's holder: the settings, battery RAM and clock its blobs are made from, taken once when the boot ahead starts and
+	// the same till the room's left, so the boot made is the one the match needs: the game played meanwhile writes its battery
+	// RAM, and each start of it sets the clock)
+	struct HostStart { bool on = false; uint8_t eeprom[128] = {}; std::vector<uint8_t> sram; uint32_t rtc = 0; } host_start;
 	bool began_short() const override { return began_kept; }
 	static uint64_t boot_key(const std::vector<uint8_t> &blob, int shape);
 	int test_stage = -1;       // (tests, vf4net with VF4_STAGE: the fight's stage written each field, on both sides alike)
