@@ -810,6 +810,8 @@ private:
 		{
 			auto &rs = runs[pass];
 			rs.clear();
+			static const bool per_poly = getenv("VF4_GPU_RUN_PER_POLY") != nullptr;   // (test: a run a polygon, as before)
+			u32 joined = ~0u;   // (the polygon last joined to the run: its other triangles aren't compared again)
 			for (const Tri &t : *lists[pass])
 			{
 				const Vert &a = sc.verts[t.v[0]], &b = sc.verts[t.v[1]], &c = sc.verts[t.v[2]];
@@ -829,13 +831,18 @@ private:
 					continue;
 				if (s.clip_mode == 2 && (s.sx0 >= std::min(s.sx1, width) || s.sy0 >= std::min(s.sy1, height)))
 					continue;
-				static const bool per_poly = getenv("VF4_GPU_RUN_PER_POLY") != nullptr;   // (test: a run a polygon, as before)
 				const bool hides = pass == 2 && size_t(&t - lists[pass]->data()) < solid;
 				if (!rs.empty() && rs.back().solid == hides && rs.back().first + rs.back().count == idx.size() &&
-				    (rs.back().poly == t.poly || (!per_poly && same_draw(ps[rs.back().poly], ps[t.poly]))))
+				    (rs.back().poly == t.poly || t.poly == joined || (!per_poly && same_draw(ps[rs.back().poly], ps[t.poly]))))
+				{
 					rs.back().count += 3;
+					if (rs.back().poly != t.poly) joined = t.poly;
+				}
 				else
+				{
 					rs.push_back({(u32)idx.size(), 3, t.poly, hides});
+					joined = ~0u;
+				}
 				idx.push_back(t.v[2]);
 				idx.push_back(t.v[0]);
 				idx.push_back(t.v[1]);

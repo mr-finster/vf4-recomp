@@ -35,6 +35,19 @@ N=$(/usr/bin/find $D/obj -name '*.gcda' | wc -l | tr -d ' ')
 echo "the profile: $N files"
 [ "$N" -ge 100 ] || { echo "the profile's run wrote too few counts ($N files): see $D/pgo-out.txt"; exit 1; }
 rm -rf $W
+# VF4_PROFILE_FROM=FOLDER: another build's counts (its obj folder's .gcda files) for the sources not changed since VF4_PROFILE_BASE
+# (a commit, that build's). The runs' counts are never quite the same twice, and GCC makes other choices of them: the same source
+# built twice had its boot 17.5 and 18.6 s of processor time, the release's 16.9 (25 Dec). With a good build's kept, what a small
+# change doesn't touch stays about as quick as it was
+if [ -n "$VF4_PROFILE_FROM" ]; then
+	changed=$(git diff --name-only "${VF4_PROFILE_BASE:?the commit the kept profile was made at}" -- src third_party)
+	kept=0
+	for f in $(cd "$VF4_PROFILE_FROM" && /usr/bin/find . -name '*.gcda' | sed 's#^\./##'); do
+		echo "$changed" | grep -qE "^${f%.gcda}\.(cpp|c|mm)$" && continue
+		[ -f "$D/obj/$f" ] && cp "$VF4_PROFILE_FROM/$f" "$D/obj/$f" && kept=$((kept + 1))
+	done
+	echo "the profile: $kept files' from $VF4_PROFILE_FROM"
+fi
 clean
 # (what no run reached GCC takes for never run, and makes small and slow: smooth motion's in-betweens were, in every release
 # to rc10 (issue 33). -fprofile-partial-training builds that as without a profile, but what the runs did reach came out a

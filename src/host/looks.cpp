@@ -1,5 +1,6 @@
 // Game > Customize's saved looks (looks.h)
 #include "looks.h"
+#include "kept_file.h"
 #include "safe_write.h"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ std::string clean(const std::string &v, size_t max)
 
 bool Book::load(const std::string &path)
 {
-	FILE *f = fopen(path.c_str(), "r");
+	FILE *f = kept::open(path, "r");
 	if (!f) return false;
 	char line[512];
 	int at = -1;   // (the profile being read)
@@ -140,12 +141,14 @@ bool Book::load(const std::string &path)
 				profiles[size_t(at)].slots[size_t(fi)][size_t(si)].look.vf1 = true;
 		}
 	}
+	kept::check(f, path);
 	fclose(f);
 	return true;
 }
 
 bool Book::save(const std::string &path) const
 {
+	if (kept::unread(path)) return true;   // (left as it is: kept_file.h)
 	const std::string tmp = path + ".new";
 	FILE *f = fopen(tmp.c_str(), "w");
 	if (!f) return false;

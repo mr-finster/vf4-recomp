@@ -2,6 +2,7 @@
 #include "unlocks.h"
 
 #include <cstdlib>
+#include "kept_file.h"
 #include "safe_write.h"
 #include "i18n.h"
 #include "text.h"
@@ -84,7 +85,7 @@ void rank_badge(int rank, std::string &big, std::string &small, bool &word)
 
 bool Book::load(const std::string &path)
 {
-	FILE *f = fopen(path.c_str(), "r");
+	FILE *f = kept::open(path, "r");
 	if (!f) return false;
 	char line[512];
 	other.clear();
@@ -205,6 +206,7 @@ bool Book::load(const std::string &path)
 				if (v >> b & 1) x.owned.set(size_t(4 * (63 - i) + b));
 		}
 	}
+	kept::check(f, path);
 	fclose(f);
 	// each profile's lines against its check (a file this program wrote), and a record no play could make
 	for (int p = 0; p < looks::PROFILES; p++)
@@ -269,6 +271,7 @@ bool Book::load(const std::string &path)
 
 bool Book::save(const std::string &path) const
 {
+	if (kept::unread(path)) return true;   // (left as it is: kept_file.h)
 	const std::string tmp = path + ".tmp";
 	FILE *f = fopen(tmp.c_str(), "w");
 	if (!f) return false;

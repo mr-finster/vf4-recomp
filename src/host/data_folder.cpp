@@ -506,9 +506,13 @@ bool probe(const std::string &folder, char sep, std::string &why)
 	if (!fp) { why = std::string("a test file couldn't be made there (") + strerror(errno) + ")"; return false; }
 	const bool wrote = fputs("ok\n", fp) >= 0 && fflush(fp) == 0;
 	const bool closed = fclose(fp) == 0;
-	const bool gone = remove(f.c_str()) == 0;
+	// (one just written can be held a moment by a virus scanner or a sync tool (OneDrive): tried again, and a folder
+	// with the game's settings in it is good even so. It counted as not writable, and that start ran on another folder's
+	// settings. (Without them, not: a folder that lets files be made but not taken away can't be saved in either)
+	for (int i = 0; remove(f.c_str()) != 0 && errno != ENOENT && i < 10; i++) SDL_Delay(50);
+	const bool gone = !exists(f);
 	if (!wrote || !closed) { why = "a test file couldn't be written there"; return false; }
-	if (!gone) { why = "a test file couldn't be removed there"; return false; }
+	if (!gone && !exists(join(folder, "settings.ini", sep))) { why = "a test file couldn't be removed there"; return false; }
 	return true;
 }
 

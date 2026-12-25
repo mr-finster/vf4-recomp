@@ -21,6 +21,9 @@
 # five and ended by the system (15 Dec, the arm64 package in an 8 GB machine; nothing but this saw it, the Mac and
 # Windows give it back). NO_TRIM=1 takes the fix out: it must FAIL. OUT has to be a folder Docker sees (colima: in the
 # home folder).
+# 25 Dec: the main heap isn't counted any more, and ARM64's limit is 2300. It's the container's software GL that fills it (64 KB pieces, all
+# taken in swrast_dri.so, 0.2 to 1.9 GB as it falls behind or not; no real graphics driver's), where the boards' memory is in their threads'
+# heaps. The figures above are with it. Without: ARM64 1463 at the end, its canary 3212. (x86-64 under Rosetta: 0 seen, so as before: 1811 and 3727.)
 # (silent: the settings' volumes 0 as well as SDL's dummy sound driver, which Wine's build played through anyway, 15 Dec)
 set -u
 PKG=${1:?the Linux package}; ROMS=${2:?the roms folder}; OUT=${3:?the output folder}
@@ -39,6 +42,7 @@ done
 FIELDS=$(( (40 + N * TURN / 1000 + 15) * 60 )); LIMIT=$((FIELDS / 60 + 500))
 printf 'roms = /roms/\nvolume = 0\nmusic_volume = 0\n' > "$OUT/data/settings.ini"
 docker run --rm --platform "$PLAT" -v "$OUT/pkg:/w" -v "$OUT/data:/d" -v "$ROMS:/roms:ro" "$IMAGE" bash -c "
+  (while sleep 1; do for p in /proc/[0-9]*; do grep -q '^VmRSS:[[:space:]]*[0-9]\{6\}' \$p/status 2>/dev/null && awk '/\[heap\]/{h=1} h&&/^Rss:/{print int(\$2/1024); exit}' \$p/smaps 2>/dev/null; done; done > /d/heap.txt) &
   cd /w/* && exec timeout $LIMIT env SDL_VIDEO_DRIVER=offscreen EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIO_DRIVER=dummy \
   VF4PLAY_NO_DIALOGS=1 VF4PLAY_TEST_MEMORY_LINE=1 ${NO_TRIM:+VF4PLAY_NO_HEAP_TRIM=1} VF4PLAY_TEST_SWATCH_IDLE_S=3 VF4_DATA=/d VF4PLAY_TEST_MS=1 VF4PLAY_KEYS='${K#,}' \
   ./\$(ls | grep -iE '^(vf4play|VirtuaFighter4)\$' | head -1) --game /roms/vf4tuned.zip --fields $FIELDS > /d/out.txt 2>&1"; rc=$?
@@ -48,9 +52,11 @@ closes=$(c "the preview's board let go"); going=$(c 'swatches: letting the board
 bad=$(grep -aciE '^freeze:|hasn.t ended after|^crash|^exit:' "$L"); quit=$(c 'quitting: done')
 last=$(grep -a 'fields, ' "$L" | tail -1 | sed -E 's/.*\] ([0-9]+) fields.*/\1/'); last=${last:-0}
 head -1 "$L" | cut -c1-90
-case $PLAT in *arm64) lim=3400;; *) lim=2500;; esac
+case $PLAT in *arm64) lim=2300;; *) lim=2500;; esac
 END_MB=${END_MB:-$lim}; mb=$(grep -a '^memory:' "$L" | awk '{print $2}'); end=$(echo "$mb" | tail -1); most=$(echo "$mb" | sort -n | tail -1)
-echo "memory: ${end:-?} MB at the end (at most $END_MB), ${most:-?} MB at its most"
+# (without the main heap, software GL's: 25 Dec, above)
+heap=$(tail -1 "$OUT/data/heap.txt" 2>/dev/null); heap=${heap:-0}; [ -n "$end" ] && end=$((end - heap))
+echo "memory: ${end:-?} MB at the end (at most $END_MB) and $heap MB more in the main heap, software GL's; ${most:-?} MB in all at its most"
 echo "closed $closes of $N; the swatches' board let go $gone of $going; freeze, stuck, crash or exit lines $bad; fields $last of $FIELDS; quit by itself $quit; the program's rc $rc"
 ok=1; [ "$closes" -ge $N ] || ok=0; [ "$going" -ge 3 ] && [ "$gone" = "$going" ] || ok=0; [ "$bad" = 0 ] || ok=0
 [ "${end:-99999}" -le "$END_MB" ] || ok=0

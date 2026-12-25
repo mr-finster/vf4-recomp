@@ -199,8 +199,10 @@ struct Scene
 	std::vector<LitV> lit;
 	std::vector<float> light_sets;
 	std::vector<u8> cpu_sets;   // the same light sets as the CPU lights them (elan_geom.cpp's N2Model)
+	u32 elan_from = 0, elan_to = 0;   // (verts from and up to here: the Elan's, all of them and no other's: run_batches)
 	void clear()
 	{
+		elan_from = elan_to = 0;
 		verts.clear();
 		polys.clear();
 		for (auto &t : tris) t.clear();

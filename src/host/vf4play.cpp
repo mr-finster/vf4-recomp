@@ -43,6 +43,7 @@
 #include "swatches.h"
 #include "crt_colours.h"
 #include "data_folder.h"
+#include "kept_file.h"
 #include "safe_write.h"
 #include "free_cam.h"
 #include "games.h"
@@ -272,9 +273,10 @@ static bool written_elsewhere(const std::string &path)
 
 bool load_file(const std::string &path, void *dst, size_t n)
 {
-	FILE *f = fopen(path.c_str(), "rb");
+	FILE *f = kept::open(path, "rb");
 	if (!f) return false;
 	bool ok = fread(dst, 1, n, f) == n;
+	kept::check(f, path);
 	fclose(f);
 	note_written(path);
 	return ok;
@@ -282,6 +284,7 @@ bool load_file(const std::string &path, void *dst, size_t n)
 
 void save_file(const std::string &path, const void *src, size_t n)
 {
+	if (kept::unread(path)) return;   // (left as it is: kept_file.h)
 	// (tests: VF4PLAY_TEST_SLOW_SAVE_MS=N, a drive that takes that long a file)
 	if (static const char *const slow = getenv("VF4PLAY_TEST_SLOW_SAVE_MS"); slow) std::this_thread::sleep_for(std::chrono::milliseconds(atoi(slow)));
 	std::string tmp = path + ".tmp";
@@ -403,7 +406,7 @@ struct Config
 	void load(const std::string &path)
 	{
 		std::map<std::string, std::string> kv;
-		FILE *f = fopen(path.c_str(), "r");
+		FILE *f = kept::open(path, "r");
 		if (!f) return;
 		note_written(path);
 		char line[1024];
@@ -423,6 +426,7 @@ struct Config
 			if (k == "pad_mapping") { if (!v.empty()) pad_mappings.push_back(v); continue; }   // (several: one a pad)
 			kv[k] = v;
 		}
+		kept::check(f, path);
 		fclose(f);
 		auto num = [&](const char *k, int &v, int lo, int hi) {
 			auto it = kv.find(k);
@@ -576,6 +580,7 @@ struct Config
 	}
 	bool save(const std::string &path) const
 	{
+		if (kept::unread(path)) return true;   // (left as it is: kept_file.h)
 		std::string tmp = path + ".tmp";
 		FILE *f = fopen(tmp.c_str(), "w");
 		if (!f) return false;
@@ -926,6 +931,7 @@ static void keep_last_log(const std::string &data, const std::string &log)
 // The game started again, in place (Game > Version, Reset): the same program and arguments, after everything's
 // saved and closed, as VF3 Recomp does it. A Mac app: opened again by macOS (open -n); else this process becomes the
 // new one (execv). False if it couldn't (the player is told to start it again).
+static std::string g_relaunch_zip;   // (the version just chosen, told to the next start when settings.ini couldn't be read, so isn't written: kept_file.h)
 static int g_game_argi = 0;   // (the argument that is the game's zip on its own, 0 none)
 bool relaunch(int argc, char **argv)
 {
@@ -943,6 +949,8 @@ bool relaunch(int argc, char **argv)
 		if (i > 0 && links::is_link(argv[i])) break;   // (nor a link: followed already, and nothing after one read)
 		kept.push_back(argv[i]);
 	}
+	static char game_arg[] = "--game";
+	if (!g_relaunch_zip.empty()) kept.push_back(game_arg), kept.push_back(g_relaunch_zip.data());
 	argc = int(kept.size());
 	kept.push_back(nullptr);
 	argv = kept.data();
@@ -1293,7 +1301,7 @@ int main(int argc, char **argv)
 	if (!copy_place) { fprintf(stderr, "%d copies of the game are running already: not another\n", links::MAX_COPIES); return 0; }
 	const std::string settings_path = data + "/settings.ini";
 	Config cfg;
-	const bool first_start = !exists(settings_path);
+	const bool first_start = kept::missing(settings_path);
 	// A Steam Deck, as VF1-VF3 Recomp's tells it: Steam's SteamDeck variable, or its APU (the LCD model's 0405, the
 	// OLED's 0932). Its defaults as theirs, till settings.ini says otherwise: full screen, 16:10 (its 1280 x 800), 2x.
 	const bool deck = [] {
@@ -1412,6 +1420,7 @@ int main(int argc, char **argv)
 		*nowhere = 1;
 	}
 	for (const std::string &l : where.log) fprintf(stderr, "%s\n", l.c_str());   // (the data folder: which, and why)
+	kept::log_is_open();   // (and what was said of the files read before the log was)
 	if (first_start && exists(data + "/settings.txt"))   // (an older build's settings: picture, renderer, volume)
 	{
 		FILE *f = fopen((data + "/settings.txt").c_str(), "r");
@@ -1498,7 +1507,9 @@ int main(int argc, char **argv)
 	links::running(data);
 	if (!getenv("VF4PLAY_HIDDEN") && !quit_after) { const std::string said = links::register_scheme(); if (!said.empty()) fprintf(stderr, "%s\n", said.c_str()); }
 
-	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))
+	// (no sound system at all: the game without it, not no game)
+	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD) &&
+	    !(fprintf(stderr, "vf4play: %s: tried without sound\n", SDL_GetError()), SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)))
 	{
 		fprintf(stderr, "vf4play: %s\n", SDL_GetError());
 		return 1;
@@ -1579,7 +1590,7 @@ int main(int argc, char **argv)
 	// Each version's own cabinet settings and battery RAM (the first build kept the Evolution cart's at the top)
 	const std::string game_dir = data + "/" + ver->set;
 	SDL_CreateDirectory(game_dir.c_str());
-	if (std::string(ver->set) == "vf4evoct" && !exists(game_dir + "/eeprom.bin") && exists(data + "/eeprom.bin"))
+	if (std::string(ver->set) == "vf4evoct" && kept::missing(game_dir + "/eeprom.bin") && exists(data + "/eeprom.bin"))
 	{
 		rename((data + "/eeprom.bin").c_str(), (game_dir + "/eeprom.bin").c_str());
 		rename((data + "/sram.bin").c_str(), (game_dir + "/sram.bin").c_str());
@@ -1682,11 +1693,16 @@ int main(int argc, char **argv)
 	fprintf(stderr, "vf4play: %s (%s)%s\n", ver->name, zip.c_str(), rec ? ", recompiled" : ", interpreted");
 	load_file(game_dir + "/eeprom.bin", board->maple.eeprom, sizeof board->maple.eeprom);
 	load_file(game_dir + "/sram.bin", board->sram, sizeof board->sram);
+	// (one of the two unread: neither's saved, they belong together)
+	const bool nvram_unread = kept::unread(game_dir + "/eeprom.bin") || kept::unread(game_dir + "/sram.bin");
+	if (nvram_unread) kept::leave(game_dir + "/eeprom.bin"), kept::leave(game_dir + "/sram.bin");
 	// Two players' matches first to 3 rounds, once, as VF1-VF3's (and SEGA's tournaments, and every online match): the
 	// board comes set to 2; Arcade settings' Rounds to win (vs player) changes it after, and a 2 chosen then stays. Once
 	// the game has made its record (a first start's is made by its boot: settled at the next start)
 	bool rounds_settled = false;
-	if (!Config::has_set(cfg.vs_rounds_3, ver->set))
+	// (not when the settings, which say whether it's been done, or this memory couldn't be read this run)
+	const bool settle = !nvram_unread && !kept::unread(settings_path);
+	if (settle && !Config::has_set(cfg.vs_rounds_3, ver->set))
 		if (int v[SETTING_COUNT]; vf4_settings_read(*board, v))
 		{
 			Config::add_set(cfg.vs_rounds_3, ver->set);
@@ -1698,7 +1714,7 @@ int main(int argc, char **argv)
 			}
 		}
 	// and a versus round's time 45 s, once, as online's (the owner, 10 Dec): the board's own 30; a later choice stays
-	if (!Config::has_set(cfg.vs_time_45, ver->set))
+	if (settle && !Config::has_set(cfg.vs_time_45, ver->set))
 		if (int v[SETTING_COUNT]; vf4_settings_read(*board, v))
 		{
 			Config::add_set(cfg.vs_time_45, ver->set);
@@ -2362,12 +2378,20 @@ int main(int argc, char **argv)
 	naomi2::rend::soft_highlights = cfg.soft_highlights;   // (Display > Quality > Highlights, as saved)   // (Display > Quality > Lower detail when busy: off, the governor makes no cuts)
 
 	SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 44100};
-	SDL_AudioStream *audio = mute ? nullptr : SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-	if (audio)
-	{
-		SDL_SetAudioStreamGain(audio, cfg.volume / 100.f);
-		SDL_ResumeAudioStreamDevice(audio);
-	}
+	// (none on as the game starts, a headset not in yet or a TV off: opened when one comes, in the loop below; till this,
+	// silent till the game was started again. An atomic: the core's thread plays through it. Once set it stays till the
+	// end: SDL moves it to another device itself when its own goes. VF4PLAY_TEST_AUDIO_AT=N, tests: none till N ms)
+	std::atomic<SDL_AudioStream *> audio{nullptr};
+	const int test_audio_at = getenv("VF4PLAY_TEST_AUDIO_AT") ? atoi(getenv("VF4PLAY_TEST_AUDIO_AT")) : 0;
+	auto open_sound = [&](bool playing) {
+		SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+		if (!s) { fprintf(stderr, "sound: no device: %s\n", SDL_GetError()); return false; }
+		SDL_SetAudioStreamGain(s, cfg.volume / 100.f);
+		if (playing) SDL_ResumeAudioStreamDevice(s);
+		audio = s;
+		return true;
+	};
+	if (!mute && !test_audio_at) open_sound(true);
 
 	Script script;
 	if (!script_path.empty() && !script.load(script_path))
@@ -2485,7 +2509,8 @@ int main(int argc, char **argv)
 		int n = hw > 0 ? std::clamp(hw - 1, 1, 4) : 4;
 		if (const char *t = getenv("VF4PLAY_DRAW_THREADS")) n = std::clamp(atoi(t), 1, 16);
 		renderer.threads = renderer.lit_threads = n;
-		fprintf(stderr, "vf4play: the drawing's helper threads: %d (%d hardware threads here)\n", n, hw);
+		fprintf(stderr, "vf4play: the drawing's helper threads: %d (%d hardware threads here); lighting: %s, smooth motion %s, background detail %s\n", n, hw,
+		        cfg.gpu_lighting ? "graphics card" : "processor", cfg.smooth ? "on" : "off", cfg.detail_low ? "low" : "normal");   // (a tester's log from a slow PC didn't say, issue 39)
 	}
 	board->ta.capture = true;
 	// (the free camera while the game runs, as VF1-VF3's: each frame's job carries it; under mtx)
@@ -3133,11 +3158,12 @@ int main(int argc, char **argv)
 	// game has made its record, and it reads them at its start; so the hidden boot goes on until then, and the machine
 	// starts again (its EEPROM and battery RAM kept) for a start without the icons. Once ever, unseen.
 	bool card_patched = false;
-	bool card_restart = booting && !exists(game_dir + "/sram.bin") && board->cart.gdrom &&
+	const bool no_sram = kept::unread(game_dir + "/sram.bin") || !exists(game_dir + "/sram.bin");   // (there but unread: a first start too, as the game has it)
+	bool card_restart = booting && no_sram && board->cart.gdrom &&
 	                    (memcmp(&board->cart.rom[0x134], "BHX", 4) == 0 || memcmp(&board->cart.rom[0x134], "BDM", 4) == 0 ||
 	                     memcmp(&board->cart.rom[0x134], "BFB", 4) == 0);
 	// (the versus defaults still to set: none of the game's record at this start, so the boot sets them, above)
-	bool defaults_waiting = booting && (want_rounds_3 || want_time_45) && !exists(game_dir + "/sram.bin");   // (a first start only)
+	bool defaults_waiting = booting && (want_rounds_3 || want_time_45) && no_sram;   // (a first start only)
 	bool gives_on[2] = {};   // (each player's card in, offline on Final Tuned: the game gives its own items, not a win)
 	std::vector<u8> warm_state;   // (the start's code made ahead, below)
 	long long warm_at = -1;
@@ -3869,6 +3895,9 @@ int main(int argc, char **argv)
 
 	// The window's place and size kept in the settings as the player leaves them, in a window only (not full screen;
 	// maximized: said so, the size under it kept), as VF1-VF3 Recomp's
+	int sound_tries = 0;                   // (a sound device came with none open: this many tries at it left)
+	uint64_t sound_try_at = 0;
+	bool sound_tested = false;
 	bool window_moved = false;   // (moved, resized, maximized: remembered after the pass's events)
 	auto remember_window = [&] {
 		if (!win || cfg.fullscreen) return;
@@ -3896,10 +3925,11 @@ int main(int argc, char **argv)
 	int arcade_set[SETTING_COUNT] = {};
 	bool arcade_have = false, arcade_changed = false;
 	int region_want = cfg.region;   // (Arcade > Country as chosen: the game starts again with it when the menu closes)
+	auto sound_held = [&] { return (menu.is_open() || p_paused) && !match_on && !nvram_away; };   // (a match goes on under the menu)
 	auto sync_sound = [&] {
 		if (!menu.is_open() && (arcade_changed || region_want != cfg.region) && !match_on && !nvram_away) { if (reset_now) reset_now(); return; }
 		if (!audio) return;
-		if ((menu.is_open() || p_paused) && !match_on && !nvram_away) SDL_PauseAudioStreamDevice(audio); else SDL_ResumeAudioStreamDevice(audio);   // (a match goes on under the menu)
+		if (sound_held()) SDL_PauseAudioStreamDevice(audio); else SDL_ResumeAudioStreamDevice(audio);
 	};
 	// Display > Window size (as VF1-VF3 Recomp's): the window k times the arcade's 480 lines high, in the window's own
 	// pixels (a Retina window is sized in points: the pixel density's share of them), its width the picture shape's at
@@ -3984,10 +4014,13 @@ int main(int argc, char **argv)
 	// Fullscreen on or off, as VF1-VF3's: the borderless way (fs_borderless) a window without a frame over the whole
 	// screen, the window's place and size kept for the way back; else the system's
 	bool fs_win_on = false, fs_win_max = false;
-	SDL_Rect fs_win_was{0, 0, 0, 0};
+	SDL_Rect fs_win_was{0, 0, 0, 0}, fs_screen{0, 0, 0, 0};   // (fs_screen: the screen it was last put over)
+	SDL_DisplayID fs_screen_id = 0;
+	int fs_refit_asks = 0;
 	auto set_fs = [&](bool on) {
 		SDL_Rect b;
-		if (on && !fs_win_on && fs_borderless() && SDL_GetDisplayBounds(SDL_GetDisplayForWindow(win), &b))
+		const SDL_DisplayID at = SDL_GetDisplayForWindow(win);
+		if (on && !fs_win_on && fs_borderless() && SDL_GetDisplayBounds(at, &b))
 		{
 			if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) { SDL_SetWindowFullscreen(win, false); SDL_SyncWindow(win); }
 			fs_win_max = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
@@ -3998,19 +4031,84 @@ int main(int argc, char **argv)
 			SDL_SetWindowPosition(win, b.x, b.y);
 			SDL_SetWindowSize(win, b.w, b.h + 1);
 			fs_win_on = true;
+			fs_screen = b, fs_screen_id = at, fs_refit_asks = 0;
 			fprintf(stderr, "fullscreen: a borderless window, %d x %d%s\n", b.w, b.h + 1,
 			        cfg.fs_window ? " (fullscreen_window)" : " (fullscreen_exclusive = 1 for the driver's own)");
 		}
 		else if (!on && fs_win_on)
 		{
 			SDL_SetWindowBordered(win, true);
-			if (fs_win_was.w > 0) { SDL_SetWindowSize(win, fs_win_was.w, fs_win_was.h); SDL_SetWindowPosition(win, fs_win_was.x, fs_win_was.y); }
+			if (fs_win_was.w > 0)
+			{
+				// (its place on a screen that's gone since: the middle of the one it's on, no larger than that)
+				bool on_one = false;
+				int n = 0;
+				SDL_DisplayID *ds = SDL_GetDisplays(&n);
+				for (int i = 0; ds && i < n; i++)
+					if (SDL_Rect u, in; SDL_GetDisplayUsableBounds(ds[i], &u) && SDL_GetRectIntersection(&fs_win_was, &u, &in) && in.w >= 120 && in.h >= 60) on_one = true;
+				SDL_free(ds);
+				const SDL_DisplayID here = SDL_GetDisplayForWindow(win);
+				if (SDL_Rect u; !on_one && SDL_GetDisplayUsableBounds(here, &u) && u.w > 0 && u.h > 0)
+				{
+					int top = 0, left = 0, bottom = 0, right = 0;   // (its frame on the screen too: the place and size are what's inside it)
+					if (!SDL_GetWindowBordersSize(win, &top, &left, &bottom, &right)) top = left = bottom = right = 0;
+					if (u.w > left + right && u.h > top + bottom) u.x += left, u.y += top, u.w -= left + right, u.h -= top + bottom;
+					fs_win_was.w = std::min(fs_win_was.w, u.w), fs_win_was.h = std::min(fs_win_was.h, u.h);
+					fs_win_was.x = u.x + (u.w - fs_win_was.w) / 2, fs_win_was.y = u.y + (u.h - fs_win_was.h) / 2;
+					fprintf(stderr, "fullscreen: off, the window's place on no screen now: in the middle of this one\n");
+				}
+				SDL_SetWindowSize(win, fs_win_was.w, fs_win_was.h);
+				SDL_SetWindowPosition(win, fs_win_was.x, fs_win_was.y);
+			}
 			if (fs_win_max) SDL_MaximizeWindow(win);
 			fs_win_on = false;
 		}
 		else if (!fs_win_on)
 			SDL_SetWindowFullscreen(win, on);
 		SDL_SyncWindow(win);
+	};
+	// The screen under borderless fullscreen changed (its resolution, or it went: a TV unplugged, a laptop undocked), as
+	// VF1-VF3's: the window over the screen it's on now again (to the system it's a window like any other, its size kept)
+	// Told of it by the system, and looked at once a second too: in the middle of a change the screen can have no size yet,
+	// and one change went by with nothing more said once it had settled (one run in nine under Wine, 25 Dec)
+	uint64_t fs_refit_at = 0, fs_look_at = 0;
+	// (the screen it's to be over: its own, if that's what changed: made smaller, the window over it still has its old size,
+	// its middle on the screen beside it, and the system would have it on that one. Its own with no size yet: none, so
+	// later. Else the one it's on: its own gone, or the window moved to another)
+	auto fs_display = [&]() -> SDL_DisplayID {
+		SDL_Rect b;
+		if (fs_screen_id && SDL_GetDisplayBounds(fs_screen_id, &b))
+		{
+			if (b.w <= 0 || b.h <= 0) return 0;
+			if (!SDL_RectsEqual(&b, &fs_screen)) return fs_screen_id;
+		}
+		return SDL_GetDisplayForWindow(win);
+	};
+	auto refit_fullscreen = [&] {
+		SDL_Rect b;
+		const SDL_DisplayID to = fs_win_on ? fs_display() : 0;
+		int x = 0, y = 0, w = 0, h = 0;
+		if (!to || !SDL_GetDisplayBounds(to, &b) || b.w <= 0 || b.h <= 0) return;
+		if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { fs_refit_at = SDL_GetTicks() + 500; return; }   // (once it's back)
+		if (!SDL_RectsEqual(&b, &fs_screen)) fs_screen = b, fs_refit_asks = 0;
+		fs_screen_id = to;
+		SDL_GetWindowPosition(win, &x, &y);
+		SDL_GetWindowSize(win, &w, &h);
+		if (x == b.x && y == b.y && w == b.w && h == b.h + 1) { fs_refit_asks = 0; return; }
+		if (fs_refit_asks++ >= 3) return;   // (asked for three times, and the system has it otherwise: left)
+		fprintf(stderr, "fullscreen: the screen changed: %d x %d at %d, %d (was %d x %d at %d, %d)\n", b.w, b.h + 1, b.x, b.y, w, h, x, y);
+		SDL_SetWindowPosition(win, b.x, b.y);
+		SDL_SetWindowSize(win, b.w, b.h + 1);
+		fs_refit_at = SDL_GetTicks() + 1000;   // (seen to have been done)
+	};
+	auto look_at_screen = [&] {
+		SDL_Rect b;
+		if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) && SDL_GetDisplayBounds(fs_display(), &b) && b.w > 0 && b.h > 0 &&
+		    !SDL_RectsEqual(&b, &fs_screen)) fs_refit_at = SDL_GetTicks() + 250;
+	};
+	auto screen_changed = [](uint32_t t) {
+		return t == SDL_EVENT_DISPLAY_REMOVED || t == SDL_EVENT_DISPLAY_ADDED || t == SDL_EVENT_DISPLAY_MOVED || t == SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED ||
+		       t == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED || t == SDL_EVENT_WINDOW_DISPLAY_CHANGED;
 	};
 	auto apply_display = [&] {
 		set_fs(cfg.fullscreen);
@@ -4298,6 +4396,7 @@ int main(int argc, char **argv)
 						                   cfg.game = vv->set;
 						                   cfg.added[vv->set] = z;
 						                   cfg_dirty = true;
+						                   if (kept::unread(settings_path)) g_relaunch_zip = z;
 						                   fprintf(stderr, "Game > Version: %s, the game starts again\n", vv->name);
 						                   restart = true;   // (another program: started again as this one quits, not a reset)
 						                   running = false;
@@ -6849,6 +6948,8 @@ int main(int argc, char **argv)
 				blur_lost = true;
 				if (tex) { SDL_DestroyTexture(tex); tex = nullptr; tex_w = tex_h = 0; }
 			}
+			if (e.type == SDL_EVENT_AUDIO_DEVICE_ADDED && !e.adevice.recording && !audio && !mute && !test_audio_at) sound_tries = 8, sound_try_at = SDL_GetTicks() + 300;
+			if (fs_win_on && screen_changed(e.type) && !getenv("VF4PLAY_TEST_NO_SCREEN_EVENTS")) fs_refit_at = SDL_GetTicks() + 250;   // (once it's settled)
 			if (e.type == SDL_EVENT_JOYSTICK_ADDED) give_unknown_sticks();   // (a gamepad's added event follows for one given a layout)
 			if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED)
 			{
@@ -7144,6 +7245,16 @@ int main(int argc, char **argv)
 			}
 		}
 		if (window_moved) { window_moved = false; remember_window(); }
+		if (fs_win_on && !fs_refit_at && SDL_GetTicks() >= fs_look_at) fs_look_at = SDL_GetTicks() + 1000, look_at_screen();
+		if (fs_refit_at && SDL_GetTicks() >= fs_refit_at) { fs_refit_at = 0; refit_fullscreen(); }
+		// (a sound device that came with none open: opened outside a match, whose picture would wait for it; not there
+		// yet as it's said to be, tried again a few times)
+		if (test_audio_at && !sound_tested && SDL_GetTicks() >= uint64_t(test_audio_at)) sound_tested = true, sound_tries = 1;
+		if (sound_tries > 0 && !audio && !match_on && !nvram_away && SDL_GetTicks() >= sound_try_at)
+		{
+			if (open_sound(!sound_held())) sound_tries = 0, fprintf(stderr, "sound: a device came: sound from here\n");
+			else sound_tries--, sound_try_at = SDL_GetTicks() + 700;
+		}
 		// As the menu closes, as VF1-VF3's: Display > Free camera's choice taken, and the settings saved (a hotkey's
 		// change, the menu closed: within 3 s)
 		static bool menu_was = false;
@@ -7201,7 +7312,7 @@ int main(int argc, char **argv)
 			cfg.update_seen = cfg.update_tag;
 			cfg_dirty = true;
 		}
-		if (a_defaults_late.exchange(false))   // (a first start's versus defaults set in its boot: kept as done)
+		if (a_defaults_late.exchange(false) && !nvram_unread)   // (a first start's versus defaults set in its boot: kept as done)
 		{
 			Config::add_set(cfg.vs_rounds_3, ver->set);
 			Config::add_set(cfg.vs_time_45, ver->set);

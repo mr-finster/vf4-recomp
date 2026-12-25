@@ -534,6 +534,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		struct Box { float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f, x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f; u32 poly = ~0u; bool ok = true; };
 		static thread_local std::vector<u32> root, slot, mine;   // (per vertex: its piece's first vertex; that one's box; the 2D's vertices)
 		static thread_local std::vector<Box> boxes;
+		static thread_local std::vector<rend::Tri> pieces;   // (their triangles)
+		pieces.clear();
 		auto wanted = [&](const rend::Tri &t) {
 			if (t.poly >= bg_first) return false;
 			const rend::Poly &p = sc.polys[t.poly];
@@ -548,6 +550,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			for (const rend::Tri &t : list)
 				if (wanted(t))
 				{
+					pieces.push_back(t);
 					for (u32 vi : t.v)
 						if (root[vi] == NONE) root[vi] = vi, mine.push_back(vi);
 					const u32 r = find(t.v[0]);
@@ -556,23 +559,21 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 				}
 		if (!mine.empty())
 		{
-			for (const auto &list : sc.tris)
-				for (const rend::Tri &t : list)
-					if (wanted(t))
-					{
-						const u32 r = find(t.v[0]);
-						if (slot[r] == NONE) slot[r] = u32(boxes.size()), boxes.emplace_back();
-						Box &b = boxes[slot[r]];
-						if (b.poly == ~0u) b.poly = t.poly;
-						else if (b.poly != t.poly) b.ok = false;
-						for (u32 vi : t.v)
-						{
-							const rend::Vert &v = sc.verts[vi];
-							if (!(v.u == v.u && v.v == v.v && v.x == v.x && v.y == v.y)) { b.ok = false; continue; }
-							b.u0 = std::min(b.u0, v.u), b.u1 = std::max(b.u1, v.u), b.v0 = std::min(b.v0, v.v), b.v1 = std::max(b.v1, v.v);
-							b.x0 = std::min(b.x0, v.x), b.x1 = std::max(b.x1, v.x), b.y0 = std::min(b.y0, v.y), b.y1 = std::max(b.y1, v.y);
-						}
-					}
+			for (const rend::Tri &t : pieces)
+			{
+				const u32 r = find(t.v[0]);
+				if (slot[r] == NONE) slot[r] = u32(boxes.size()), boxes.emplace_back();
+				Box &b = boxes[slot[r]];
+				if (b.poly == ~0u) b.poly = t.poly;
+				else if (b.poly != t.poly) b.ok = false;
+				for (u32 vi : t.v)
+				{
+					const rend::Vert &v = sc.verts[vi];
+					if (!(v.u == v.u && v.v == v.v && v.x == v.x && v.y == v.y)) { b.ok = false; continue; }
+					b.u0 = std::min(b.u0, v.u), b.u1 = std::max(b.u1, v.u), b.v0 = std::min(b.v0, v.v), b.v1 = std::max(b.v1, v.v);
+					b.x0 = std::min(b.x0, v.x), b.x1 = std::max(b.x1, v.x), b.y0 = std::min(b.y0, v.y), b.y1 = std::max(b.y1, v.y);
+				}
+			}
 			for (u32 vi : mine)
 			{
 				Box &b = boxes[slot[find(vi)]];
@@ -841,11 +842,20 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		return;
 	}
 
+	// (tests: VF4_ELAN_RANGE_CHECK=1: the 3D's vertices are those the scene says, and no 2D's is among them)
+	if (ENV_ONCE("VF4_ELAN_RANGE_CHECK"))
+		for (const auto &list : sc.tris)
+			for (const rend::Tri &t : list)
+				for (u32 vi : t.v)
+					if (sc.polys[t.poly].elan3d != (vi >= sc.elan_from && vi < sc.elan_to))
+						fprintf(stderr, "render: vertex %u of a %s polygon, the Elan's %u to %u\n", vi, sc.polys[t.poly].elan3d ? "3D" : "2D", sc.elan_from, sc.elan_to), abort();
+
 	// Widescreen: the Elan's 3D is projected as for 640 wide and simply shows further out at the sides; 2D stays
 	// in the middle, except full-width fades and strips, which are stretched (below)
 	int W = shape_width(shape), xo = (W - 640) / 2, S = std::max(1, scale);
 	bool full_picture = false;   // widescreen: an opaque 2D picture covers the 4:3 screen
 	bool edges_carried = false;  // (a full picture's edges carried to the sides: they show it, not the plane)
+	bool verts_scaled = false;   // (the vertices in the picture's own pixels already)
 	float picture_z = 1e30f;     // (its furthest depth: what's further back is hidden by it)
 	if (width != W * S || height != 480 * S)
 	{
@@ -862,11 +872,15 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		for (size_t i = 0; i < sc.polys.size(); i++)
 			ext[i * 4] = ext[i * 4 + 2] = 1e30f, ext[i * 4 + 1] = ext[i * 4 + 3] = -1e30f;
 		const int lists[3] = {rend::L_OPAQUE, rend::L_PUNCH, rend::L_TRANS};
-		// (only the 2D's: nothing below reads a 3D polygon's, and the 3D is most of the triangles)
+		// (only the 2D's: nothing below reads a 3D polygon's, and the 3D is most of the triangles. Kept, in the lists' order,
+		// for the looks below: each went through the whole scene again for its few hundred)
+		static thread_local std::vector<rend::Tri> flat;
+		flat.clear();
 		for (int l : lists)
 			for (const rend::Tri &t : sc.tris[l])
 			{
 				if (sc.polys[t.poly].elan3d) continue;
+				flat.push_back(t);
 				float *e = &ext[t.poly * 4];
 				for (u32 vi : t.v)
 				{
@@ -884,21 +898,20 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		{
 			static thread_local std::vector<u8> moved;
 			moved.assign(sc.verts.size(), 0);
-			for (int l : lists)
-				for (const rend::Tri &t : sc.tris[l])
+			for (const rend::Tri &t : flat)
+			{
+				const rend::Poly &p = sc.polys[t.poly];
+				const float *e = &ext[t.poly * 4];
+				if (p.texture || e[0] > 1e29f || e[1] - e[0] > 2.f) continue;
+				const bool left = e[1] <= 0.f, right = e[0] >= 640.f;
+				if (!left && !right) continue;
+				for (u32 vi : t.v)
 				{
-					const rend::Poly &p = sc.polys[t.poly];
-					const float *e = &ext[t.poly * 4];
-					if (p.elan3d || p.texture || e[0] > 1e29f || e[1] - e[0] > 2.f) continue;
-					const bool left = e[1] <= 0.f, right = e[0] >= 640.f;
-					if (!left && !right) continue;
-					for (u32 vi : t.v)
-					{
-						if (moved[vi]) continue;
-						moved[vi] = 1;
-						sc.verts[vi].x += left ? -(float)xo : (float)xo;
-					}
+					if (moved[vi]) continue;
+					moved[vi] = 1;
+					sc.verts[vi].x += left ? -(float)xo : (float)xo;
 				}
+			}
 		}
 		// a translucent picture added onto what's behind it (destination factor one: a glow, a flash) hides nothing:
 		// not counted as covering the screen; its edges are carried to the sides instead (below), so they glow with it
@@ -960,11 +973,9 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		float area[40 * 30] = {};
 		static thread_local std::vector<u8> counted;   // (a polygon's area once, not once a triangle)
 		counted.assign(sc.polys.size(), 0);
-		for (int l : lists)
-			for (const rend::Tri &t : sc.tris[l])
+		for (const rend::Tri &t : flat)   // (the 2D's only, as below)
 			{
 				const rend::Poly &p = sc.polys[t.poly];
-				if (p.elan3d) continue;   // (the 2D's only, as below)
 				const float *e = &ext[t.poly * 4];
 				const bool first = !counted[t.poly];
 				counted[t.poly] = 1;
@@ -1582,9 +1593,9 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			{
 				std::vector<rend::Tri> &src = sc.tris[l];
 				out.clear();
+				size_t copied = 0;   // (how much of the list is in `out`: up to the last side added, the rest at the end; none added: left as it is)
 				for (size_t i = 0; i < src.size(); i++)
 				{
-					out.push_back(src[i]);
 					const u32 pi = src[i].poly;
 					if ((i + 1 < src.size() && src[i + 1].poly == pi) || done[pi])
 						continue;   // (after a polygon's last triangle)
@@ -1724,11 +1735,15 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 						}
 						t1.v[0] = base, t1.v[1] = flip ? base + 1 : base + 2, t1.v[2] = flip ? base + 2 : base + 1;
 						t2.v[0] = base + 1, t2.v[1] = flip ? base + 3 : base + 2, t2.v[2] = flip ? base + 2 : base + 3;
+						out.insert(out.end(), src.begin() + copied, src.begin() + i + 1);
+						copied = i + 1;
 						out.push_back(t1);
 						out.push_back(t2);
 						added++;
 					}
 				}
+				if (!copied) continue;
+				out.insert(out.end(), src.begin() + copied, src.end());
 				src.swap(out);
 			}
 			if (ENV_ONCE("VF4_WSDBG")) fprintf(stderr, "ws: %d edge panels carried to the edge\n", added);
@@ -1791,8 +1806,9 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			const float hi = std::max({bg[0], bg[1], bg[2]}), lo = std::min({bg[0], bg[1], bg[2]});
 			bool dark = true, any3d = false;
 			float zf = -1e30f;
+			const bool strong = have_bg && hi >= 0.7f && hi - lo >= 0.47f;   // (else no card, and the scene's vertices aren't gone through for it)
 			for (int l : lists)
-				for (const rend::Tri &t : sc.tris[l])
+				if (strong) for (const rend::Tri &t : sc.tris[l])
 				{
 					for (u32 vi : t.v) zf = std::max(zf, sc.verts[vi].z);
 					if (!sc.polys[t.poly].elan3d) continue;
@@ -1800,7 +1816,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					for (u32 vi : t.v)
 						if (std::max({sc.verts[vi].col[0], sc.verts[vi].col[1], sc.verts[vi].col[2]}) > 0.12f) dark = false;
 				}
-			const bool card = have_bg && hi >= 0.7f && hi - lo >= 0.47f && any3d;
+			const bool card = strong && any3d;
 			if (card && !dark && sc.gpu_lit)   // (Lighting GPU: those are the colors before their lights: lit here, on a copy, to tell. Evolution's cards had no sides)
 			{
 				rend::Scene lit;
@@ -1851,20 +1867,23 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		if (widescreen_patched)
 		{
 			const float k = (patched_aspect > 0 ? patched_aspect : shape_aspect(shape)) / (4.f / 3.f);
-			for (int l : lists)
-				for (const rend::Tri &t : sc.tris[l])
-					if (sc.polys[t.poly].elan3d)
-						for (u32 vi : t.v)
-						{
-							if (seen[vi] == 2) continue;
-							seen[vi] = 2;
-							float &x = sc.verts[vi].x;
-							x = 320.f + (x - 320.f) * k;
-						}
+			// (the Elan's vertices, one after another: found through the triangles they were read all over the memory)
+			for (u32 vi = sc.elan_from; vi < sc.elan_to; vi++)
+			{
+				float &x = sc.verts[vi].x;
+				x = 320.f + (x - 320.f) * k;
+			}
 			for (size_t i = mv_ta; i < sc.mvtris.size(); i++)
 				for (float &x : sc.mvtris[i].x) x = 320.f + (x - 320.f) * k;
 		}
-		for (auto &v : sc.verts) v.x += xo;
+		// (and the picture's scale at once where there's one: a full scene's vertices are 5 MB to go through. VF4_PICK looks between)
+		if (S > 1 && !ENV_ONCE("VF4_PICK"))
+		{
+			for (auto &v : sc.verts) v.x = (v.x + xo) * S, v.y *= S;
+			verts_scaled = true;
+		}
+		else
+			for (auto &v : sc.verts) v.x += xo;
 		for (auto &m : sc.mvtris)
 			for (float &x : m.x) x += xo;
 	}
@@ -1873,12 +1892,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		// (a 4:3 picture of a game patched wider: an online match with a widescreen player, the game the same on both
 		// sides. Its 3D widened back as above, the middle 640 shown: the 4:3 picture as the game draws it unpatched)
 		const float k = patched_aspect / (4.f / 3.f);
-		std::vector<u8> done(sc.verts.size(), 0);
-		for (int l : {rend::L_OPAQUE, rend::L_PUNCH, rend::L_TRANS})
-			for (const rend::Tri &t : sc.tris[l])
-				if (sc.polys[t.poly].elan3d)
-					for (u32 vi : t.v)
-						if (!done[vi]) { done[vi] = 1; sc.verts[vi].x = 320.f + (sc.verts[vi].x - 320.f) * k; }
+		for (u32 vi = sc.elan_from; vi < sc.elan_to; vi++) sc.verts[vi].x = 320.f + (sc.verts[vi].x - 320.f) * k;
 		for (size_t i = mv_ta; i < sc.mvtris.size(); i++)
 			for (float &x : sc.mvtris[i].x) x = 320.f + (x - 320.f) * k;
 	}
@@ -1911,7 +1925,8 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	}
 	if (S > 1)
 	{
-		for (auto &v : sc.verts) v.x *= S, v.y *= S;
+		if (!verts_scaled)
+			for (auto &v : sc.verts) v.x *= S, v.y *= S;
 		for (auto &m : sc.mvtris)
 			for (int k = 0; k < 3; k++) m.x[k] *= S, m.y[k] *= S;
 	}

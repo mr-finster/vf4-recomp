@@ -552,6 +552,7 @@ void SceneBuilder::run_batches()
 			dst[k + shift] = dst[k];
 		}
 	}
+	sc.elan_from = (u32)sc.verts.size(), sc.elan_to = (u32)nv;   // (the TA's own are all in by now: the stream's end)
 	sc.verts.resize(nv);
 	jobs.resize(nj);
 	if (tween) tween->verts.resize(nt);
@@ -874,15 +875,20 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 		// Each found its own (by its own key, the second or the nearest alike) and they could differ: the two layers
 		// were placed a little apart, the reflection fell behind the base and the depth test hid it, the water pale
 		// for that picture whenever the camera moved (the harbour's flicker, turning round in Customize and in fights)
+		// (its vertices now, worked out once: the snow of the first VF4's castle, thousands of lists alike, each measured
+		// against every other one of the last frame, had them again each time, three times the frame's building with a
+		// burst of it on the screen (issue 33, 24 Dec))
+		static thread_local std::vector<float> now;
 		u64 place = 0;
 		bool placed = false;
 		if (blend_from && (t < 1 || tween))
 		{
 			place = 0x6A09E667F3BCC908ull ^ count;
+			now.resize(3 * (size_t)count);
 			for (u32 i = 0; i < count; i++)
 			{
 				const u8 *v = vtx + i * vsz;
-				float x, y, z;
+				float &x = now[3 * i], &y = now[3 * i + 1], &z = now[3 * i + 2];
 				to_view(rdf(v + 4), rdf(v + 8), rdf(v + 12), x, y, z);
 				for (float c : {x, y, z})
 				{
@@ -904,19 +910,28 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			// its size
 			float depth = 0;   // (the list's distance from the eye now: its vertices' mean -z)
 			// (and how far its vertices moved apart from their mean move, squared: a list moved as one piece, a face as the
-			// camera swings, ~0; one of particles each born again elsewhere, the Great Wall's rain splashes, as far as they moved)
-			float spread = 0;
-			// (its vertices now, worked out once: the snow of the first VF4's castle, thousands of lists alike, each measured
-			// against every other one of the last frame, had them again each time, three times the frame's building with a
-			// burst of it on the screen (issue 33, 24 Dec))
-			static thread_local std::vector<float> dv, now;
-			dv.resize(3 * (size_t)count), now.resize(3 * (size_t)count);
-			for (u32 i = 0; i < count; i++)
-			{
-				const u8 *v = vtx + i * vsz;
-				to_view(rdf(v + 4), rdf(v + 8), rdf(v + 12), now[3 * i], now[3 * i + 1], now[3 * i + 2]);
-				depth += std::fabs(now[3 * i + 2]) / (float)count;
-			}
+			// camera swings, ~0; one of particles each born again elsewhere, the Great Wall's rain splashes, as far as they moved:
+			// worked out for the match taken, if it moved far)
+			auto spread_of = [&](const Motion::List &l) {
+				static thread_local std::vector<float> dv;
+				dv.resize(3 * (size_t)count);
+				const float *f0 = blend_from->verts.data() + 6 * (size_t)l.first;
+				float mean[3] = {0, 0, 0}, spread = 0;
+				for (u32 i = 0; i < count; i++)
+				{
+					const float *f = f0 + 6 * i;
+					const float dx = now[3 * i] - f[0], dy = now[3 * i + 1] - f[1], dz = now[3 * i + 2] - f[2];
+					dv[3 * i] = dx, dv[3 * i + 1] = dy, dv[3 * i + 2] = dz;
+					mean[0] += dx / (float)count, mean[1] += dy / (float)count, mean[2] += dz / (float)count;
+				}
+				for (u32 i = 0; i < count; i++)
+				{
+					const float ex = dv[3 * i] - mean[0], ey = dv[3 * i + 1] - mean[1], ez = dv[3 * i + 2] - mean[2];
+					spread = std::max(spread, ex * ex + ey * ey + ez * ez);
+				}
+				return spread;
+			};
+			for (u32 i = 0; i < count; i++) depth += std::fabs(now[3 * i + 2]) / (float)count;
 			auto size_of = [&](const Motion::List &l) {
 				if (l.size >= 0) return l.size;
 				const float *f = blend_from->verts.data() + 6 * (size_t)l.first;
@@ -929,21 +944,12 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			auto measure = [&](const Motion::List &l, float &most, float most_at_all = 1e38f, float under = 1e38f) {
 				const float *f0 = blend_from->verts.data() + 6 * (size_t)l.first;
 				most = 0;
-				float mean[3] = {0, 0, 0};
 				for (u32 i = 0; i < count; i++)
 				{
 					const float *f = f0 + 6 * i;
 					const float dx = now[3 * i] - f[0], dy = now[3 * i + 1] - f[1], dz = now[3 * i + 2] - f[2];
 					most = std::max(most, dx * dx + dy * dy + dz * dz);
 					if (most > most_at_all || most >= under) return false;
-					dv[3 * i] = dx, dv[3 * i + 1] = dy, dv[3 * i + 2] = dz;
-					mean[0] += dx / (float)count, mean[1] += dy / (float)count, mean[2] += dz / (float)count;
-				}
-				spread = 0;
-				for (u32 i = 0; i < count; i++)
-				{
-					const float ex = dv[3 * i] - mean[0], ey = dv[3 * i + 1] - mean[1], ez = dv[3 * i + 2] - mean[2];
-					spread = std::max(spread, ex * ex + ey * ey + ez * ez);
 				}
 				return true;
 			};
@@ -990,17 +996,16 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 					}
 				}
 				int best = -1;
-				float best_most = 0, best_size = 0, best_spread = 0; const float spread0 = spread;   // (its own match's, if none alike is nearer)
+				float best_most = 0, best_size = 0;
 				for (const Motion::Near &a : near)
 				{
 					// (its first vertex alone too far already: most of them)
 					const float dx = now[0] - a.x, dy = now[1] - a.y, dz = now[2] - a.z, one = dx * dx + dy * dy + dz * dz, limit = far_from(kept(a.size));
 					if (one > 1.0001f * std::min(limit, best < 0 ? 1e37f : best_most) || (int)a.list == got) continue;
 					float m;
-					if (measure(blend_from->lists[a.list], m, limit, best < 0 ? 1e38f : best_most)) best = (int)a.list, best_most = m, best_size = a.size, best_spread = spread;
+					if (measure(blend_from->lists[a.list], m, limit, best < 0 ? 1e38f : best_most)) best = (int)a.list, best_most = m, best_size = a.size;
 				}
-				if (best >= 0) got = best, most = best_most, size = best_size, spread = best_spread;
-				else spread = spread0;
+				if (best >= 0) got = best, most = best_most, size = best_size;
 			}
 			if (mlog) fprintf(stderr, "match tex %06X count %u: %s\n", (pp.tcw & 0x1FFFFF) << 3, count,
 			                  got < 0 ? "none" : blend_from->index.count(key) && blend_from->index.find(key)->second == (u32)got ? "own key" : "nearest alike or second key");
@@ -1020,7 +1025,7 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 				if (most > kept(size) * kept(size) * 9 + 1e-6f) from = nullptr;
 				// (its vertices moved apart further than 3/4 of its size: particles, each another now, not blended: an in-between
 				// drew each partway to an unrelated one, a speckle of the Great Wall's rain splashes over the floor)
-				else if (far(most, size) && far(spread, size) && spread > 0.95f * most) from = nullptr;   // (as far apart as the most moved: no piece moves so, a limb swung fast turning about its joint, a body at a step)
+				else if (const float spread = far(most, size) ? spread_of(blend_from->lists[got]) : 0; far(most, size) && far(spread, size) && spread > 0.95f * most) from = nullptr;   // (as far apart as the most moved: no piece moves so, a limb swung fast turning about its joint, a body at a step)
 				if (mlog) fprintf(stderr, "  moved %.2f, size %.2f, depth %.2f%s\n", std::sqrt(most), size, depth, from ? "" : " (not blended)");
 			}
 		}
@@ -1596,7 +1601,9 @@ void SceneBuilder::finish(int threads)
 // whole had them (their lists matched there) to here, projected and lit again; everything else as the frame has it
 void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &out, int threads)
 {
+	// (copied here: on the helpers it was slower on Windows, 0.25 ms a field and more processor time, 25 Dec)
 	out.verts = whole.verts;
+	out.elan_from = whole.elan_from, out.elan_to = whole.elan_to;
 	out.polys = whole.polys;
 	for (int l = 0; l < 5; l++) out.tris[l] = whole.tris[l];
 	out.mvtris = whole.mvtris;
