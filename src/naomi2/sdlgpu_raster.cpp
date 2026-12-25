@@ -306,6 +306,7 @@ public:
 	void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 *image, int width, int height,
 	            const RasterOptions &opt) override
 	{
+		drew = false;   // (true once it's submitted)
 		draw(sc, pvr, vram, tex, image, width, height, opt);
 	}
 	void finish_one() override
@@ -919,10 +920,31 @@ private:
 			ci.height = (Uint32)height;
 			ci.layer_count_or_depth = 1;
 			ci.num_levels = 1;
-			tg->color = SDL_CreateGPUTexture(dev, &ci);
+			const SDL_GPUTextureCreateInfo col = ci;
 			ci.format = ds_format;
 			ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-			tg->ds = SDL_CreateGPUTexture(dev, &ci);
+			// (tests: VF4_TEST_GPU_NO_TARGET=N: no memory for the Nth pair of these made, as a card with little says)
+			static const int test_none = getenv("VF4_TEST_GPU_NO_TARGET") ? atoi(getenv("VF4_TEST_GPU_NO_TARGET")) : 0;
+			static int test_made = 0;
+			const bool none = test_none && ++test_made == test_none;
+			for (int tries = 0; tries < 2 && !none; tries++)
+			{
+				tg->color = SDL_CreateGPUTexture(dev, &col);
+				tg->ds = SDL_CreateGPUTexture(dev, &ci);
+				if ((tg->color && tg->ds) || tries) break;
+				// (the graphics card's memory full, as at 21:9 and 4x: the sizes drawn before let go, and once more)
+				if (tg->color) SDL_ReleaseGPUTexture(dev, tg->color);
+				if (tg->ds) SDL_ReleaseGPUTexture(dev, tg->ds);
+				for (Target &t : targets)
+				{
+					if (&t == tg) continue;
+					if (t.color) SDL_ReleaseGPUTexture(dev, t.color);
+					if (t.ds) SDL_ReleaseGPUTexture(dev, t.ds);
+					t = Target{};
+				}
+				*tg = Target{};
+				SDL_WaitForGPUIdle(dev);
+			}
 			if (!tg->color || !tg->ds)
 			{
 				fprintf(stderr, "sdl gpu: targets: %s\n", SDL_GetError());
@@ -1234,6 +1256,7 @@ private:
 			gpu_lost_note(SDL_GetError());
 			return;
 		}
+		drew = true;
 		sl.image = image;
 		sl.width = out_w;
 		sl.height = out_h;

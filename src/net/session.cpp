@@ -308,7 +308,8 @@ void Session::poll(double t)
 	if (st == State::ended) return;
 	if (st == State::handshake) {
 		const bool talking = host ? !their_name.empty() || began : true;
-		if (talking && now - started > cfg.handshake_ms) {
+		const bool met = host ? proven : began;   // (their answer had, or the host's whole start: a game is booting)
+		if (talking && now - started > (met ? std::max(cfg.handshake_ms, cfg.boot_ms) : cfg.handshake_ms)) {
 			finish(End::timeout, host ? "Your opponent couldn't finish connecting." : "Couldn't reach the host: check the address, and that the host's game is waiting.");
 			return;
 		}

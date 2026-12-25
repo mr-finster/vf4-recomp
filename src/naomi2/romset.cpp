@@ -56,18 +56,21 @@ std::vector<uint8_t> zip_read(const std::string &zip, const std::string &name, s
 		if (i == 0 || z.size() - i > 65557) break;
 	}
 	if (eocd == std::string::npos) { err = zip + " is not a zip"; return out; }
-	uint32_t count = le16(&z[eocd + 10]), cd = le32(&z[eocd + 16]);
-	for (uint32_t k = 0, p = cd; k < count && p + 46 <= z.size(); k++)
+	const uint32_t count = le16(&z[eocd + 10]);
+	size_t p = le32(&z[eocd + 16]);   // (size_t: a Zip64 archive's 0xFFFFFFFF doesn't wrap into the file)
+	for (uint32_t k = 0; k < count && p + 46 <= z.size(); k++)
 	{
 		if (le32(&z[p]) != 0x02014b50) break;
-		uint32_t method = le16(&z[p + 10]), csize = le32(&z[p + 20]), usize = le32(&z[p + 24]);
-		uint32_t nlen = le16(&z[p + 28]), xlen = le16(&z[p + 30]), clen = le16(&z[p + 32]), lho = le32(&z[p + 42]);
+		const uint32_t method = le16(&z[p + 10]), crc = le32(&z[p + 16]), csize = le32(&z[p + 20]), usize = le32(&z[p + 24]);
+		const uint32_t nlen = le16(&z[p + 28]), xlen = le16(&z[p + 30]), clen = le16(&z[p + 32]);
+		const size_t lho = le32(&z[p + 42]);
+		if (p + 46 + nlen > z.size()) break;
 		std::string fn((const char *)&z[p + 46], nlen);
 		p += 46 + nlen + xlen + clen;
 		if (fn != name)
 			continue;
-		uint32_t data = lho + 30 + le16(&z[lho + 26]) + le16(&z[lho + 28]);
-		if (data + csize > z.size()) { err = name + ": truncated"; return out; }
+		const size_t data = lho + 30 <= z.size() ? lho + 30 + le16(&z[lho + 26]) + le16(&z[lho + 28]) : z.size() + 1;
+		if (data + csize > z.size() || (method == 0 && usize != csize) || usize > (3u << 30)) { err = name + ": truncated"; return out; }
 		out.resize(usize);
 		if (method == 0)
 			memcpy(out.data(), &z[data], usize);
@@ -81,9 +84,12 @@ std::vector<uint8_t> zip_read(const std::string &zip, const std::string &name, s
 			s.avail_out = usize;
 			int r = inflate(&s, Z_FINISH);
 			inflateEnd(&s);
-			if (r != Z_STREAM_END) { err = name + ": bad deflate data"; out.clear(); }
+			if (r != Z_STREAM_END) { err = name + " in " + zip + " is damaged: copy or download the zip again"; out.clear(); return out; }
 		}
-		else { err = name + ": unknown compression"; out.clear(); }
+		else { err = name + ": unknown compression"; out.clear(); return out; }
+		// (the zip's own check of what's in it, said in the log only: a bad download or disk can be wrong graphics, a hang or a
+		// crash, but one that has played till now isn't refused for it)
+		if (uint32_t(crc32(0, out.data(), uInt(usize))) != crc) fprintf(stderr, "roms: %s in %s is damaged (its own check doesn't match): copy or download the zip again\n", name.c_str(), zip.substr(zip.find_last_of("/\\") + 1).c_str());
 		return out;
 	}
 	err = name + " not found in " + zip;

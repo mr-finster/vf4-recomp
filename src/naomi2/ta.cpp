@@ -170,12 +170,14 @@ void Ta::list_init(bool continuation)
 				if (!spare.empty()) { v->swap(spare.back()); spare.pop_back(); }
 		}
 		contexts[found].addr = addr;
+		contexts[found].lost = false;
 	}
 	contexts[found].last_frame = frame_count;
 	if (!continuation)
 	{
 		contexts[found].ta.clear();
 		contexts[found].elan.clear();
+		contexts[found].lost = false;
 	}
 	current = found;
 	mark_object_list_blocks(render_pass);
@@ -291,13 +293,14 @@ void Ta::start_render()
 {
 	u32 addrs[10];
 	int count = context_addresses(addrs);
-	bool found = false;
+	bool found = false, lost = false;
 	frame.ta.clear();
 	frame.elan.clear();
-	auto pop = [this](u32 a) {
+	auto pop = [this, &lost](u32 a) {
 		for (size_t i = 0; i < contexts.size(); i++)
 			if (contexts[i].addr == a)
 			{
+				lost = lost || contexts[i].lost;
 				// the streams that built this context are what the renderer draws: the first context's handed over
 				// whole (the frame's emptied buffers go back for a new context), the others added on
 				for (auto [dst, src] : {std::pair{&frame.ta, &contexts[i].ta}, std::pair{&frame.elan, &contexts[i].elan}})
@@ -323,7 +326,7 @@ void Ta::start_render()
 			pop(addrs[i]);
 	}
 	sched.request(S_RENDER_END, found ? render_cycles(holly.pvr) : 4096);
-	if (found && capture && on_render)
+	if (found && capture && on_render && !lost)   // (built before a state was loaded: the picture before stays, not one of bare background)
 	{
 		memcpy(frame.pvr, holly.pvr, sizeof frame.pvr);
 		on_render(frame);

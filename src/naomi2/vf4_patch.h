@@ -67,6 +67,7 @@ bool vf4_ranking_now(const Board &board);        // (this match a ranking match:
 // left in frames (Final Tuned's and Evolution's discs) and each player's life (Final Tuned's); 0 where not
 struct Vf4Numbers { int left = 0, life[2] = {}; bool operator==(const Vf4Numbers &) const = default; };
 Vf4Numbers vf4_numbers_read(const Board &board);
+void vf4_ram_write(Board &board, uint32_t off, const void *v, uint32_t n);   // (main RAM written from outside the game, its page marked as the game's own writes mark it)
 bool vf4_training_time_supported(const Board &board);
 bool vf4_training_energy_supported(const Board &board);
 void vf4_training_patch(Board &board, Vf4Training &t, bool time, int energy /* bit 0 player 1, bit 1 player 2 */);
@@ -181,6 +182,7 @@ void vf4_custom_made(int fighter, int costume, int part, int32_t rgb);
 // The textures fighter f's costume c's hair (part 0) or eyes (1) change, as its value 1 has them, or its colors' parts
 // (2-5) have as made (swatches.cpp): own hair, eye and part colours recolour them. For every board; any thread.
 void vf4_custom_masks(int fighter, int costume, int part, std::vector<TexMask> masks);
+uint64_t vf4_custom_made_of(int fighter, int costume);   // (what's measured for one, as a number: another once its measures come)
 uint64_t vf4_custom_made_changes();   // (a count of them: a look with own colours shown again when it moves)
 bool vf4_custom_patch(Board &board, const Vf4Look *looks /* VF4_FIGHTERS of them, or null */, bool both = false /* the CPU's too */,
                       const Vf4Look *looks2 = nullptr /* player 2's, if not the same */,
@@ -321,6 +323,7 @@ struct Vf4Card
 	bool title_seen = false, title_versus = false;
 	int title_faked = -1;   // (the kind shown at LV.1 though not earned (title_show): its level not kept from the fight)
 	int profile = -1;       // (whose card it is: the host's profile number, -1 none said)
+	int title_epoch = 0;     // (and its resets then: Vf4Card::epoch)
 	int title_profile = -1; // (whose it was as the fight began: its titles go back only if it's still theirs)
 	int title_fighter = 0;
 	uint8_t title_rec[0xAC] = {};

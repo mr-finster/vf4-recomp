@@ -704,6 +704,9 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 	const u8 *vtx = p + 32;
 	bool has_uv = flags == 0x0A || flags == 0x4A || flags == 0x10A;
 	bool has_rgb = flags == 0x42 || flags == 0x4A;
+	// (no stage behind them: no breath in its cold either, the snowy stages' puff at the mouth; the owner's word, 25 Dec. One
+	// square card, with the same words for every fighter in Evolution and Final Tuned, that nothing they wear has)
+	if (hide.on && hide.alone && count == 4 && rd32(p + 8) == 0x9400246D && rd32(p + 4) == 0x93800000) return;
 	if (hide.on && have_matrix)   // (left out where it stands: a small list's box's middle, across the floor in view space)
 	{
 		float mn[3] = {1e38f, 1e38f, 1e38f}, mx[3] = {-1e38f, -1e38f, -1e38f};
@@ -1457,50 +1460,62 @@ void SceneBuilder::ich_modvol(const u8 *p, u32 vsz, u32 count)
 	mvp.count = (u32)sc.mvtris.size() - mvp.first;
 	const int set = cur_list == 1 ? 0 : 1;
 	sc.mvols[set].push_back(mvp);
-	if (hide.on && count)   // (each volume's middle, from its first list to the one that closes it: hide_shadows)
+	if (hide.on && count)   // (each list's middle: hide_shadows)
 	{
-		if (!mv_open || shadows.empty())
-			shadows.push_back({0, 0, 0, set, (u32)sc.mvols[set].size() - 1, 0});
-		ShadowVol &s = shadows.back();
-		for (u32 i = 0; i < count; i++) s.x += vv[3 * i], s.z += vv[3 * i + 2];
-		s.n += count;
-		s.to = (u32)sc.mvols[set].size();
-		mv_open = !mvp.last;
+		ShadowPart q;
+		q.set = set, q.at = (u32)sc.mvols[set].size() - 1, q.closes = mvp.last;
+		for (u32 i = 0; i < count; i++)   // (not a vertex with no place: a NaN, or far off)
+			if (const float *v = &vv[3 * i]; std::fabs(v[0]) < 1e4f && std::fabs(v[1]) < 1e4f && std::fabs(v[2]) < 1e4f)
+				q.p[0] += v[0], q.p[1] += v[1], q.p[2] += v[2], q.n++;
+		for (float &v : q.p) v /= float(std::max(q.n, 1u));
+		shadows.push_back(q);
 	}
 }
 
-// The customize preview's opponent's shadows (hide), a low sun's falling far from where they stand: every fighter's is
-// cast the same way, from their feet on along the floor, so the way is the shadows' middle from the two fighters'
-// (the sun high, the shadows under them, not far enough to tell: those within r of the opponent are theirs); each
-// volume is the fighter's whose line that way it lies nearer. Theirs keep their places, with no triangles.
+// The customize preview's opponent's shadows left out. For each light the game
+// sends player 1's body part by part, then player 2's, then a list with no place in the world. All of them fall the same
+// way, so player 2's lie from player 1's as player 2 stands from player 1: the place in the list where the one ends and
+// the other begins is the one that fits that best, whichever way and however far the shadows fall. (Each volume used to be
+// told alone, by the line it lay on: a hand held out to the opponent was theirs for some frames, the shadow of a fighter's
+// forearm coming and going in Customize, and on three stages the upper body's never drawn; issue 36, 25 Dec.) They keep
+// their places, with no triangles, so a volume both have a part in still closes
 void SceneBuilder::hide_shadows()
 {
-	if (!hide.on || shadows.empty())
-		return;
-	auto far2 = [](float ax, float az, float bx, float bz) { return (ax - bx) * (ax - bx) + (az - bz) * (az - bz); };
-	float cx = 0, cz = 0;
-	int n = 0;
-	for (ShadowVol &s : shadows)
+	if (shadows.empty()) return;
+	if (hide.on)
 	{
-		s.x /= float(std::max(s.n, 1u)), s.z /= float(std::max(s.n, 1u));
-		if (far2(s.x, s.z, hide.x, hide.z) < 25 || far2(s.x, s.z, hide.x1, hide.z1) < 25)   // (the fighters', not the stage's)
-			cx += s.x, cz += s.z, n++;
-	}
-	float lx = n ? cx / float(n) - (hide.x + hide.x1) / 2 : 0, lz = n ? cz / float(n) - (hide.z + hide.z1) / 2 : 0;
-	const float ll = std::sqrt(lx * lx + lz * lz);
-	const bool cast = ll > 0.25f;
-	if (cast) lx /= ll, lz /= ll;
-	for (const ShadowVol &s : shadows)
-	{
-		bool theirs = far2(s.x, s.z, hide.x, hide.z) < hide.r * hide.r;
-		if (cast && !theirs)
+		const float at[2][2] = {{hide.x1, hide.z1}, {hide.x, hide.z}};   // (each one's place across the floor)
+		for (size_t from = 0, to; from < shadows.size(); from = to + 1)
 		{
-			const float off2 = std::fabs((s.x - hide.x) * lz - (s.z - hide.z) * lx), off1 = std::fabs((s.x - hide.x1) * lz - (s.z - hide.z1) * lx);
-			const float along2 = (s.x - hide.x) * lx + (s.z - hide.z) * lz;
-			theirs = off2 < off1 && off2 < hide.r && along2 > -hide.r;
+			for (to = from; to < shadows.size() && shadows[to].n; to++) {}
+			// (the parts of the light's from `from` to `to`, that one not; a volume's closing triangle goes with the part before)
+			struct Sum { double n = 0, x = 0, z = 0, sq = 0; } all, one;
+			auto add = [](Sum &s, double x, double z) { s.n++, s.x += x, s.z += z, s.sq += x * x + z * z; };
+			// (each part from where player 2 stands, and those before the place looked at from where player 1 does)
+			auto place = [&](size_t i, double &x, double &z) { x = shadows[i].p[0], z = shadows[i].p[2]; };
+			auto part = [&](size_t i) { return !shadows[i].closes; };
+			for (size_t i = from; i < to; i++)
+				if (double x, z; part(i)) place(i, x, z), add(all, x - at[1][0], z - at[1][1]);
+			double best = 1e300;
+			size_t split = to;
+			for (size_t i = from; i <= to; i++)
+			{
+				if (i < to && !part(i)) continue;
+				// (how far they all are from their own fighter's, one way for all of them: least squares)
+				const double n = all.n + one.n, x = all.x + one.x, z = all.z + one.z, off = n > 0 ? all.sq + one.sq - (x * x + z * z) / n : 0;
+				if (off < best - 1e-6 || (i == to && off <= best + 1e-6)) best = off, split = i;
+				if (i == to) break;
+				double px, pz;
+				place(i, px, pz);
+				const double bx = px - at[1][0], bz = pz - at[1][1];
+				all.n--, all.x -= bx, all.z -= bz, all.sq -= bx * bx + bz * bz;
+				add(one, px - at[0][0], pz - at[0][1]);
+			}
+			for (size_t i = from; i < to; i++)
+				if (i >= split) sc.mvols[shadows[i].set][shadows[i].at].count = 0;
+			if (static const bool say = getenv("VF4_SHADOW_LOG") != nullptr; say)
+				fprintf(stderr, "shadows: %zu parts, player 2's from %zu, off by %.2f\n", to - from, split - from, std::sqrt(best / std::max(1.0, all.n + one.n)));
 		}
-		if (theirs)
-			for (u32 i = s.from; i < s.to && i < sc.mvols[s.set].size(); i++) sc.mvols[s.set][i].count = 0;
 	}
 	shadows.clear();
 }
@@ -1707,6 +1722,17 @@ void SceneBuilder::between(const Scene &whole, const Tween &tw, float t, Scene &
 	zkeys();
 }
 
+void lit_colours(const Scene &sc, u32 v, float col[4], float spc[4])
+{
+	const Vert &o = sc.verts[v];
+	memcpy(col, o.col, 16), memcpy(spc, o.spc, 16);
+	if (!sc.gpu_lit || v >= sc.lit.size() || sc.lit[v].set == LIT_NONE) return;
+	const LitV &l = sc.lit[v];
+	const N2Model &m = *reinterpret_cast<const N2Model *>(sc.cpu_sets.data() + (size_t)(l.set & ~LIT_TEX) * sizeof(N2Model));
+	light_vertex(m, col, spc, 0, V3{l.pos[0], l.pos[1], l.pos[2]}, V3{l.n[0], l.n[1], l.n[2]}, l.gloss);
+	if (!(l.set & LIT_TEX))
+		for (int k = 0; k < 4; k++) col[k] += spc[k];
+}
 void light_cpu(Scene &sc)
 {
 	if (!sc.gpu_lit) return;

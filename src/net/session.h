@@ -89,6 +89,9 @@ struct Config
 	int checksum_every = 30;
 	double frame_ms = 1000.0 / 57.524160;
 	double interrupt_ms = 1000, disconnect_ms = 8000, handshake_ms = 15000;
+	// (once the two have met, the game's own start on either side, its boot unseen: 18 s on a tester's old PC, who with
+	// handshake_ms alone could join no match. Never under handshake_ms; a room's seat: the lobby's own time, handshake_ms)
+	double boot_ms = 45000;
 	size_t max_blob = 4u << 20;   // the largest starting blob a guest takes (VF3's: 128 KB)
 	// the host program keeps in time itself, its frames a little slower while stats().lead is over 0 (no frame
 	// held back, which shows as a hitch); the session waits a whole frame only when it's this far ahead

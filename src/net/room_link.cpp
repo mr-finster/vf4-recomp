@@ -204,7 +204,11 @@ struct RoomLink::Impl
 	std::vector<uint8_t> alloc_bytes;
 	bool alloc_keyed = false;          // (with the login: a 401 to it is the login refused)
 	double turn_first = 0;             // (when the first ALLOCATE went: the relay's time to answer counts from it)
-	double turn_next = 0, refresh_at = 0, perm_at = 0;
+	double turn_next = 0, refresh_at = 0;
+	// (each of their addresses' permission at the relay, which drops it after 5 minutes: when it's next asked for, 4 minutes
+	// after it's given, and till it's answered again every half second (every 5 s after 8): one lost packet ended a match)
+	struct Perm { double next = 0; int tries = 0; };
+	std::map<std::string, Perm> perms;
 	bool perm_dirty = false;
 	double lifetime_s = 600;
 	// Kept alive: a REFRESH every KEEP_MS, not only at half the allocation's life. With no match on nothing else goes
@@ -358,9 +362,17 @@ struct RoomLink::Impl
 	}
 	// One request for each of the other player's addresses a relay can reach: a relay refuses a request with any
 	// address it won't relay to (a private network's, as Cloudflare's does), and one refused mustn't take the rest
-	void permit()
+	void permit(double t)
 	{
-		for (const std::string &a : peer) permit_one(a);
+		if (perm_dirty) perms.clear(), perm_dirty = false;
+		for (const std::string &a : peer)
+		{
+			if (private_address(a)) continue;
+			Perm &q = perms[a];
+			if (t < q.next) continue;
+			permit_one(a);
+			q.next = t + (++q.tries <= 8 ? 500 : 5000);
+		}
 	}
 	void permit_one(const std::string &a)
 	{
@@ -418,8 +430,8 @@ struct RoomLink::Impl
 			relay.clear();
 			turn = FAILED;
 		}
-		else if (r.type == stun::PERMISSION_OK) { perm_at = now_ms(); note("the relay let through ", perm_for); }
-		else if (r.type == stun::PERMISSION_ERR) note("the relay refused ", perm_for, ": " + std::to_string(code));
+		else if (r.type == stun::PERMISSION_OK) { perms[perm_for] = {now_ms() + 240000, 0}; note("the relay let through ", perm_for); }
+		else if (r.type == stun::PERMISSION_ERR) { perms[perm_for] = {now_ms() + 240000, 0}; note("the relay refused ", perm_for, ": " + std::to_string(code)); }
 	}
 
 	// ---- the ways to the other player ----
@@ -517,7 +529,7 @@ struct RoomLink::Impl
 			}
 		}
 		if (turn == READY) {
-			if (have_peer && (perm_dirty || t - perm_at > 240000)) { permit(); perm_dirty = false; perm_at = t; }
+			if (have_peer) permit(t);
 		}
 		if (t - started > 4000) {   // (gathering's time is up: what's found is what there is)
 			stun_done = true;

@@ -33,7 +33,7 @@ uint32_t record_size(const uint8_t *sram)
 {
 	uint32_t size;
 	memcpy(&size, sram + 0x200, 4);
-	if (size == 0 || RECORD + 2 * size > sizeof Board::sram) return 0;
+	if (size == 0 || size > (sizeof Board::sram - RECORD) / 2) return 0;   // (a match's host sends it: any number)
 	uint16_t crc;
 	memcpy(&crc, sram + 0x1F8, 2);
 	return crc == naomi_eeprom_crc(sram + RECORD, (int)size) ? size : 0;

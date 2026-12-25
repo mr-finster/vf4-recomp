@@ -82,6 +82,7 @@ static constexpr const char *UPDATE_REPO = "vf4-recomp";
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <csignal>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -235,12 +236,47 @@ tr::line data_notice(const data_folder::Choice &c)
 	}
 }
 
+// Two copies of the game on one folder (a double click twice on a slow start): the one closed last wrote its settings and the
+// game's battery RAM, as old as its own start, over the other's. As this copy reads or writes a file it notes what's in it;
+// one with something else in it since, another copy's, is left alone where this one has nothing new to say. (Not by the
+// file's time: a cloud folder sets its own, and FAT and exFAT round theirs, and one's own save would be taken for another's)
+static std::mutex g_written_m;
+static std::map<std::string, uint64_t> g_written;
+static bool contents_hash(const std::string &path, uint64_t &h)
+{
+	FILE *f = fopen(path.c_str(), "rb");
+	if (!f) return false;
+	uint8_t b[4096];
+	h = 1469598103934665603ull;
+	for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;)
+		for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+	const bool ok = !ferror(f);
+	fclose(f);
+	return ok;
+}
+static void note_written(const std::string &path)
+{
+	uint64_t h = 0;
+	const bool ok = contents_hash(path, h);
+	std::lock_guard<std::mutex> g(g_written_m);
+	if (ok) g_written[path] = h; else g_written.erase(path);
+}
+static bool written_elsewhere(const std::string &path)
+{
+	uint64_t h = 0;
+	const bool ok = contents_hash(path, h);
+	std::lock_guard<std::mutex> g(g_written_m);
+	const auto it = g_written.find(path);
+	return ok && it != g_written.end() && h != it->second;
+}
+
 bool load_file(const std::string &path, void *dst, size_t n)
 {
 	FILE *f = fopen(path.c_str(), "rb");
 	if (!f) return false;
 	bool ok = fread(dst, 1, n, f) == n;
 	fclose(f);
+	note_written(path);
 	return ok;
 }
 
@@ -253,6 +289,7 @@ void save_file(const std::string &path, const void *src, size_t n)
 	if (!f) return;
 	if (fwrite(src, 1, n, f) != n) { fclose(f); remove(tmp.c_str()); fprintf(stderr, "couldn't save %s\n", path.c_str()); return; }
 	close_and_replace(f, tmp, path);
+	note_written(path);
 }
 
 bool exists(const std::string &path)
@@ -368,6 +405,7 @@ struct Config
 		std::map<std::string, std::string> kv;
 		FILE *f = fopen(path.c_str(), "r");
 		if (!f) return;
+		note_written(path);
 		char line[1024];
 		while (fgets(line, sizeof line, f))
 		{
@@ -594,7 +632,9 @@ struct Config
 		fprintf(f, "soft_highlights = %d\n", int(soft_highlights));
 		for (const std::string &m : pad_mappings) fprintf(f, "pad_mapping = %s\n", m.c_str());
 		for (int p = 0; p < 2; p++) ctl[p].save(f, p);
-		return close_and_replace(f, tmp, path);
+		if (!close_and_replace(f, tmp, path)) return false;
+		note_written(path);
+		return true;
 	}
 };
 
@@ -886,13 +926,18 @@ static void keep_last_log(const std::string &data, const std::string &log)
 // The game started again, in place (Game > Version, Reset): the same program and arguments, after everything's
 // saved and closed, as VF3 Recomp does it. A Mac app: opened again by macOS (open -n); else this process becomes the
 // new one (execv). False if it couldn't (the player is told to start it again).
+static int g_game_argi = 0;   // (the argument that is the game's zip on its own, 0 none)
 bool relaunch(int argc, char **argv)
 {
 	keep_log_by_game();
 	// (without --game: the version just chosen in the menu is the one the next start plays)
+	// (nor the zip it was started with, nor the match it was told to join or host: Game > Version came back as the same)
 	std::vector<char *> kept;
 	for (int i = 0; i < argc; i++)
 	{
+		if (i > 0 && i == g_game_argi) continue;
+		if (i > 0 && !strcmp(argv[i], "--join")) { i++; continue; }
+		if (i > 0 && (!strcmp(argv[i], "--host") || !strncmp(argv[i], "--join=", 7))) continue;
 		if (i > 0 && !strcmp(argv[i], "--game")) { i++; continue; }
 		if (i > 0 && !strncmp(argv[i], "--game=", 7)) continue;
 		if (i > 0 && links::is_link(argv[i])) break;   // (nor a link: followed already, and nothing after one read)
@@ -1222,6 +1267,11 @@ int main(int argc, char **argv)
 	// raises this size by itself as such pieces are freed, up to 32 MB, and then keeps them: vf4_preview.cpp's end)
 	if (!getenv("VF4PLAY_NO_HEAP_TRIM")) mallopt(M_MMAP_THRESHOLD, 1 << 20);
 #endif
+#ifndef _WIN32
+	// (a write to a connection the lobby or a router has reset: an error to the caller, not the program's end. An older
+	// libcurl's TLS sends it: Ubuntu 22.04's and like)
+	signal(SIGPIPE, SIG_IGN);
+#endif
 	std::string game_arg;
 	int quit_after = 0;      // fields; for tests with SDL's dummy drivers
 	bool mute = false;
@@ -1440,7 +1490,7 @@ int main(int argc, char **argv)
 		{
 			std::error_code ec;
 			if (!std::filesystem::is_regular_file(a, ec)) { fprintf(stderr, "%s: no such file (options start with --)\n", a.c_str()); return 2; }
-			game_arg = a;
+			game_arg = a, g_game_argi = i;
 		}
 	}
 	// this one's the copy links go to (a link handed over above, if one was running), and this user's system told it
@@ -1551,10 +1601,11 @@ int main(int argc, char **argv)
 		if (emblems_lost || emblems_rom != board->cart.rom.data()) {
 			if (emblems && !emblems_lost) SDL_DestroyTexture(emblems);
 			emblems = nullptr, emblems_lost = false;
-			emblems_rom = board->cart.rom.data();
 			static constexpr uint32_t TABLE = 0x321664;
 			if (std::string(ver->set) == "vf4tuned" && TABLE + looks::EMBLEMS * 16 <= board->ram.size())
 				emblems = card_art::emblem_sheet(r, board->cart.rom, &board->ram[TABLE], looks::EMBLEMS);
+			// (none while the game's still loading, its table not there: asked again the next time)
+			if (emblems || std::string(ver->set) != "vf4tuned") emblems_rom = board->cart.rom.data();
 		}
 		if (!emblems || n < 1 || n > looks::EMBLEMS) return false;
 		const SDL_FRect src{ float((n - 1) % card_art::EMBLEM_COLS * 32), float((n - 1) / card_art::EMBLEM_COLS * 32), 32, 32 };
@@ -2233,7 +2284,9 @@ int main(int argc, char **argv)
 	// Whose profile plays online: Game > Online profile, or Player 1's (its No card too) as before
 	auto online_prof = [&] { return cfg.online_profile >= 0 ? std::clamp(cfg.online_profile, 0, looks::PROFILES - 1) : std::clamp(book.player[0], 0, looks::PROFILES - 1); };
 	int net_prof = -1;   // (the one the handshake sent: an online match scored into it)
+	bool online_stale = false;   // (what this player sends online made before a look, a profile or a card changed: online_pass)
 	auto share_looks = [&] {
+		online_stale = true;
 		std::lock_guard<std::mutex> g(looks_m);
 		for (int pl = 0; pl < 2; pl++)
 		{
@@ -2659,6 +2712,7 @@ int main(int argc, char **argv)
 				drawn_gen = src.gen;
 			}
 			renderer.free_view.on = job->fv_on;
+			renderer.again = job->redraw;
 			if (renderer.free_view.on) memcpy(renderer.free_view.m, job->fv, sizeof job->fv);
 			auto a = clk::now();
 			renderer.shape = a_shape;
@@ -3173,7 +3227,7 @@ int main(int argc, char **argv)
 					cards[pl].held = was.held, cards[pl].repeat = was.repeat;
 					memcpy(cards[pl].made, was.made, sizeof was.made);
 					cards[pl].made_name = was.made_name, cards[pl].out = was.out;
-					cards[pl].title_faked = was.title_faked, cards[pl].title_profile = was.title_profile;   // (a shown title not earned: taken back after the fight, not kept)
+					cards[pl].title_faked = was.title_faked, cards[pl].title_profile = was.title_profile, cards[pl].title_epoch = was.title_epoch;   // (a shown title not earned: taken back after the fight, not kept)
 					cards[pl].title_seen = was.title_seen, cards[pl].title_versus = was.title_versus, cards[pl].title_fighter = was.title_fighter;
 					memcpy(cards[pl].title_rec, was.title_rec, sizeof was.title_rec);
 					if (title_q_pending[pl]) cards[pl].titles[size_t(was.titles_fighter)] = was.titles_out;   // (till it's in the profile)
@@ -3781,8 +3835,7 @@ int main(int argc, char **argv)
 			fc.speed = std::clamp(float(atof(sp)), freecam::Cam::SPEED_MIN, freecam::Cam::SPEED_MAX);
 		fc_mouse[0] = fc_mouse[1] = fc_wheel = 0;
 		fc_t = clk::now();
-		SDL_SetWindowRelativeMouseMode(win, on);
-		fc_dirty = true;
+		fc_dirty = true;   // (the pointer's hidden and held each pass, below: not while the menu's open)
 		std::lock_guard<std::mutex> lk(mtx);
 		fc_live_on = on;
 		if (on) fc.matrix(fc_live_m);
@@ -4613,6 +4666,7 @@ int main(int argc, char **argv)
 	auto open_customise = [&] {
 		if (!vf4_custom_supported(*board)) return;
 		start_preview();
+		cu.in_game = [&](int f) { return f < 14 || (std::string(ver->set) != "vf4" && std::string(ver->set) != "vf4cart"); };   // (Goh and Brad: not the first VF4's)
 		cu.items_work = vf4_custom_items_work(*board);   // (the carts have no item models)
 		cu.colours = vf4_custom_colours(*board);
 		cu.vf1 = vf4_custom_vf1(*board);
@@ -4649,7 +4703,7 @@ int main(int argc, char **argv)
 			                   [&, pl](int d) { step_profile(pl, d); looks_dirty = cfg_dirty = true; share_looks(); }});
 		p.items.push_back({tr::G_ONLINE_PROFILE, tr::G_ONLINE_PROFILE_HELP,   // (any profile: online uses only one, never two players' at once)
 		                   [&] { return cfg.online_profile < 0 ? std::string(tr::get(tr::G_ONLINE_PROFILE_P1)) : book.profiles[size_t(std::clamp(cfg.online_profile, 0, looks::PROFILES - 1))].name; },
-		                   [&](int d) { cfg.online_profile = (cfg.online_profile + 1 + (d < 0 ? looks::PROFILES : 1)) % (looks::PROFILES + 1) - 1; cfg_dirty = true; }});
+		                   [&](int d) { cfg.online_profile = (cfg.online_profile + 1 + (d < 0 ? looks::PROFILES : 1)) % (looks::PROFILES + 1) - 1; cfg_dirty = true; online_stale = true; }});
 		p.items.push_back({tr::G_RESET, tr::G_RESET_HELP, {}, {}, [&] { restart_game(); }});
 		p.items.push_back({tr::G_VERSION, tr::G_VERSION_HELP, [&] { return std::string(ver->name); },
 		                   [&](int) { open_versions(); }, [&] { open_versions(); }});
@@ -4755,7 +4809,8 @@ int main(int argc, char **argv)
 		std::vector<std::string> opts = {"auto"};
 		int n = 0;
 		SDL_JoystickID *ids = SDL_GetGamepads(&n);
-		for (int i = 0; i < n; i++) opts.push_back(joystick_guid(ids[i]));
+		for (int i = 0; i < n; i++)   // (two of the same model once: Right stopped at the second for good)
+			if (std::string g = joystick_guid(ids[i]); std::find(opts.begin(), opts.end(), g) == opts.end()) opts.push_back(std::move(g));
 		SDL_free(ids);
 		opts.push_back("none");
 		auto it = std::find(opts.begin(), opts.end(), cfg.ctl[p].pad_choice);
@@ -5153,6 +5208,7 @@ int main(int argc, char **argv)
 		online.adapter.own_card_lang = a_card_lang;
 		const int op = online_prof();   // (Game > Online profile's, or Player 1's: its looks, name, records and card)
 		net_prof = op;
+		online_stale = false;
 		for (int f = 0; f < VF4_FIGHTERS; f++) online.adapter.own_looks[size_t(f)] = book.profiles[size_t(op)].worn(f);
 		if (!cfg.all_items)   // (what isn't earned left off, as offline, unless Cheats > All items open)
 			for (int f = 0; f < VF4_FIGHTERS; f++)
@@ -6087,6 +6143,9 @@ int main(int argc, char **argv)
 		if (win && !(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_FlashWindow(win, SDL_FLASH_UNTIL_FOCUSED);
 	};
 	auto online_pass = [&] {
+		// (changed while waiting for a match, in the menu or at the select: sent with the next one, and its result that
+		// profile's. Not once a session has sent the old one: that match is still the old one's)
+		if (online_stale && online_ready && !match_on && online.adapter.sent_extra.empty()) online_identity();
 		online.poll(double(SDL_GetTicksNS()) / 1e6);
 		wide_pass();
 		Online::Notice n;
@@ -6844,6 +6903,7 @@ int main(int argc, char **argv)
 				}
 			}
 			const bool was_open = menu.is_open();
+			if (e.type == SDL_EVENT_KEY_UP && e.key.scancode < SDL_SCANCODE_COUNT) fc_keys[e.key.scancode] = false;   // (let go under the menu too: the free camera spun on by itself)
 			if (menu.handle_event(e))
 			{
 				if (was_open != menu.is_open()) sync_sound();
@@ -6874,7 +6934,7 @@ int main(int argc, char **argv)
 				else if (e.key.scancode == SDL_SCANCODE_F3) { if (!match_on && !nvram_away) restart_game(); }
 				// P pauses and carries on (as VF1-VF3's: always P, never a control; not online)
 				else if (e.key.scancode == SDL_SCANCODE_P && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) && !match_on &&
-				         online.phase() == Online::Phase::off)
+				         (p_paused || online.phase() == Online::Phase::off))   // (paused before a match was looked for: carried on)
 				{
 					p_paused = !p_paused;
 					if (p_paused)   // (stopped at the field it's on: not the fields the core was behind the display by, run on)
@@ -7107,6 +7167,7 @@ int main(int argc, char **argv)
 					// picture stood still for it, once a minute: 0.2 and 0.6 s in a tester's log (issue 33, 23 Dec).
 					// VF4PLAY_TEST_SAVE_ON_LOOP=1: here, as before)
 					auto write = [dir = game_dir, ee = std::vector<u8>(nv_ee, nv_ee + sizeof nv_ee), sr = std::vector<u8>(nv_sr, nv_sr + sizeof nv_sr)] {
+						if (written_elsewhere(dir + "/eeprom.bin") || written_elsewhere(dir + "/sram.bin")) return;   // (another copy's, newer)
 						save_file(dir + "/eeprom.bin", ee.data(), ee.size());
 						save_file(dir + "/sram.bin", sr.data(), sr.size());
 					};
@@ -7297,6 +7358,11 @@ int main(int argc, char **argv)
 		// (over in a match of the player's own; through the menu and the pause it stays, as VF1-VF3's, flown only with
 		// the menu closed)
 		if (fc.on && match_on) set_freecam(false);
+		if (static bool held = false; held != (fc.on && !menu.is_open()))
+		{
+			held = !held;
+			SDL_SetWindowRelativeMouseMode(win, held);
+		}
 		if (fc.on && !menu.is_open())
 		{
 			const auto now = clk::now();
@@ -7363,7 +7429,7 @@ int main(int argc, char **argv)
 		// The pads' View combos, as VF1-VF3's: View tapped opens the menu (or is a coin, Coin set as View, the arcade
 		// way); View + Start the menu, View + LB the render scale, View + RB the picture shape, View + R3 the free camera
 		{
-			struct PadState { bool back_was = true, combo = true, start_was = true, lb_was = true, rb_was = true, r3_was = true, l3_was = true; };
+			struct PadState { bool back_was = true, combo = true, start_was = true, lb_was = true, rb_was = true, r3_was = true, l3_was = true, trig_was = true; };
 			static PadState ps[2];
 			for (int p = 0; p < 2; p++)
 			{
@@ -7375,6 +7441,11 @@ int main(int argc, char **argv)
 				const bool back = btn(SDL_GAMEPAD_BUTTON_BACK), start = btn(SDL_GAMEPAD_BUTTON_START);
 				const bool lb = btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), rb = btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), r3 = btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
 				const bool l3 = btn(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+				// (Menu set as a trigger: an axis, no button's event for menu_pressed. Not while the free camera flies on them)
+				const auto trig = [&](int code) { return (code == PAD_LT || code == PAD_RT) && player_controls::pad_down(g, code); };
+				const bool trig_menu = trig(cfg.ctl[p].pad[C_MENU]) || trig(cfg.ctl[p].pad2[C_MENU]);
+				if (trig_menu && !st.trig_was && !fc.on) open_menu();
+				st.trig_was = trig_menu;
 				if (back)
 				{
 					if (start && !st.start_was) { st.combo = true; open_menu(); }
@@ -7385,7 +7456,7 @@ int main(int argc, char **argv)
 					else if (l3 && !st.l3_was)
 					{
 						st.combo = true;
-						if (!match_on && online.phase() == Online::Phase::off)
+						if (!match_on && (p_paused || online.phase() == Online::Phase::off))
 						{
 							p_paused = !p_paused;
 							if (p_paused)
@@ -8426,7 +8497,7 @@ int main(int argc, char **argv)
 	fprintf(stderr, "quitting\n");   // (the log's last lines say how far quitting got: for reports of a game that won't close)
 	crash_log_again();   // (a crash while quitting reported: two testers' logs end at "the threads told" with none)
 	// (each step said as it's done: a report of a quit that hangs or crashes says where; 1 Dec, Windows, in a match)
-	if (online.phase() != Online::Phase::off) { online.stop(); fprintf(stderr, "quitting: online stopped\n"); }   // (the other side told)
+	if (online.phase() != Online::Phase::off || online.in_room2()) { online.stop(); fprintf(stderr, "quitting: online stopped\n"); }   // (the other side told)
 	Online::flush(300);
 	if (link_watch.joinable())
 	{
@@ -8481,15 +8552,20 @@ int main(int argc, char **argv)
 	if (arcade_changed && vf4_settings_write(*board, arcade_set))
 		fprintf(stderr, "Arcade: the game's settings changed, saved for its next start\n");
 	if (nv_saver.joinable()) nv_saver.join();   // (the minute's save under way: done first, the same files)
-	save_file(game_dir + "/eeprom.bin", board->maple.eeprom, sizeof board->maple.eeprom);
-	save_file(game_dir + "/sram.bin", board->sram, sizeof board->sram);
+	if (written_elsewhere(game_dir + "/eeprom.bin") || written_elsewhere(game_dir + "/sram.bin"))
+		fprintf(stderr, "quitting: the game's battery RAM was saved by another copy since: left as it is\n");
+	else
+	{
+		save_file(game_dir + "/eeprom.bin", board->maple.eeprom, sizeof board->maple.eeprom);
+		save_file(game_dir + "/sram.bin", board->sram, sizeof board->sram);
+	}
 	if (saver.joinable()) saver.join();   // (a save under way: done before the last one, the same files)
 	if (const int again = save_again.exchange(0)) looks_dirty = looks_dirty || (again & 1), unl_dirty = unl_dirty || (again & 2);
 	if (looks_dirty) book.save(looks_path);
 	if (unl_dirty) unl.save(unlocks_path);
 	remember_window();
 	marker_done(true);
-	cfg.save(settings_path);
+	if (cfg_dirty || !written_elsewhere(settings_path)) cfg.save(settings_path);   // (nothing changed here, and another copy's written them since: theirs)
 	fprintf(stderr, "quitting: saved\n");
 	// (one start again only, whoever gets there: the watchdog below or the end)
 	// (copies only: the watchdog may still be running as main's ending)

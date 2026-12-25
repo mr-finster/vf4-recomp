@@ -427,7 +427,7 @@ menu_page page(Host &h)
 		Vf4Look l;
 		const bool ok = looks::read_code(clip_get(), f, l);
 		const int i = ok ? int(std::find(std::begin(ORDER), std::end(ORDER), f) - std::begin(ORDER)) : -1;
-		if (!ok || i >= int(std::size(ORDER))) { h.menu.toast(tr::CU_CODE_BAD, 3); return; }
+		if (!ok || i >= int(std::size(ORDER)) || (h.in_game && !h.in_game(f))) { h.menu.toast(tr::CU_CODE_BAD, 3); return; }
 		at = i;
 		profile().worn(f).set_costume(costume, l);   // (into the costume shown)
 		h.changed();
@@ -476,7 +476,11 @@ menu_page page(Host &h)
 		h.menu.refresh();
 	};
 	auto step_fighter = [&h, show](int d) {
-		at = wrap(at + d, int(std::size(ORDER)));
+		for (size_t n = 0; n < std::size(ORDER); n++)   // (Goh and Brad passed over in the first VF4: no items, nothing to show)
+		{
+			at = wrap(at + d, int(std::size(ORDER)));
+			if (!h.in_game || h.in_game(fighter())) break;
+		}
 		show();
 		h.menu.refresh();
 	};

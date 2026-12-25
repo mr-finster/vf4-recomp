@@ -232,8 +232,26 @@ struct Preview::Impl
 	std::string sel_id;                             // (its version and shape: Selects's)
 	void drop_mark();                               // (its own mark of a fighter it's on its way to, taken away)
 	Packed s_ready, s_loading;
+	// (own colours are written over the game's table in RAM: the words as they were (Board::colour_saved) known again after a
+	// save is loaded that has them written over, or a value picked after an own colour stayed that colour)
+	std::map<u32, u32> as_made;
+	bool load_back(const u8 *p, size_t n)
+	{
+		as_made.insert(board->colour_saved.begin(), board->colour_saved.end());
+		const bool ok = board->load_state(p, n);
+		board->colour_saved.clear();
+		for (const auto &[a, w] : as_made)
+			if (u32 v; size_t(a) + 4 <= board->ram.size() && (memcpy(&v, &board->ram[a], 4), v != w)) board->colour_saved[a] = w;
+		return ok;
+	}
+	void colours_back()   // (before a save other looks, and the other board, start from)
+	{
+		for (const auto &[a, w] : board->colour_saved) vf4_ram_write(*board, a, &w, 4);
+		as_made.insert(board->colour_saved.begin(), board->colour_saved.end());
+		board->colour_saved.clear();
+	}
 	void keep(Packed &k) { std::vector<u8> flat; board->save_state(flat); k.pack(flat, s_select()); }
-	void back(const Packed &k) { std::vector<u8> flat; k.unpack(flat, s_select()); board->load_state(flat.data(), flat.size()); }
+	void back(const Packed &k) { std::vector<u8> flat; k.unpack(flat, s_select()); load_back(flat.data(), flat.size()); }
 	// Another fighter in a costume already loaded: not the way from the pick to the loading again (278 fields: the
 	// mode and versus screens), but the costume's first fighter's save at the loading (`save`, at `at`) with what
 	// this fighter's pick made otherwise: each byte of main RAM PROBE fields after the pick that differs from the
@@ -266,7 +284,8 @@ struct Preview::Impl
 	// The last few looks' Ready saves of the fighter loaded, the newest first: gone back to at once (an item tried and the
 	// one before it, the swatches' same looks seen from another side), not loaded again, 0.45 s. Colours alone aren't kept:
 	// they're as quick again
-	struct Again { Vf4Look look; int stage; uint32_t field; Packed ready; };
+	struct Again { Vf4Look look; int stage; uint32_t field; Packed ready; uint64_t made = 0; };
+	uint64_t ready_made = 0;   // (vf4_custom_made_of as the look shown was loaded: a texture's own shift is only read then)
 	std::deque<Again> again;
 	static constexpr size_t AGAIN = 4;
 	static constexpr uint32_t SETTLED = 16;
@@ -1102,17 +1121,21 @@ void Preview::Impl::loop(const std::string &zip)
 		bool fast = same && mid_len >= MID && !s_ready.empty() && ready_stage == stage && colourless(look) == colourless(ready_look);
 		for (int k = 0; k < 4 && fast; k++)   // (a colour to or from "as made" that's known to make more than colours)
 			if (made_up(look, k) != made_up(ready_look, k) && from_as_made.count(fighter * 8 + costume * 4 + k)) fast = false;
+		const uint64_t made_now = vf4_custom_made_of(fighter, costume);
+		const bool own = look.rgb[0] || look.rgb[1] || look.rgb[2] || look.rgb[3];
+		const bool stale = own && look == ready_look && ready_made != made_now;   // (its swatches come since: loaded again, not gone back to)
+		if (stale) fast = false;
 		draw = false;
 		const bool others = same && !s_ready.empty() && !(colourless(look) == colourless(ready_look) && ready_stage == stage);   // (the shown one to be kept)
-		if (const auto k = std::find_if(again.begin(), again.end(), [&](const Again &a) { return a.look == look && a.stage == stage; });
-		    same && mid_len >= MID && (k != again.end() || (!s_ready.empty() && look == ready_look && stage == ready_stage)))
+		if (const auto k = std::find_if(again.begin(), again.end(), [&](const Again &a) { return a.look == look && a.stage == stage && (!own || a.made == made_now); });
+		    same && mid_len >= MID && (k != again.end() || (!s_ready.empty() && look == ready_look && stage == ready_stage && !stale)))
 		{
 			if (k != again.end() && !(look == ready_look && stage == ready_stage && !s_ready.empty()))
 			{
 				Again a = std::move(*k);
 				again.erase(k);
-				if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)}), ways = {};
-				s_ready = std::move(a.ready), ready_field = a.field, ready_look = look, ready_stage = stage;
+				if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready), ready_made}), ways = {};
+				s_ready = std::move(a.ready), ready_field = a.field, ready_look = look, ready_stage = stage, ready_made = a.made;
 				unsure = false;
 			}
 			back(s_ready);
@@ -1122,7 +1145,7 @@ void Preview::Impl::loop(const std::string &zip)
 		}
 		else
 		{
-		if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready)});
+		if (others && !unsure) again.push_front({ready_look, ready_stage, ready_field, std::move(s_ready), ready_made});
 		if (others) s_ready.clear();
 		while (again.size() > AGAIN) again.pop_back();
 		const auto fast_t0 = clk::now();
@@ -1369,7 +1392,7 @@ void Preview::Impl::loop(const std::string &zip)
 			if (short_way && !had_load)
 			{
 				// the pick, and PROBE fields past it: the bytes it sets read, and put in the costume's save at the loading
-				board->load_state(s_select().data(), s_select().size());
+				load_back(s_select().data(), s_select().size());
 				for (field = save_at(); field < pick_at() + PROBE;)
 				{
 					uint8_t *r = board->ram.data();
@@ -1378,10 +1401,11 @@ void Preview::Impl::loop(const std::string &zip)
 					run_field(field >= pick_at() && field <= pick_at() + 3 ? NAOMI_BTN0 | (costume ? NAOMI_START : 0) : 0);
 				}
 				std::vector<u8> made;
+				colours_back();
 				short_way = carry(base, board->ram, made);
 				if (short_way)
 				{
-					board->load_state(made.data(), made.size());
+					load_back(made.data(), made.size());
 					field = loading_at = base.at;
 					keep(s_loading);
 					s_mid.clear();
@@ -1393,7 +1417,7 @@ void Preview::Impl::loop(const std::string &zip)
 			}
 			if (short_way) {}
 			else if (same) back(s_loading), field = loading_at;
-			else board->load_state(s_select().data(), s_select().size()), field = save_at(), s_loading.clear(), s_mid.clear();
+			else load_back(s_select().data(), s_select().size()), field = save_at(), s_loading.clear(), s_mid.clear();
 			const bool from_loading = same || short_way;
 			bool past_mode = !mode_screen || from_loading, on_mode = false;   // (the save's made past it)
 			while (phase() != READY || field < pick_at() + 10 || !past_mode)
@@ -1435,6 +1459,7 @@ void Preview::Impl::loop(const std::string &zip)
 				}
 				if (picked && past_mode && s_loading.empty() && phase() == LOADING)   // (the pick made: the save the next look starts from)
 				{
+					colours_back();
 					keep(s_loading);
 					loading_at = field;
 					learn(costume ? 1 : 0, fighter, look.vf1);
@@ -1460,7 +1485,7 @@ void Preview::Impl::loop(const std::string &zip)
 				if (picked && past_mode && phase() == ENTRANCES) b = NAOMI_START;   // (Start, pressed as they begin, skips them, as in the arcade)
 				if (on_mode && !past_mode && field % 8 < 4) b = NAOMI_BTN0;   // (Normal, the one first under the cursor)
 				run_field(b);
-				if (!from_loading && field == pick_at() + PROBE && !bases[costume ? 1 : 0].learned && !bases[costume ? 1 : 0].bad) probe = board->ram;
+				if (!from_loading && field == pick_at() + PROBE && !bases[costume ? 1 : 0].learned && !bases[costume ? 1 : 0].bad) colours_back(), probe = board->ram;
 			}
 			if (changed) { drop_mark(); continue; }
 			if (field > save_at() + GAVE_UP)   // (a kept start that doesn't go this way: not used again; this run's own boot isn't blamed)
@@ -1493,6 +1518,7 @@ void Preview::Impl::loop(const std::string &zip)
 				        std::chrono::duration<double>(clk::now() - way_t0).count());
 			ready_field = field;
 			ready_look = look;
+			ready_made = made_now;
 			ready_stage = stage;
 			unsure = false;
 		}

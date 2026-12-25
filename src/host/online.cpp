@@ -738,7 +738,7 @@ void Online::room_session(bool host)
 	// The lobby told it's connecting: its deadline then 25 s on (else 50 s from the pair's start, an older game's)
 	if (r2) {
 		const bool holder = r2->holder == (host ? "a" : "b");
-		c.handshake_ms = holder ? 25000 : 50000;
+		c.handshake_ms = c.boot_ms = holder ? 25000 : 50000;
 		room2_send("connecting", ",\"n\":" + std::to_string(r2->n), false, r2->n);
 	}
 	snapper.stop();
@@ -4566,7 +4566,8 @@ bool keep_up(Online &o, OnlineSettings &s, game_menu &menu, const std::function<
 tr::line link_refused(const Online &o)
 {
 	// (a match played; or a room hosted, or one being joined or searched for, its match maybe starting: waiting covers it)
-	if ((o.playing() && !o.watching()) || o.waiting()) return tr::LINK_FINISH_FIRST;
+	// (and at a Rooms 2 room's table alone, no session on yet: a link clicked closed the room without a word)
+	if ((o.playing() && !o.watching()) || o.waiting() || (o.in_room2() && o.room2()->pos == 0)) return tr::LINK_FINISH_FIRST;
 	return {};
 }
 

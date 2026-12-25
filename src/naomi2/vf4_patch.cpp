@@ -766,6 +766,8 @@ std::vector<uint8_t> vf4_items_not_on(const Board &board, int fighter, int costu
 	return out;
 }
 
+void vf4_ram_write(Board &board, uint32_t off, const void *v, uint32_t n) { ram_set(board, off, v, n); }
+
 bool vf4_fight_read(const Board &board, Vf4Fight &f)
 {
 	f = Vf4Fight{};
@@ -1052,6 +1054,14 @@ void vf4_custom_made(int fighter, int costume, int part, int32_t rgb)
 }
 
 uint64_t vf4_custom_made_changes() { return made_changes.load(); }
+uint64_t vf4_custom_made_of(int fighter, int costume)
+{
+	if (fighter < 0 || fighter >= VF4_FIGHTERS || costume < 0 || costume > 1) return 0;
+	uint64_t h = 1469598103934665603ull;
+	std::lock_guard<std::mutex> g(masks_m);
+	for (int k = 0; k < 4; k++) h = (h ^ uint32_t(made_on_screen[fighter][costume][k].load()) ^ uint64_t(!masks_of[fighter][costume][2 + k].empty()) << 40) * 1099511628211ull;
+	return h;
+}
 
 // Lion's shaved head on Type B (item 30, Final Tuned's and Evolution's discs). A model's first byte says how it's worn: 0 in
 // the hair's place, as every hair item's, 1 over it, as bunny ears. His Type B one alone has 1, a slip in the game's own
@@ -1192,7 +1202,7 @@ bool vf4_custom_patch(Board &board, const Vf4Look *looks, bool both, const Vf4Lo
 			// other games, has the colour chosen under it there. It had value 1, the game's second: 22 Dec)
 			const bool own = !after_rc10 || colour_tab(board);
 			uint32_t colours = 0;
-			for (int k = 0; k < 4 && !vf1; k++) colours |= uint32_t((l.rgb[k] && own ? 1 : l.colour[k]) & ((1u << c->colour_bits) - 1)) << (c->colour_bits * k);
+			for (int k = 0; k < 4 && !vf1; k++) colours |= uint32_t((l.rgb[k] && own ? 1 : !same_everywhere && l.colour[k] >= 1u << c->colour_bits ? 0 : l.colour[k]) & ((1u << c->colour_bits) - 1)) << (c->colour_bits * k);   // (Final Tuned's 16 to 19 in the others: as made, not 1 to 3. Online as before till the online version next changes)
 			ram_set(board, uint32_t(rec - r) + c->colours_at[g], &colours, c->colour_bits == 4 ? 2 : 4);
 			he_of[g] = uint8_t(((l.hair_rgb ? 1 : l.hair) & 3) << 2 | ((l.eye_rgb ? 1 : l.eye) & 3));   // (own hair and eye colours: value 1's place)
 		}
@@ -2375,7 +2385,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english, bool long_
 				if (!c.title_seen) return;
 				c.title_seen = false;
 				if (!c.title_versus) return;
-				if (c.title_profile != c.profile) return;   // (the player took another profile since: its titles aren't this fight's to add to)
+				if (c.title_profile != c.profile || c.title_epoch != c.epoch) return;   // (Progress > Reset progress in the fight: none of the levels before it back)  // (the player took another profile since: its titles aren't this fight's to add to)
 				const uint8_t *o = c.title_rec;
 				Vf4CardTitles t = c.titles[size_t(c.title_fighter)];
 				t.games = uint8_t(std::min(255, t.games + 1));
@@ -2417,7 +2427,7 @@ bool vf4_cards_patch(Board &board, Vf4Card (&cards)[2], bool english, bool long_
 				tf |= 1 | 4 | (t.god ? 0x10 : 0);
 				memcpy(rec + 0x64, &tf, 4);
 				ram_set(board, at, rec, sizeof rec);
-				c.title_seen = true, c.title_fighter = f, c.title_versus = false, c.title_profile = c.profile;
+				c.title_seen = true, c.title_fighter = f, c.title_versus = false, c.title_profile = c.profile, c.title_epoch = c.epoch;
 			}
 			else if (tf & 4)
 			{
@@ -2911,6 +2921,7 @@ void vf4_card_text(Board &board, Vf4CardText &t, bool on, int64_t tick, int lang
 	const size_t NMSG = ft ? std::size(FT_MSGS) : std::size(EVO_MSGS);
 	if (!vf4_network_patch(board)) return;   // (the game not in place: booting, the test menu)
 	if (lang < 0 || lang >= int(std::size(CARD_LANGS))) lang = 0;
+	if (!on) lang = t.lang;   // (put back as it was written: from Spanish straight to Japanese, EQUIPO stayed for TEAM)
 	if (on && lang != t.lang && (t.msgs || t.team || !t.font_lang.empty() || !t.atlas_en.empty()))
 		vf4_card_text(board, t, false, -2, t.lang);   // (another language: the game's own put back first, this one's then)
 	t.lang = lang;

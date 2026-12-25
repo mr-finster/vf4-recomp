@@ -992,6 +992,9 @@ int main(int argc, char **argv)
 				c.inserted = true;
 			}
 		vf4_first_mode_patch(board, !getenv("VF4_NO_FIRST_MODE"));
+		// (VF4_MEM_OPS=fast or slow: the CPU's count of memory instructions kept from wrapping, or kept wrapped, each costing 2
+		// cycles more: whether a scene's frames still fit their fields either way)
+		if (static const char *mo = getenv("VF4_MEM_OPS"); mo) board.cpu.s.mem_ops = *mo == 's' ? INT32_MIN + 16 : 16;
 		if (getenv("VF4_DURAL")) vf4_dural_patch(board, atoi(getenv("VF4_DURAL")) & 3);   // (Cheats > Dural: 1 player 1, 2 player 2, 3 both)
 		if (const char *rf = getenv("VF4_RED_FACE")) vf4_red_face_patch(board, atoi(rf) != 0);   // (Game > Shun's red face)
 		if (const char *dl = getenv("VF4_DETAIL_LOW")) vf4_detail_patch(board, atoi(dl) != 0);   // (Display > Quality > Background detail)

@@ -718,6 +718,256 @@ static float drawn_alpha(const Scene &sc, u32 v)
 	}
 	return a + add;
 }
+// A polygon of the see-through list that hides what it covers but for its corners' alpha
+static bool hides(const Poly &p)
+{
+	const u32 tsp = p.tsp, src = tsp >> 29, dst = tsp >> 26 & 7, format = p.tcw >> 27 & 7;
+	return p.elan3d && ((src == 4 && dst == 5) || (src == 1 && dst == 0)) && !(tsp >> 24 & 3)   // (alpha over what's there, or plain; no second buffer)
+		&& (tsp >> 22 & 3) != 3 && !(tsp >> 21 & 1)                                            // (not the fog's alpha, nor a clamped one)
+		&& (!p.texture || (tsp >> 19 & 1) || format == 1 || format == 3);                      // (its texture's alpha not used, or none: 565, YUV)
+}
+// One laid over what's behind it by its alpha, wherever that comes from: hair too
+static bool lays_over(const Poly &p)
+{
+	const u32 tsp = p.tsp;
+	return p.elan3d && p.gouraud && tsp >> 29 == 4 && (tsp >> 26 & 7) == 5 && !(tsp >> 24 & 3);
+}
+static thread_local bool cuts_made = false;   // (this thread's picture has pieces cut: CutCrossings to its end)
+CutCrossings::CutCrossings(Scene &sc, int width, int height, int scale, int threads, bool close) : sc(sc)
+{
+	static const int mode = getenv("VF4_CUT_CROSSINGS") ? atoi(getenv("VF4_CUT_CROSSINGS")) : 1;
+	static const bool exact = getenv("VF4_PIXEL_SORT") != nullptr;
+	if (!mode || exact || !trans_order_on.load(std::memory_order_relaxed)) return;   // (left out with the ordering, where the computer can't keep up)
+	const auto t0 = std::chrono::steady_clock::now();
+	struct Took   // (its time with the ordering's, by which that's decided)
+	{
+		std::chrono::steady_clock::time_point t;
+		~Took() { trans_order_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count(), std::memory_order_relaxed); }
+	} took{t0};
+	std::vector<Tri> &tris = sc.tris[L_TRANS];
+	// The faded pieces on the screen: where, and how their depth (1/w, straight across the screen) goes
+	struct Piece { Tri t; u32 from; double x0, y0, x1, y1, area, za, zx, zy; };   // (depth: za + zx x + zy y)
+	std::vector<Piece> ps;
+	const double least = (trans_order_light.load(std::memory_order_relaxed) ? 4 : 0.5) * scale * scale;   // (smaller than half of one of the game's pixels: not looked at)
+	auto set_up = [&](Piece &p) {
+		const Vert &a = sc.verts[p.t.v[0]], &b = sc.verts[p.t.v[1]], &c = sc.verts[p.t.v[2]];
+		const double det = ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)c.x - a.x) * ((double)b.y - a.y);
+		p.area = std::fabs(det) / 2;
+		if (!(p.area >= least)) return false;
+		p.x0 = std::min({a.x, b.x, c.x}), p.x1 = std::max({a.x, b.x, c.x}), p.y0 = std::min({a.y, b.y, c.y}), p.y1 = std::max({a.y, b.y, c.y});
+		if (!(p.x1 > 0 && p.x0 < width && p.y1 > 0 && p.y0 < height)) return false;
+		p.zx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) / det;
+		p.zy = (((double)c.z - a.z) * ((double)b.x - a.x) - ((double)b.z - a.z) * ((double)c.x - a.x)) / det;
+		p.za = a.z - p.zx * a.x - p.zy * a.y;
+		const int cull = (sc.polys[p.t.poly].isp >> 27) & 3;
+		return !(cull >= 2 && (cull == 2) == (det < 0));
+	};
+	u32 last = ~0u;
+	bool kind = false, whole_ones = false;
+	for (u32 i = 0; i < tris.size(); i++)
+	{
+		const Tri &t = tris[i];
+		if (t.poly != last) last = t.poly, kind = lays_over(sc.polys[t.poly]), whole_ones = hides(sc.polys[t.poly]);
+		if (!kind) continue;
+		const Vert &a = sc.verts[t.v[0]], &b = sc.verts[t.v[1]], &c = sc.verts[t.v[2]];
+		if (!(a.z > 0 && b.z > 0 && c.z > 0) || !(std::fabs(a.x) < 1e6f && std::fabs(b.x) < 1e6f && std::fabs(c.x) < 1e6f && std::fabs(a.y) < 1e6f && std::fabs(b.y) < 1e6f && std::fabs(c.y) < 1e6f)) continue;
+		// (hair and such only close up, from nearer than a fight's camera: at a fight's distance there's nothing of it to see,
+		// and its couple of thousand slivers took 1.2 ms a picture)
+		if (!whole_ones && std::max({a.z, b.z, c.z}) < (close ? 0.08f : 0.35f)) continue;
+		Piece p;
+		p.t = t, p.from = i;
+		if (!set_up(p) || (!whole_ones && p.area < 16 * least)) continue;   // (nor its slivers close up)
+		if (whole_ones)   // (solid: solid_first's; or nothing to see)
+		{
+			const float al[3] = {drawn_alpha(sc, t.v[0]), drawn_alpha(sc, t.v[1]), drawn_alpha(sc, t.v[2])};
+			if (std::min({al[0], al[1], al[2]}) >= 0.999f || std::max({al[0], al[1], al[2]}) <= 0.004f) continue;
+		}
+		ps.push_back(p);
+	}
+	if (ps.size() < 2 || ps.size() > 3000) return;
+	const double found = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	// Where two overlap on the screen, which is in front, and whether it's the one here and the other there
+	struct P2 { double x, y; };
+	// (first, whether each one's corners lie to both sides of the other's plane: nearly none do)
+	auto apart = [&](const Piece &a, const Piece &b) {
+		int up = 0, down = 0;
+		for (int k = 0; k < 3; k++)
+		{
+			const Vert &v = sc.verts[a.t.v[k]];
+			const double g = v.z - (b.za + b.zx * v.x + b.zy * v.y), e = 1e-5 * v.z;
+			up += g > e, down += g < -e;
+		}
+		return !up || !down;
+	};
+	auto crossing = [&](const Piece &a, const Piece &b) {
+		if (apart(a, b) || apart(b, a)) return false;
+		P2 poly[2][16];
+		int n = 3, now = 0;
+		for (int k = 0; k < 3; k++) poly[0][k] = {sc.verts[a.t.v[k]].x, sc.verts[a.t.v[k]].y};
+		const double bx[3] = {sc.verts[b.t.v[0]].x, sc.verts[b.t.v[1]].x, sc.verts[b.t.v[2]].x}, by[3] = {sc.verts[b.t.v[0]].y, sc.verts[b.t.v[1]].y, sc.verts[b.t.v[2]].y};
+		const double way = (bx[1] - bx[0]) * (by[2] - by[0]) - (bx[2] - bx[0]) * (by[1] - by[0]) > 0 ? 1 : -1;
+		auto clip = [&](auto side) {   // (the part where side >= 0)
+			const P2 *in = poly[now];
+			P2 *out = poly[now ^ 1];
+			int m = 0;
+			for (int k = 0; k < n; k++)
+			{
+				const P2 &p = in[k], &q = in[(k + 1) % n];
+				const double sp = side(p), sq = side(q);
+				if (sp >= 0) out[m++] = p;
+				if ((sp >= 0) != (sq >= 0)) { const double t = sp / (sp - sq); out[m++] = {p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t}; }
+			}
+			n = m, now ^= 1;
+		};
+		auto area = [&] {
+			double s = 0;
+			for (int k = 1; k + 1 < n; k++) s += (poly[now][k].x - poly[now][0].x) * (poly[now][k + 1].y - poly[now][0].y) - (poly[now][k + 1].x - poly[now][0].x) * (poly[now][k].y - poly[now][0].y);
+			return std::fabs(s) / 2;
+		};
+		for (int e = 0; e < 3 && n >= 3; e++)
+		{
+			const double ex = bx[e], ey = by[e], dx = bx[(e + 1) % 3] - ex, dy = by[(e + 1) % 3] - ey;
+			clip([&](const P2 &p) { return way * (dx * (p.y - ey) - dy * (p.x - ex)); });
+		}
+		if (n < 3) return false;
+		const double all = area();
+		if (all < 2 * least) return false;
+		const double g0 = a.za - b.za, gx = a.zx - b.zx, gy = a.zy - b.zy;
+		clip([&](const P2 &p) { return g0 + gx * p.x + gy * p.y; });
+		const double front = n >= 3 ? area() : 0;
+		return front >= least && all - front >= least;
+	};
+	struct Lit { float col[4], spc[4]; };
+	std::unordered_map<u32, Lit> lit_was;   // (a corner's colors, worked out once: a strip's are in several)
+	auto lit_of = [&](u32 v) {
+		const auto [it, fresh] = lit_was.try_emplace(v);
+		if (fresh) lit_colours(sc, v, it->second.col, it->second.spc);
+		return it->second;
+	};
+	// A new corner on an edge, as the picture has it there (all but the depth follow the depth)
+	auto corner = [&](u32 v0, u32 v1, double g_0, double g_1) {
+		if (const Vert &a = sc.verts[v0], &b = sc.verts[v1]; a.x > b.x || (a.x == b.x && a.y > b.y)) std::swap(v0, v1), std::swap(g_0, g_1);   // (the same whichever way round: a neighbor's too)
+		const float t = (float)(g_0 / (g_0 - g_1));
+		const Lit l0 = lit_of(v0), l1 = lit_of(v1);
+		const float *const c0 = l0.col, *const s0 = l0.spc, *const c1 = l1.col, *const s1 = l1.spc;
+		const Vert &a = sc.verts[v0], &b = sc.verts[v1];
+		Vert o;
+		o.x = a.x + (b.x - a.x) * t, o.y = a.y + (b.y - a.y) * t, o.z = a.z + (b.z - a.z) * t;
+		const float k1 = b.z * t / o.z, k0 = 1 - k1;
+		o.u = a.u * k0 + b.u * k1, o.v = a.v * k0 + b.v * k1;
+		for (int k = 0; k < 4; k++) o.col[k] = c0[k] * k0 + c1[k] * k1, o.spc[k] = s0[k] * k0 + s1[k] * k1;
+		sc.verts.push_back(o);
+		return (u32)sc.verts.size() - 1;
+	};
+	verts = sc.verts.size(), lit = sc.lit.size();
+	const size_t whole = ps.size(), most = whole + 4000;
+	std::vector<u32> order(whole);   // (by their left edges, so only those that may meet are looked at)
+	for (u32 i = 0; i < whole; i++) order[i] = i;
+	std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return ps[a].x0 < ps[b].x0; });
+	std::vector<std::vector<u32>> parts(whole);   // (each one's parts now: places in ps; none: it's whole)
+	std::vector<bool> split(whole);
+	struct Box { float x0, y0, x1, y1, z0, z1; };   // (theirs, in that order, side by side: looked at a few hundred thousand times a picture)
+	std::vector<Box> boxes(whole);
+	std::vector<float> areas(whole);
+	for (u32 i = 0; i < whole; i++) { const Piece &p = ps[order[i]]; areas[i] = (float)p.area, boxes[i] = {(float)p.x0, (float)p.y0, (float)p.x1, (float)p.y1, std::min({sc.verts[p.t.v[0]].z, sc.verts[p.t.v[1]].z, sc.verts[p.t.v[2]].z}), std::max({sc.verts[p.t.v[0]].z, sc.verts[p.t.v[1]].z, sc.verts[p.t.v[2]].z})}; }
+	// Which pass through each other as they are, on the drawing's helpers; then the cutting, on this thread. (The parts of a
+	// cut one against the rest: only those it crossed whole)
+	size_t cuts = 0;
+	std::vector<std::pair<u32, u32>> meet;   // (places in that order)
+	{
+		const size_t slices = threads > 1 && whole >= 200 ? (size_t)threads * 3 : 1;
+		std::vector<std::vector<std::pair<u32, u32>>> found_by(slices);
+		auto look = [&](size_t a, size_t b) {
+			for (size_t slice = a; slice < b; slice++)
+				for (size_t i = slice; i < whole; i += slices)   // (every so many: the work alike in each)
+				{
+					const Box ba = boxes[i];
+					for (size_t j = i + 1; j < whole; j++)
+					{
+						const Box &bb = boxes[j];
+						if (bb.x0 >= ba.x1) break;
+						if (bb.y0 >= ba.y1 || bb.y1 <= ba.y0 || bb.z0 >= ba.z1 || bb.z1 <= ba.z0) continue;
+						if (crossing(ps[order[i]], ps[order[j]])) found_by[slice].push_back({(u32)i, (u32)j});
+					}
+				}
+		};
+		if (slices == 1) look(0, 1);
+		else helpers_run(threads, slices, look, (int)slices);
+		for (const auto &f : found_by) meet.insert(meet.end(), f.begin(), f.end());
+		if (slices > 1) std::sort(meet.begin(), meet.end());   // (the same cuts however many helpers)
+	}
+	for (const auto &[i, j] : meet)
+		{
+			if (ps.size() >= most) break;
+			const u32 ia = order[i], ib = order[j];
+			// (the smaller of the two is cut, all its parts, where the other's plane is)
+			const bool first = areas[i] <= areas[j];
+			const u32 small = first ? ia : ib, big = first ? ib : ia;
+			if (parts[small].empty()) parts[small] = {small};
+			if (parts[big].empty()) parts[big] = {big};
+			for (size_t k = 0, n = parts[small].size(); k < n; k++)
+				for (size_t l = 0; l < parts[big].size(); l++)
+				{
+					const Piece p = ps[parts[small][k]], q = ps[parts[big][l]];
+					if (q.x0 >= p.x1 || q.x1 <= p.x0 || q.y0 >= p.y1 || q.y1 <= p.y0 || !crossing(p, q)) continue;
+					double g[3];
+					for (int c = 0; c < 3; c++)
+					{
+						const Vert &v = sc.verts[p.t.v[c]];
+						const double b = q.za + q.zx * v.x + q.zy * v.y;
+						g[c] = v.z - b;
+						if (std::fabs(g[c]) < 1e-5 * v.z) g[c] = 0;
+					}
+					std::vector<u32> side[2];
+					for (int c = 0; c < 3; c++)
+					{
+						const int d = (c + 1) % 3;
+						if (g[c] >= 0) side[0].push_back(p.t.v[c]);
+						if (g[c] <= 0) side[1].push_back(p.t.v[c]);
+						if ((g[c] > 0 && g[d] < 0) || (g[c] < 0 && g[d] > 0))
+						{
+							const u32 v = corner(p.t.v[c], p.t.v[d], g[c], g[d]);
+							side[0].push_back(v), side[1].push_back(v);
+						}
+					}
+					if (side[0].size() < 3 || side[1].size() < 3) continue;
+					cuts++, split[small] = true;
+					bool put = false;
+					for (const auto &s : side)
+						for (size_t c = 1; c + 1 < s.size(); c++)
+						{
+							Piece part = p;
+							part.t.v[0] = s[0], part.t.v[1] = s[c], part.t.v[2] = s[c + 1];
+							part.t.zkey = tri_zkey(sc.verts[s[0]].z, sc.verts[s[c]].z, sc.verts[s[c + 1]].z);
+							if (!set_up(part)) part.x0 = part.x1 = part.y0 = part.y1 = 1e30;   // (too small to look at again, still drawn)
+							if (!put) ps[parts[small][k]] = part, put = true;
+							else parts[small].push_back((u32)ps.size()), ps.push_back(part);
+						}
+					n = parts[small].size();
+					l = (size_t)-1;   // (what's left of it against all of the other's again)
+					if (ps.size() >= most) break;
+				}
+		}
+	if (!cuts) { sc.verts.resize(verts); return; }
+	cut = cuts_made = true;
+	was = tris;
+	std::vector<u32> of(tris.size(), ~0u);
+	for (u32 i = 0; i < whole; i++) if (split[i]) of[ps[i].from] = i;
+	tris.clear();
+	for (u32 i = 0; i < was.size(); i++)
+		if (of[i] == ~0u) tris.push_back(was[i]);
+		else for (u32 k : parts[of[i]]) tris.push_back(ps[k].t);
+	if (sc.gpu_lit) sc.lit.resize(std::max(sc.lit.size(), verts), LitV{{0, 0, 0}, {0, 0, 0}, LIT_NONE, 0}), sc.lit.resize(sc.verts.size(), LitV{{0, 0, 0}, {0, 0, 0}, LIT_NONE, 0});
+	if (mode >= 2) fprintf(stderr, "crossings: %zu faded pieces, %zu cuts, %zu triangles more, %.2f ms to find them, %.2f ms\n", whole, cuts, tris.size() - was.size(), found, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+CutCrossings::~CutCrossings()
+{
+	if (!cut) return;
+	cuts_made = false;
+	sc.tris[L_TRANS] = std::move(was);
+	sc.verts.resize(verts);
+	if (sc.gpu_lit) sc.lit.resize(lit);
+}
 size_t solid_first(const Scene &sc, std::vector<Tri> &tris, std::vector<Tri> &tmp)
 {
 	static const bool on = !getenv("VF4_SOLID_FIRST") || atoi(getenv("VF4_SOLID_FIRST"));
@@ -733,11 +983,7 @@ size_t solid_first(const Scene &sc, std::vector<Tri> &tris, std::vector<Tri> &tm
 		if (t.poly != last)
 		{
 			last = t.poly;
-			const Poly &p = sc.polys[t.poly];
-			const u32 tsp = p.tsp, src = tsp >> 29, dst = tsp >> 26 & 7, format = p.tcw >> 27 & 7;
-			solid = p.elan3d && ((src == 4 && dst == 5) || (src == 1 && dst == 0)) && !(tsp >> 24 & 3)   // (alpha over what's there, or plain; no second buffer)
-				&& (tsp >> 22 & 3) != 3 && !(tsp >> 21 & 1)                                            // (not the fog's alpha, nor a clamped one)
-				&& (!p.texture || (tsp >> 19 & 1) || format == 1 || format == 3);                      // (its texture's alpha not used, or none: 565, YUV)
+			solid = hides(sc.polys[t.poly]);
 		}
 		if (solid && drawn_alpha(sc, t.v[0]) >= 0.999f && drawn_alpha(sc, t.v[1]) >= 0.999f && drawn_alpha(sc, t.v[2]) >= 0.999f)
 			tris[n++] = t;
@@ -846,6 +1092,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	// (a computer that can't keep up: every triangle on every second pixel each way at most, a quarter of the looking.
 	// VF4_TRANS_ORDER_LEAST=2: so always, a test)
 	static const int least_env = getenv("VF4_TRANS_ORDER_LEAST") ? std::clamp(atoi(getenv("VF4_TRANS_ORDER_LEAST")), 1, 4) : 1;
+	const bool crossings_cut = cuts_made;
 	const int least = std::max(least_env, trans_order_light.load(std::memory_order_relaxed) ? 2 : 1);
 	for (u32 i = (u32)from; i < tris.size(); i++)
 		if (sc.polys[tris[i].poly].elan3d) ids.push_back(i);
@@ -890,7 +1137,8 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		rows[k] = {j0, j1};
 		Set &q = sets[k];
 		q.i0 = i0, q.i1 = i1;
-		q.step = std::max(least, std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1);
+		// (a faded fence's pieces closer, where any's been cut: they lie along each other a pixel apart then. CutCrossings)
+		q.step = std::max(least, crossings_cut && hides(sc.polys[t.poly]) ? (std::fabs(det) > big ? 2 : 1) : std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1);
 		// (each row's span from the three edges, then the depth stepped along it)
 		const double idet = 1.0 / det;
 		q.zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;

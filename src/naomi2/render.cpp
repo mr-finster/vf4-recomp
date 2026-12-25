@@ -311,6 +311,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	rend::light_ms = 0;
 	st->tex.set_pages(vram_page_gen ? vram : nullptr, vram_page_gen, vram_epoch, vram_source);
 	vram_page_gen = nullptr;   // (this render's only)
+	st->tex.look_again();
 	rend::Scene &sc = st->scene;
 	const u32 sof1 = frame.pvr[0x60 / 4];
 	last_rtt = (sof1 & 0x1000000) != 0;
@@ -387,7 +388,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 			}
 			i++;
 		}
-		if (!last_rtt && blend >= 1)
+		if (!last_rtt && blend >= 1 && !again)   // (the paused picture drawn again from the free camera: no older for it)
 			for (auto &r : rt) r.age++;
 		st->tex.overlays.clear();
 		for (const auto &r : rt)
@@ -1799,7 +1800,20 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 					for (u32 vi : t.v)
 						if (std::max({sc.verts[vi].col[0], sc.verts[vi].col[1], sc.verts[vi].col[2]}) > 0.12f) dark = false;
 				}
-			if (have_bg && hi >= 0.7f && hi - lo >= 0.47f && any3d && dark)
+			const bool card = have_bg && hi >= 0.7f && hi - lo >= 0.47f && any3d;
+			if (card && !dark && sc.gpu_lit)   // (Lighting GPU: those are the colors before their lights: lit here, on a copy, to tell. Evolution's cards had no sides)
+			{
+				rend::Scene lit;
+				lit.verts = sc.verts, lit.lit = sc.lit, lit.cpu_sets = sc.cpu_sets, lit.gpu_lit = true;
+				rend::light_cpu(lit);
+				dark = true;
+				for (const auto &list : sc.tris)
+					for (const auto &t : list)
+						if (dark && sc.polys[t.poly].elan3d)
+							for (u32 vi : t.v)
+								if (std::max({lit.verts[vi].col[0], lit.verts[vi].col[1], lit.verts[vi].col[2]}) > 0.12f) dark = false;
+			}
+			if (card && dark)
 			{
 				// (between the letterbox bars: the 2D strips across the whole width at the top and the bottom)
 				float y0 = 0, y1 = 480;
@@ -2015,6 +2029,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	const bool sides = xo && ((full_picture && !sides_shown) || (fx & 0x7FF) > 0 || ((fx >> 16) & 0x7FF) < 639);
 	prepare();
 	last_target = false;
+	const rend::CutCrossings crossings(sc, width, height, S, opt.threads, hide_near.on);
 	if (gpu && st->gpu)   // (the sides and the opaque output as it's copied out; not waited for if deferred)
 	{
 		opt.opaque = true;
@@ -2026,10 +2041,12 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		st->gpu->tag = tag;
 		st->gpu->raster(sc, frame.pvr, tv, st->tex, image.data(), width, height, opt);
 		if (st->rtt_pending.on && opt.defer && !opt.async) st->after_rtt++;
-		last_async = opt.async;
-		last_target = opt.target != nullptr;
 		stats.gpu_ms = st->gpu->gpu_ms;
-		on_gpu = true;
+		// (not drawn, the graphics card out of memory: this one on the CPU, below. Taken as on its way, its done(tag) never
+		// came: the picture stood still for good, and each after it was kept waiting behind it)
+		on_gpu = st->gpu->drew || rend::gpu_lost();
+		last_async = on_gpu && opt.async;
+		last_target = on_gpu && opt.target != nullptr;
 	}
 	if (!on_gpu)
 	{
@@ -2160,7 +2177,7 @@ void Renderer::finish_rtt()
 	if (ENV_ONCE("VF4_RTTLOG") && st->gpu && st->gpu->in_flight() > 1)
 		fprintf(stderr, "rttlog: %d of the GPU's in flight as a render to a texture is finished: the oldest taken may not be it\n", st->gpu->in_flight());
 	// (its own picture and any before it: not the screens put in flight after it)
-	if (gpu && st->gpu)
+	if (st->gpu)   // (whatever draws the next one: Lighting or the 3D switched to the CPU meanwhile)
 		while (st->gpu->in_flight() > std::max(0, st->after_rtt)) st->gpu->finish_one();
 	st->after_rtt = 0;
 	const auto &img = st->rtt_image;

@@ -66,6 +66,7 @@ public:
 	// the 3D `blend` of the way from the last frame drawn whole to this one (each model, the fighters vertex by vertex,
 	// the camera), the 2D as this frame has it. Draw a frame's in-betweens first, then the frame at 1.
 	float blend = 1;
+	bool again = false;   // (this one's the frame drawn last, once more, the free camera moved: nothing's aged by it)
 	// The free camera (a paused picture flown around): on, view space moved by `m` (column-major 4x4, rigid) before
 	// it's projected; the game's 2D over its 3D left out meanwhile
 	struct { bool on = false; float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; } free_view;

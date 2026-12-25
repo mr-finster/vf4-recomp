@@ -25,6 +25,7 @@ struct Host
 {
 	game_menu &menu;
 	looks::Book &book;                                             // (the profiles' looks: the one edited, chosen on the screen)
+	std::function<bool(int fighter)> in_game;                      // the version has this fighter (none: all)
 	bool items_work = true;                                       // (false: a cart, with no item models)
 	int colours = 16;                                             // a color's values, as made included (vf4_custom_colours)
 	bool vf1 = false;                                             // the VF1 model can be chosen (vf4_custom_vf1)

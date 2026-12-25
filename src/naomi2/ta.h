@@ -93,7 +93,7 @@ public:
 		for (Context &c : contexts)
 		{
 			io.pod(c.addr); io.pod(c.last_frame);
-			if constexpr (IO::loading) { c.ta.clear(); c.elan.clear(); }
+			if constexpr (IO::loading) { c.ta.clear(); c.elan.clear(); c.lost = true; }
 		}
 		if constexpr (IO::loading) { frame.ta.clear(); frame.elan.clear(); }
 		io.pod(current); io.pod(frame_count); io.pod(render_pass);
@@ -110,7 +110,8 @@ private:
 	// TA contexts, as the reference keeps them (one per object-list base); the current one takes the blocks
 	// A context: an object-list buffer the game built since its TA_LIST_INIT, and (capture on) the streams that built
 	// it. The game builds two before rendering either (the harbour's reflection and the screen), so each keeps its own.
-	struct Context { u32 addr; u32 last_frame; std::vector<u8> ta, elan; };
+	// lost: a loaded state's, its streams not kept: nothing to draw it from
+	struct Context { u32 addr; u32 last_frame; std::vector<u8> ta, elan; bool lost = false; };
 	std::vector<u8> &cap_ta() { return current >= 0 ? contexts[current].ta : frame.ta; }
 	std::vector<u8> &cap_elan() { return current >= 0 ? contexts[current].elan : frame.elan; }
 	std::vector<Context> contexts;

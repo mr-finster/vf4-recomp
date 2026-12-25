@@ -137,6 +137,27 @@ void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int
 // through one another, no order of whole triangles is right, and bits of them came and went (issue 36).
 // VF4_SOLID_FIRST=0 (tests): none
 size_t solid_first(const Scene &sc, std::vector<Tri> &sorted, std::vector<Tri> &tmp);
+// The same pieces while they're faded (the dojo's fence by the camera, partly see-through): two that pass through each
+// other have no right order either, and the ends of its posts and the edges of its rails jumped about (issue 36, again).
+// One of the two is cut where they cross, and each part has its place. For the length of a drawing: made before a scene
+// is given to a rasterizer, whichever, it's as it was when this goes. Hair seen close up too (Wolf's ponytail's locks run
+// through each other), close: from any distance (Customize's pictures). scale: the picture's pixels to one of the game's.
+// VF4_CUT_CROSSINGS=0 without, =2 says what it did
+class CutCrossings
+{
+public:
+	CutCrossings(Scene &sc, int width, int height, int scale, int threads, bool close);
+	~CutCrossings();
+	CutCrossings(const CutCrossings &) = delete;
+	CutCrossings &operator=(const CutCrossings &) = delete;
+private:
+	Scene &sc;
+	bool cut = false;
+	size_t verts = 0, lit = 0;
+	std::vector<Tri> was;
+};
+// (a vertex's colors with the lights the GPU would add: elan_geom.cpp)
+void lit_colours(const Scene &sc, u32 v, float col[4], float spc[4]);
 
 // Modifier volume triangle, already projected
 struct MvTri
@@ -304,8 +325,7 @@ public:
 	Tween *tween = nullptr;
 	static void between(const Scene &whole, const Tween &tw, float t, Scene &out, int threads);
 	// Lists left out (and their shadows): those smaller than r whose middle, in view space, lies within r across the
-	// floor of (x, z) (the customize preview's opponent); and the shadows they cast further off, a low sun's, told from
-	// those of the fighter at (x1, z1) by the line each lies on (finish)
+	// floor of (x, z) (the customize preview's opponent, player 2); and their shadows (hide_shadows)
 	// (alone: everything else left out too but what stands at (x1, z1), the fighter: the stage, the sky, the 2D)
 	struct Hide { bool on = false; float x = 0, z = 0, r = 0, x1 = 0, z1 = 0; bool alone = false; } hide;
 	// The free camera (a paused picture seen from elsewhere): a rigid move of view space, column-major 4x4, put
@@ -313,10 +333,9 @@ public:
 	const float *view_fix = nullptr;
 
 private:
-	// (hide: each shadow volume's middle across the floor in view space, and its lists in Scene::mvols[set], from to to)
-	struct ShadowVol { float x = 0, z = 0; u32 n = 0; int set = 0; u32 from = 0, to = 0; };
-	std::vector<ShadowVol> shadows;
-	bool mv_open = false;
+	// (hide: each shadow list's middle in view space, how many vertices with a place it has, and which of Scene::mvols[set] it is)
+	struct ShadowPart { float p[3] = {}; u32 n = 0; int set = 0; u32 at = 0; bool closes = false; };
+	std::vector<ShadowPart> shadows;
 	void hide_shadows();
 	std::unordered_map<u64, const float *> same_place;   // (smooth motion: each place's match, by the list's vertices in view space)
 	Scene &sc;
@@ -391,7 +410,7 @@ private:
 	std::unordered_map<u64, u32> list_seen;   // (smooth motion: lists alike so far this frame)
 	struct Kept
 	{
-		std::vector<ShadowVol> shadows;
+		std::vector<ShadowPart> shadows;
 		std::unordered_map<u64, const float *> same_place;
 		std::vector<u32> strip;
 		std::vector<u8> models;
@@ -432,6 +451,9 @@ public:
 	std::vector<Overlay> overlays;
 	std::vector<u8> scratch;
 	void new_frame() { frame++; checked.clear(); last = nullptr; }
+	// (before a picture's build looks at textures itself, the wide sides' choices: what the last picture found at a place
+	// isn't taken for what's there now)
+	void look_again() { checked.clear(); last = nullptr; }
 	// The video RAM a frame is drawn from, if it's a copy that knows its pages (VramPages): base, each 4 KB page's mark
 	// as the copy was taken, the copy's own epoch and its tracker's id. A texture whose bytes were hashed from an
 	// earlier copy of the same tracker, none of its pages marked since, has the same bytes: the hash kept, not worked

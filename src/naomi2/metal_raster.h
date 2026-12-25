@@ -31,6 +31,9 @@ public:
 	virtual void raster(const Scene &sc, const u32 *pvr, const u8 *vram, TexCache &tex, u32 *image, int width,
 	                    int height, const RasterOptions &opt) = 0;
 	double gpu_ms = 0;   // the last frame's GPU time
+	// The last raster's picture is on its way (or drawn). False: it couldn't be (no memory for the target, a submit refused):
+	// nothing in `image`, no done(tag) to come: the caller draws it another way
+	bool drew = true;
 	// Pictures drawn with opt.defer: the oldest waited for and copied out (none in flight: nothing); how many are
 	// in flight. (A picture can be in flight while the next is built, so the CPU and the GPU work together.)
 	virtual void finish_one() = 0;
