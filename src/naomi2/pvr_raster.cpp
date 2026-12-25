@@ -680,7 +680,7 @@ void bin(Ctx &cx, int pass, const std::vector<Tri> &tris, int nbands)
 
 } // namespace
 
-std::atomic<bool> trans_order_on{true};
+std::atomic<bool> trans_order_on{true}, trans_order_light{false};
 std::atomic<int64_t> trans_order_ns{0};
 static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int width, int height, int cell, double cull_small, int mode, int threads, size_t from);
 // A vertex's alpha as it's drawn: its own, and where the GPU lights it (Scene::gpu_lit) with what its lights add or take,
@@ -843,6 +843,10 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	static const double big_env = getenv("VF4_TRANS_ORDER_BIG") ? atof(getenv("VF4_TRANS_ORDER_BIG")) : 1000;
 	static const double mid_env = getenv("VF4_TRANS_ORDER_MID") ? atof(getenv("VF4_TRANS_ORDER_MID")) : 60;
 	const double big = big_env * 2.0 * cell * cell, mid = mid_env * 2.0 * cell * cell;
+	// (a computer that can't keep up: every triangle on every second pixel each way at most, a quarter of the looking.
+	// VF4_TRANS_ORDER_LEAST=2: so always, a test)
+	static const int least_env = getenv("VF4_TRANS_ORDER_LEAST") ? std::clamp(atoi(getenv("VF4_TRANS_ORDER_LEAST")), 1, 4) : 1;
+	const int least = std::max(least_env, trans_order_light.load(std::memory_order_relaxed) ? 2 : 1);
 	for (u32 i = (u32)from; i < tris.size(); i++)
 		if (sc.polys[tris[i].poly].elan3d) ids.push_back(i);
 	const u32 n = (u32)ids.size();
@@ -886,7 +890,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		rows[k] = {j0, j1};
 		Set &q = sets[k];
 		q.i0 = i0, q.i1 = i1;
-		q.step = std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1;
+		q.step = std::max(least, std::fabs(det) > big ? 4 : std::fabs(det) > mid ? 2 : 1);
 		// (each row's span from the three edges, then the depth stepped along it)
 		const double idet = 1.0 / det;
 		q.zdx = (((double)b.z - a.z) * ((double)c.y - a.y) - ((double)c.z - a.z) * ((double)b.y - a.y)) * idet;

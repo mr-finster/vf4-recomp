@@ -126,6 +126,7 @@ struct Scene;
 // One order for every rasterizer. cell: the picture's pixels to one of the game's; cull_small as the rasterizers'.
 // VF4_TRANS_ORDER=0 without, =2 says what it did.
 extern std::atomic<bool> trans_order_on;   // (false: left out for now, the computer can't keep up: vf4play's)
+extern std::atomic<bool> trans_order_light;   // (true: a quarter of the looking, before it's left out: vf4play's)
 extern std::atomic<int64_t> trans_order_ns;   // (how long it took since last asked, every picture's together: vf4play's)
 // from: the triangles before it left as they are (solid_first's)
 void order_translucent(const Scene &sc, std::vector<Tri> &sorted, int width, int height, int cell, double cull_small, int threads, size_t from = 0);
