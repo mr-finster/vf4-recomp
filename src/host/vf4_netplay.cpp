@@ -278,6 +278,8 @@ bool Adapter::field_patches()
 	static const bool no_boot_cards = getenv("VF4_TEST_NO_BOOT_CARDS") != nullptr;
 	if (in_boot) { if (no_boot_cards) return ws; if (cards_on) naomi2::vf4_cards_boot_patch(board); else naomi2::vf4_cards_none_patch(board); return ws; }
 	champion_patch();   // (a room's run of wins: the host's blob's)
+	// (tests: VF4_TEST_STAGE=N, the fight's stage by vf4_stages' numbers, given to both sides alike)
+	if (static const char *const st = getenv("VF4_TEST_STAGE"); st) test_stage = atoi(st);
 	if (test_stage >= 0)
 		if (const uint32_t at = naomi2::vf4_stage_at(board))
 		{

@@ -980,10 +980,20 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 			// sea patches each found an alike near enough, the cut went untold, and its in-between drew the sea torn
 			// between the two views: caughtagain.mov, 3'34"00)
 			const bool own_far = got >= 0 && far(most, size);
-			if (count && (got < 0 || far(most, kept(size))))
+			// A stage's piece among others alike that's moved a quarter of its size is looked at too: the Cave's water is
+			// tiles 24 apart, 33 across as the camera turns, and those out of view are left out, so one just come into view
+			// had its neighbor's place, 24 away and under 3/4 of its size, and was drawn halfway to it for a picture, its
+			// edge and the dark under it showing (issue 45). A pillar of the Great Wall's the same, up close for a picture.
+			// (Not a fighter's, 2.2 across at most: a kick's shin moves so far, and the other shin's alike. The vote for a cut
+			// is as it was)
+			const bool stage_piece = got >= 0 && count > 4 && size > 2.2f && size >= 0.1f * depth && most > 0.0625f * size * size;
+			std::vector<Motion::Near> *twins = nullptr;
+			if (count && (got < 0 || stage_piece || far(most, kept(size))))
 			{
+				const bool own_near = got >= 0 && !far(most, kept(size));
 				const auto [near_at, fresh] = blend_from->near_of.try_emplace(list_base);
 				std::vector<Motion::Near> &near = near_at->second;
+				twins = &near;
 				if (fresh)
 				{
 					const auto range = blend_from->alike.equal_range(list_base);
@@ -1005,7 +1015,21 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 					float m;
 					if (measure(blend_from->lists[a.list], m, limit, best < 0 ? 1e38f : best_most)) best = (int)a.list, best_most = m, best_size = a.size;
 				}
-				if (best >= 0) got = best, most = best_most, size = best_size;
+				if (best >= 0 && (!own_near || best_most < most)) got = best, most = best_most, size = best_size;
+			}
+			// (its nearest now still as far as half the way to the next one alike: another one's, its own not in the last
+			// frame. Layers of one piece, in one place, aren't another)
+			bool others = false;
+			if (twins && got >= 0 && count > 4 && size > 2.2f && size >= 0.1f * depth && most > 0.0625f * size * size)
+			{
+				const float *const f = blend_from->verts.data() + 6 * (size_t)blend_from->lists[got].first;
+				float apart = 1e38f;
+				for (const Motion::Near &a : *twins)
+				{
+					const float dx = f[0] - a.x, dy = f[1] - a.y, dz = f[2] - a.z, one = dx * dx + dy * dy + dz * dz;
+					if ((int)a.list != got && one > 0.0625f * size * size) apart = std::min(apart, one);
+				}
+				others = most > 0.25f * apart;
 			}
 			if (mlog) fprintf(stderr, "match tex %06X count %u: %s\n", (pp.tcw & 0x1FFFFF) << 3, count,
 			                  got < 0 ? "none" : blend_from->index.count(key) && blend_from->index.find(key)->second == (u32)got ? "own key" : "nearest alike or second key");
@@ -1022,7 +1046,7 @@ void SceneBuilder::ich(const u8 *p, u32 n)
 					(jump ? votes.jumped : votes.blended)++;
 					if (big) (jump ? votes.big_jumped : votes.big_blended)++;
 				}
-				if (most > kept(size) * kept(size) * 9 + 1e-6f) from = nullptr;
+				if (others || most > kept(size) * kept(size) * 9 + 1e-6f) from = nullptr;
 				// (its vertices moved apart further than 3/4 of its size: particles, each another now, not blended: an in-between
 				// drew each partway to an unrelated one, a speckle of the Great Wall's rain splashes over the floor)
 				else if (const float spread = far(most, size) ? spread_of(blend_from->lists[got]) : 0; far(most, size) && far(spread, size) && spread > 0.95f * most) from = nullptr;   // (as far apart as the most moved: no piece moves so, a limb swung fast turning about its joint, a body at a step)

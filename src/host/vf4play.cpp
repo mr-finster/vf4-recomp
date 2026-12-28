@@ -2902,6 +2902,9 @@ int main(int argc, char **argv)
 			// soon as there's room: after 5 seconds with the drawing and what the step cost under 75%, twice as long each time
 			// it has to go again within a minute of coming back (to 8 minutes), so a PC without the room isn't asked over and
 			// over. (1.0.1 and before: after a minute at the soonest, for one busy second)
+			// The quarter goes out only if it's dear, a tenth of a field or more, or if the drawing doesn't fit in a field with
+			// it and does without; and then it's back as soon as it'd fit. By the twentieth, a PC drawing 14.8 ms a field with
+			// it or without, nothing late, lost it for the whole fight over 0.9 ms, and had the railing again (issue 38, 27 Dec)
 			const double ordered = naomi2::rend::trans_order_ns.exchange(0, std::memory_order_relaxed) * 1e-9 + slow_order;
 			if (!rtt && !booting)
 			{
@@ -2921,14 +2924,17 @@ int main(int argc, char **argv)
 					naomi2::rend::trans_order_light = step == 1;
 					naomi2::rend::trans_order_on = step < 2;
 				};
-				if (step < 2 && late > 0.5 && cost > 0.05 * field_s && seen > 60)
+				const bool dear = (step < 2 ? cost : cost_at[1]) > 0.1 * field_s;
+				const bool cut = cost > 0.05 * field_s && (!step || dear || (mean > field_s && mean - cost < field_s));
+				const double room = step == 2 && !dear ? 0.97 : 0.75;
+				if (step < 2 && late > 0.5 && cut && seen > 60)
 				{
 					cost_at[step] = cost;
 					wait_s = back != clk::time_point{} && now - back < std::chrono::seconds(60) ? std::min(wait_s * 2, 480) : 5;
 					fprintf(stderr, "vf4play: drawing busy (%.1f ms a field, %.1f of it the ordering): see-through pieces' ordering (hair, fences) %s for now\n", mean * 1000, cost * 1000, step ? "left out" : "on fewer pixels");
 					change(step + 1);
 				}
-				else if (!step || mean + more > 0.75 * field_s) calm = {};
+				else if (!step || mean + more > room * field_s) calm = {};
 				else if (calm == clk::time_point{}) calm = now;
 				else if (now - calm > std::chrono::seconds(wait_s))
 				{

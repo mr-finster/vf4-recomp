@@ -752,9 +752,23 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 	// The first VF4 with a card in: Shun's drink count (the gourd, then its "x N" in the HUD's font) is drawn where the
 	// card's name plate goes, over "PLAYER 1" and its RING NAME bar (a tester, issue 6; the later versions put the plate
 	// elsewhere). The gourd and the count's pieces moved down to just below the plate, in that frame's 2D only.
+	// (The gourd's sheet is loaded after the stage's own, 32 KB steps apart: 10148000 on nine stages, 10150000 on the
+	// Harbor, the Cave, the Noh Stage and the Great Wall, 10158000 on another. By the first alone, the count stayed on the
+	// plate on those five: issue 44. So by its piece of that sheet, 16 x 16 on the screen, the font's count right after it)
 	if (gourd_below_plate && !last_rtt)
 	{
-		constexpr u32 GOURD = 0x10148000, FONT = 0x40143100, PLATE_BAR = 0x10127100;
+		constexpr u32 GOURD = 0x10100000, GOURD_AT = 0x000F8000, FONT = 0x40143100, PLATE_BAR = 0x10127100;
+		auto is_gourd = [&](u32 poly, float x0, float y0, float x1, float y1) {
+			if (std::fabs(x1 - x0 - 16) > 0.5f || std::fabs(y1 - y0 - 16) > 0.5f) return false;
+			if (poly + 1 >= sc.polys.size() || sc.polys[poly + 1].elan3d || sc.polys[poly + 1].tcw != FONT) return false;
+			float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
+			for (const auto &list : sc.tris)
+				for (const rend::Tri &t : list)
+					if (t.poly == poly)
+						for (u32 vi : t.v)
+							u0 = std::min(u0, sc.verts[vi].u), v0 = std::min(v0, sc.verts[vi].v), u1 = std::max(u1, sc.verts[vi].u), v1 = std::max(v1, sc.verts[vi].v);
+			return std::fabs(u0 - 0.90625f) < 0.01f && std::fabs(u1 - 0.96875f) < 0.01f && std::fabs(v0 - 0.5f) < 0.01f && std::fabs(v1 - 0.625f) < 0.01f;
+		};
 		auto box = [&](u32 poly, float &x0, float &y0, float &x1, float &y1) {
 			x0 = y0 = 1e30f, x1 = y1 = -1e30f;
 			for (const auto &list : sc.tris)
@@ -768,7 +782,7 @@ void Renderer::render(const Ta::Frame &frame, const uint8_t *vram, const uint8_t
 		{
 			const rend::Poly &pg = sc.polys[g];
 			float gx0, gy0, gx1, gy1;
-			if (pg.elan3d || !pg.texture || pg.tcw != GOURD || !box(g, gx0, gy0, gx1, gy1)) continue;
+			if (pg.elan3d || !pg.texture || (pg.tcw & ~GOURD_AT) != GOURD || !box(g, gx0, gy0, gx1, gy1) || !is_gourd(g, gx0, gy0, gx1, gy1)) continue;
 			float below = -1;   // (the plate's bottom, where one of its bars covers the gourd)
 			for (u32 q = 0; q < sc.polys.size(); q++)
 			{
