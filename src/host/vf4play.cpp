@@ -2872,7 +2872,7 @@ int main(int argc, char **argv)
 				lat_field = -1;
 			}
 			// (tests: VF4PLAY_TEST_SLOW_DRAW=MS,FROM,TO[,ORDER]: so much longer drawing each of these fields, a slow computer's,
-			// and ORDER ms more counted as the see-through pieces' ordering, two thirds of it on fewer pixels)
+			// and ORDER ms more for the see-through pieces' ordering while it's done, two thirds of it on fewer pixels)
 			double slow_order = 0;
 			if (static const char *sd = getenv("VF4PLAY_TEST_SLOW_DRAW"); sd)
 			{
@@ -2880,8 +2880,8 @@ int main(int argc, char **argv)
 				double order = 0;
 				if (sscanf(sd, "%d,%d,%d,%lf", &ms, &from, &to, &order) >= 3 && job->field >= from && job->field < to)
 				{
-					std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 					if (naomi2::rend::trans_order_on) slow_order = order * (naomi2::rend::trans_order_light ? 0.67e-3 : 1e-3);
+					std::this_thread::sleep_for(std::chrono::duration<double>(ms * 1e-3 + slow_order));
 				}
 			}
 			double d = std::chrono::duration<double>(clk::now() - a).count();
@@ -2902,9 +2902,11 @@ int main(int argc, char **argv)
 			// soon as there's room: after 5 seconds with the drawing and what the step cost under 75%, twice as long each time
 			// it has to go again within a minute of coming back (to 8 minutes), so a PC without the room isn't asked over and
 			// over. (1.0.1 and before: after a minute at the soonest, for one busy second)
-			// The quarter goes out only if it's dear, a tenth of a field or more, or if the drawing doesn't fit in a field with
-			// it and does without; and then it's back as soon as it'd fit. By the twentieth, a PC drawing 14.8 ms a field with
-			// it or without, nothing late, lost it for the whole fight over 0.9 ms, and had the railing again (issue 38, 27 Dec)
+			// The quarter goes out only if it's dear, a tenth of the drawing's own time or more (a computer that's further behind
+			// takes longer over all of it alike: out for less, it'd be as far behind, and wrong as well). By a twentieth of a field, a PC drawing 14.8 ms a field with
+			// it or without, nothing late, lost it for the whole fight over 0.9 ms, and had the railing again (issue 38, 27 Dec);
+			// then also where the drawing fits only without it, and the same PC lost it whenever the whole stage was in view,
+			// 17.0 ms over 0.9 (28 Dec). Kept there, a picture in some dozens is passed over: nobody sees that, the railing they do
 			const double ordered = naomi2::rend::trans_order_ns.exchange(0, std::memory_order_relaxed) * 1e-9 + slow_order;
 			if (!rtt && !booting)
 			{
@@ -2924,9 +2926,8 @@ int main(int argc, char **argv)
 					naomi2::rend::trans_order_light = step == 1;
 					naomi2::rend::trans_order_on = step < 2;
 				};
-				const bool dear = (step < 2 ? cost : cost_at[1]) > 0.1 * field_s;
-				const bool cut = cost > 0.05 * field_s && (!step || dear || (mean > field_s && mean - cost < field_s));
-				const double room = step == 2 && !dear ? 0.97 : 0.75;
+				const bool dear = cost > 0.1 * std::max(mean, field_s);
+				const bool cut = step ? dear : cost > 0.05 * field_s;
 				if (step < 2 && late > 0.5 && cut && seen > 60)
 				{
 					cost_at[step] = cost;
@@ -2934,7 +2935,7 @@ int main(int argc, char **argv)
 					fprintf(stderr, "vf4play: drawing busy (%.1f ms a field, %.1f of it the ordering): see-through pieces' ordering (hair, fences) %s for now\n", mean * 1000, cost * 1000, step ? "left out" : "on fewer pixels");
 					change(step + 1);
 				}
-				else if (!step || mean + more > room * field_s) calm = {};
+				else if (!step || mean + more > 0.75 * field_s) calm = {};
 				else if (calm == clk::time_point{}) calm = now;
 				else if (now - calm > std::chrono::seconds(wait_s))
 				{
