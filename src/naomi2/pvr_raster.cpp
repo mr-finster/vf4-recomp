@@ -1055,7 +1055,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		}
 	};
 	// A triangle ready to be looked at: the game's pixels it's over, its edges and how its depth goes
-	struct Set { int i0, i1, step; double ea[3], eb[3], ec[3], zdx, zdy; float az, ax, ay; };
+	struct Set { int i0, i1, step; u8 kind; double ea[3], eb[3], ec[3], zdx, zdy; float az, ax, ay; };
 	struct Rows { int j0, j1; };   // (its rows: looked through by every band, so apart from the rest; none: j1 -1)
 	// Rows of the picture looked at by one thread (the pixels are each their own: the same whoever does them)
 	struct Band
@@ -1077,11 +1077,12 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		std::vector<Set> sets;
 		std::vector<Rows> rows;
 		std::vector<Band> bands;
+		std::vector<u32> large, slim;
 		Pairs all;
 	};
 	static thread_local Work work;
 	Work &w = work;
-	auto &[ids, head, indeg, first, out, after, before, waiting, fill, weight, seen, lowest, group, held, gain, best, edges, moved, sets, rows, bands, all] = w;
+	auto &[ids, head, indeg, first, out, after, before, waiting, fill, weight, seen, lowest, group, held, gain, best, edges, moved, sets, rows, bands, large, slim, all] = w;
 	ids.clear();
 	// (the larger a triangle, the sparser it's looked at: over 1000 of the game's pixels, a stage's water or glass, on
 	// every fourth each way; over 60 on every second; hair's are smaller, on every one. All on every one took a frame's
@@ -1113,10 +1114,14 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 	const bool many = !one && threads > 1 && n >= 256;
 	if (sets.size() < n) sets.resize(n);
 	rows.resize(n);
+	constexpr int LARGE_STEP = 4;       // (the step a large one's looked at with)
+	constexpr double SLIM_AREA = 12;    // (of the game's pixels: smaller, nobody sees)
+	static const bool no_slim = getenv("VF4_TRANS_ORDER_SLIM") && atoi(getenv("VF4_TRANS_ORDER_SLIM")) == 0;   // (tests: 0, as before)
 	auto set_up = [&](size_t from, size_t to) {
 	for (size_t k = from; k < to; k++)
 	{
 		rows[k] = {0, -1};
+		sets[k].kind = 0;
 		const Tri &t = tris[ids[k]];
 		const Vert &a = sc.verts[t.v[0]], &b = sc.verts[t.v[1]], &c = sc.verts[t.v[2]];
 		if (!(a.z > 0 && b.z > 0 && c.z > 0) || !(std::fabs(a.x) < 1e25f && std::fabs(b.x) < 1e25f && std::fabs(c.x) < 1e25f))
@@ -1133,8 +1138,9 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		// make different ones of it)
 		const int i0 = std::clamp(up((xmn - half) / cell), 0, gw), i1 = std::clamp(down((xmx - half) / cell), -1, gw - 1);
 		const int j0 = std::clamp(up((ymn - half) / cell), 0, gh), j1 = std::clamp(down((ymx - half) / cell), -1, gh - 1);
-		if (i0 > i1 || j0 > j1) continue;
-		rows[k] = {j0, j1};
+		const bool on_grid = i0 <= i1 && j0 <= j1, seen_size = !no_slim && std::fabs(det) >= SLIM_AREA * 2 * cell * cell;
+		if (!on_grid && !seen_size) continue;
+		if (on_grid) rows[k] = {j0, j1};
 		Set &q = sets[k];
 		q.i0 = i0, q.i1 = i1;
 		// (a faded fence's pieces closer, where any's been cut: they lie along each other a pixel apart then. CutCrossings)
@@ -1150,6 +1156,29 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 			const Vert &p1 = *vv[e], &p2 = *vv[(e + 1) % 3];
 			q.ea[e] = (double)p1.y - p2.y; q.eb[e] = (double)p2.x - p1.x; q.ec[e] = -(q.ea[e] * p1.x + q.eb[e] * p1.y);
 			if (det < 0) { q.ea[e] = -q.ea[e]; q.eb[e] = -q.eb[e]; q.ec[e] = -q.ec[e]; }
+		}
+		// (one big enough to see that's on none of the pixels the large ones are looked at on, a rail seen nearly from its
+		// end: no pair says which is in front. Looked at against them by itself, below)
+		if (q.step == LARGE_STEP) q.kind = 2;
+		else if (seen_size)
+		{
+			bool met = false;
+			for (int j = (j0 + LARGE_STEP - 1) / LARGE_STEP * LARGE_STEP; j <= j1 && !met; j += LARGE_STEP)
+			{
+				const double py = j * (double)cell + half;
+				double xl = i0 * (double)cell + half, xr = i1 * (double)cell + half;
+				bool empty = false;
+				for (int e = 0; e < 3 && !empty; e++)
+				{
+					const double at = q.eb[e] * py + q.ec[e];
+					if (q.ea[e] == 0) { if (at < 0) empty = true; continue; }
+					const double cut = -at / q.ea[e];
+					if (q.ea[e] > 0) xl = std::max(xl, cut); else xr = std::min(xr, cut);
+				}
+				if (empty || xl > xr) continue;
+				met = (std::max(i0, up((xl - half) / cell)) + LARGE_STEP - 1) / LARGE_STEP * LARGE_STEP <= std::min(i1, down((xr - half) / cell));
+			}
+			if (!met) q.kind = 1;
 		}
 	}
 	};
@@ -1236,6 +1265,34 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		}, nbands);
 	size_t wrong = 0, twoway = 0, pieces = 0;
 	for (int i = 0; i < nbands; i++) wrong += bands[i].wrong, pieces += bands[i].pieces;
+	// those the large ones' pixels all missed, against the large ones: at three places inside each
+	large.clear(), slim.clear();
+	for (u32 k = 0; k < n; k++)
+		if (sets[k].kind == 1) slim.push_back(k); else if (sets[k].kind == 2) large.push_back(k);
+	Pairs &first_pairs = bands[0].pairs;
+	for (const u32 k : slim)
+	{
+		const Set &q = sets[k];
+		const Tri &t = tris[ids[k]];
+		const Vert *v[3] = {&sc.verts[t.v[0]], &sc.verts[t.v[1]], &sc.verts[t.v[2]]};
+		for (int at = 0; at < 3; at++)
+		{
+			// (towards each corner from the middle: inside it, however slim)
+			const double x = (v[0]->x + v[1]->x + v[2]->x + 2.0 * v[at]->x) / 5, y = (v[0]->y + v[1]->y + v[2]->y + 2.0 * v[at]->y) / 5;
+			if (!(x >= 0 && x < width && y >= 0 && y < height)) continue;
+			const float z = (float)(q.az + q.zdx * (x - q.ax) + q.zdy * (y - q.ay));
+			for (const u32 l : large)
+			{
+				const Set &g = sets[l];
+				if (g.ea[0] * x + g.eb[0] * y + g.ec[0] < 0 || g.ea[1] * x + g.eb[1] * y + g.ec[1] < 0 || g.ea[2] * x + g.eb[2] * y + g.ec[2] < 0) continue;
+				const float lz = (float)(g.az + g.zdx * (x - g.ax) + g.zdy * (y - g.ay));
+				if (std::fabs(z - lz) <= std::max(z, lz) * 1e-6f) continue;
+				const u32 far = z < lz ? k : l, near = z < lz ? l : k;
+				first_pairs.want((u64)far << 32 | near, 1);
+				wrong += far > near;
+			}
+		}
+	}
 	if (!wrong) return;   // (the key's order already draws every pixel seen in order)
 	if (nbands > 1)   // (the bands' pairs together; what comes below is the same whatever order they come in)
 	{
@@ -1350,7 +1407,7 @@ static void order_translucent_do(const Scene &sc, std::vector<Tri> &tris, int wi
 		if (ms > worst || mode >= 3)
 		{
 			worst = std::max(worst, ms);
-			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %.2f ms\n", n, pieces, edges.size(), wrong, twoway, forced, ms);
+			fprintf(stderr, "trans order: %u triangles, %zu pieces, %zu pairs, %zu pieces out of order, %zu pairs both ways, %u forced (rings), %zu slim by %zu large, %.2f ms\n", n, pieces, edges.size(), wrong, twoway, forced, slim.size(), large.size(), ms);
 		}
 	}
 }

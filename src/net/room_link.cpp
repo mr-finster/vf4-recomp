@@ -834,7 +834,10 @@ bool RoomLink::recv(std::vector<uint8_t> &out)
 			came = { canon(peer.text()), true };
 		}
 		if (len >= 4 && memcmp(data, "VFN", 3) == 0 && m->peer_ip(came.to)) {
-			Impl::Count &c = m->counts[(came.relay ? "r " : "d ") + came.to];
+			// (for the log: a peer's own addresses can send from any number of ports, and past a few they count as one)
+			std::string way = (came.relay ? "r " : "d ") + came.to;
+			if (m->counts.size() >= 64 && !m->counts.count(way)) way = came.relay ? "r others" : "d others";
+			Impl::Count &c = m->counts[way];
 			if (data[3] == 'Q') c.knocks++;
 			else c.got++;
 			m->learn(came);

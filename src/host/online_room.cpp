@@ -309,7 +309,7 @@ bool Online::room2_apply(const Value &st, double known_at)
 	// an old view)
 	const bool grew = n >= 0 && n > m.state_n;
 	if (st["seq"].kind == Value::number) {
-		if (st["seq"].n < m.state_seq && !grew) { log("Rooms 2: a state older than the last (seq " + std::to_string(int64_t(st["seq"].n)) + "): not applied"); return false; }
+		if (st["seq"].n < m.state_seq && !grew) { log("Rooms 2: a state older than the last (seq " + std::to_string(int64_t(std::clamp(st["seq"].n, -1.0, 9e15))) + "): not applied"); return false; }
 		m.state_seq = st["seq"].n;
 	} else if (!grew && (known_at < m.state_at || (n >= 0 && n < m.state_n))) {
 		log("Rooms 2: a state older than the last (match " + std::to_string(n) + ", " + std::to_string(int(m.state_at - known_at)) + " ms): not applied");
@@ -1319,8 +1319,8 @@ void Online::room2_session_ended(const vfnet::Session::Event &e)
 	// (the other's game quit for the winner's re-pick (room2_repick): this one too, the same seat started again)
 	// (or the link's end once either has said it: the other's quit lost. Not a quit for another reason: they left, and there's
 	// nobody to start again with)
-	if (was_playing && ((why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == QUIT_REPICK) ||
-	                    ((r2_repick_want || r2_repick_seen) && (why == vfnet::Session::End::disconnected || why == vfnet::Session::End::timeout)))) {
+	if (was_playing && ((why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == QUIT_REPICK && (r2_repick_want || room2_repick_fits())) ||
+	                    ((r2_repick_want || (r2_repick_seen && room2_repick_fits())) && (why == vfnet::Session::End::disconnected || why == vfnet::Session::End::timeout)))) {
 		log("Rooms 2: the other's game started the same two again for the winner's re-pick (match " + std::to_string(m.n) + "): a fresh session");
 		stop_activity(true);
 		m.played_token.clear();
@@ -1337,7 +1337,8 @@ void Online::room2_session_ended(const vfnet::Session::Event &e)
 	const std::string who = opponent();
 	// (Max ping: the other's game measured the ping over the room's rule and left before the match (this one's measure
 	// within it, or not done): no match and no result of this side's; the lobby, told by theirs, says who waits)
-	if (why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == vfnet::QUIT_TOO_FAR) {
+	// (said once the match has been going, it's a player leaving, and told as one: else a losing player could wipe it)
+	if (why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == vfnet::QUIT_TOO_FAR && (!was_playing || session->confirmed() < 60)) {
 		log("Rooms 2: " + online_menu::clean_name(peer_name) + "'s game found the ping over the room's max ping: no match (the lobby's word next)");
 		if (was_playing) ended(tr::line(tr::ROOM2_FAR, { { "limit", std::to_string(m.rule_ping) } }));
 		m.failed_token = m.played_token;
@@ -1567,9 +1568,23 @@ bool Online::room2_repick_due()
 	if (!m.has_rules || !m.rule_change) return false;
 	if (decided_in != 1 && decided_in != 2) return false;   // (a won match: no draw)
 	if (m.next_ready() || m.phase != "PLAYING" || m.reported_n < 0 || m.n != m.reported_n + 1) return false;
-	if (r2_repick_seen) return true;   // (the other's: told by their input)
+	if (r2_repick_seen && room2_repick_fits()) return true;   // (the other's: told by their input)
 	if (!r2_repick_want || r2_repick_at <= 0) return false;   // (the beaten player's Start, held out of the game: online.cpp)
 	return session->inputs(local_player() ^ 1).size() > r2_repick_frame + 20 || now - r2_repick_at > 3000;
+}
+
+// The other's word for a re-pick (its quit, or its inputs) taken only where one can be: a match decided in this
+// session, and no more than the select's time since both have been in again. (Not whether the rule's On here: a rule just
+// turned On is known to the room's creator seconds before the other, and an honest re-pick was taken for leaving.) At any
+// other moment it's a player leaving: else a game made to say so wiped every match it was losing, the lobby told nothing
+// (VF1-VF3's, 29 Dec)
+bool Online::room2_repick_fits() const
+{
+	if (!r2) return false;
+	if ((decided_in == 1 || decided_in == 2) && (r2_again_at <= 0 || now - r2_again_at < 20000 || vf4net::in_select(board))) return true;
+	// (this game a little behind the other's: the loser not held as out here yet, no decided_in: the room's own decision,
+	// this session's, instead. VF1-VF3's, for VF2's Start straight from the KO)
+	return r2->decided_at >= began_at && now - r2->decided_at < 30000;
 }
 
 void Online::room2_repick()

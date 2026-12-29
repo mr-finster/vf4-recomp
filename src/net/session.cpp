@@ -330,6 +330,13 @@ void Session::poll(double t)
 		finish(End::disconnected, "The connection to your opponent was lost.");
 		return;
 	}
+	// (its packets come but no new inputs, and this side can't go on without them: only a game gone wrong, or one made to,
+	// does that; the match stood still for as long as it liked)
+	if (grown_at == 0 || remote.size() != grown_to || cur < remote.size() + (lockstep ? 0 : uint32_t(cfg.max_rollback))) { grown_to = remote.size(); grown_at = now; }
+	else if (now - grown_at > cfg.held_ms) {
+		finish(End::disconnected, "The connection to your opponent was lost.");
+		return;
+	}
 	if (!quiet && now - last_heard > cfg.interrupt_ms) {
 		quiet = true;
 		events.push_back({ Event::interrupted, "Connection interrupted" });

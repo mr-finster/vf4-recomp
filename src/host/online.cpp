@@ -2193,6 +2193,19 @@ void Online::search()
 // (the lobby told to keep these two apart a while: they'd only be matched again)
 void Online::search_again(const tr::line &why)
 {
+	// (this side's match may have begun, its limit none: what was sent of it for watching said over, and the next match's
+	// watch its own. Its socket kept, the next match went to the old code)
+	feed_last();
+	feed = {};
+	for (FeedSlot &f : feed_slots) {
+		f.job.reset();
+		if (f.client) std::thread([c = std::move(f.client)] {}).detach();
+		f.client.reset();
+	}
+	if (feed_ws) std::thread([w = std::move(feed_ws)] {}).detach();
+	feed_ws_failed = feed_ws_waiting = false;
+	wid.clear();
+	wkey.clear();
 	close_room();
 	drop_session();
 	room->clear_peer();
@@ -2344,6 +2357,7 @@ void Online::begin_match(const std::string &who)
 	r2_repick_want = r2_repick_seen = false;
 	r2_repick_scan = r2_repick_frame = 0;
 	r2_repick_at = 0;
+	r2_again_at = 0;
 	held_before = 0;
 	select_off_from = UINT32_MAX;
 	select_was = -1;
@@ -2401,8 +2415,9 @@ void Online::poll(double t)
 			const auto why = session->end_reason();
 			const bool was_playing = ph == Phase::playing;
 			checking = false;
-			// a random opponent who found this one too far for their limit (Online settings): someone else, at once
-			if (rooms && random && room && why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == vfnet::QUIT_TOO_FAR) {
+			// a random opponent who found this one too far for their limit (Online settings): someone else, at once (told within
+			// their 10 s of measuring, no frame of theirs run yet: said once the match has been going, it's a player leaving)
+			if (rooms && random && room && why == vfnet::Session::End::opponent_quit && session->opponent_quit_reason() == vfnet::QUIT_TOO_FAR && (!was_playing || session->confirmed() < 60)) {
 				const std::string who = opponent();
 				log_line(who + " left: the ping over their limit; searching again");
 				if (!code.empty()) avoid.push_back({ code, now });
@@ -2896,7 +2911,8 @@ bool Online::step(uint16_t input)
 		r2_alone = !both_in && (in == 1 || in == 2) && !vf4net::in_select(board) ? r2_alone + 1 : 0;   // (at the select, a pick made isn't a fight: VF1 and VF2 count one in from their pick)
 		if (r2_alone == 300) log_line("Rooms 2: (check) one player alone in the game for 5 s at the seat's start: the board running them against the computer");
 	}
-	if (held_before == 3 && score.players() != 3) decided_in = uint8_t(score.players());   // (the match decided: who's in, the winner)
+	if (held_before == 3 && score.players() != 3) { decided_in = uint8_t(score.players()); r2_again_at = 0; }   // (the match decided: who's in, the winner)
+	else if (decided_in != 3 && score.players() == 3 && r2_again_at <= 0) r2_again_at = now;
 	held_before = uint8_t(score.players());
 	const uint8_t in_now = score.players_now();
 	for (int p = 0; p < 2; p++)

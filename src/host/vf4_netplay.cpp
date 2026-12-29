@@ -494,7 +494,7 @@ bool Adapter::decode(const std::string &extra, std::string &profile, Looks &look
 		{
 			const int f = digit36(item[1]), k = item[2] - '0';
 			char *end = nullptr;
-			const unsigned long v = strtoul(item.substr(3).c_str(), &end, 16);
+			const unsigned long v = strtoul(item.c_str() + 3, &end, 16);   // (in item itself: `end` is read below)
 			if (colours && f >= 0 && f < naomi2::VF4_FIGHTERS && k >= 0 && k < 12 && end && !*end) own.push_back({f, {k, 0x01000000u | uint32_t(v)}});
 			continue;
 		}

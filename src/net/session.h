@@ -92,6 +92,7 @@ struct Config
 	// (once the two have met, the game's own start on either side, its boot unseen: 18 s on a tester's old PC, who with
 	// handshake_ms alone could join no match. Never under handshake_ms; a room's seat: the lobby's own time, handshake_ms)
 	double boot_ms = 45000;
+	double held_ms = 20000;    // held back this long with none of the other side's inputs new, its packets still coming: lost all the same
 	size_t max_blob = 4u << 20;   // the largest starting blob a guest takes (VF3's: 128 KB)
 	// the host program keeps in time itself, its frames a little slower while stats().lead is over 0 (no frame
 	// held back, which shows as a hitch); the session waits a whole frame only when it's this far ahead
@@ -253,6 +254,8 @@ private:
 	std::vector<uint16_t> local, remote;   // per frame: this side's inputs (delay frames ahead), the other's as come
 	std::vector<uint16_t> guessed;         // per frame: the other side's input it ran with
 	uint32_t rollback_from = UINT32_MAX;   // the first frame whose guess was wrong
+	size_t grown_to = 0;                   // (how many of the other side's inputs there were when last new ones came, and when: held_ms)
+	double grown_at = 0;
 	uint32_t their_ack = 0;                // how many of this side's inputs the other side has
 	std::vector<std::vector<uint8_t>> ring;   // the state before frame f at f % size
 	std::vector<uint32_t> ring_frame;          // (which frame's each slot holds: UINT32_MAX none)

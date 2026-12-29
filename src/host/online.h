@@ -583,6 +583,8 @@ private:
 	double r2_repick_at = 0;       // (and when, ms; 0 not yet)
 	uint32_t r2_repick_gen = 0;
 	std::string r2_repick_seat;    // (the seat's token r2_repick_gen counts for)
+	double r2_again_at = 0;        // (after a match decided in this session: when both were in the game again)
+	bool room2_repick_fits() const;
 	bool room2_repick_due();
 	void room2_repick();
 	void room2_next_cell(game_menu::net_cells &c) const;   // (the footer's: who plays next in the room)
