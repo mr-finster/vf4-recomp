@@ -1566,7 +1566,7 @@ bool Online::room2_repick_due()
 	const RoomMember &m = *r2;
 	if (!m.in_seat || ph != Phase::playing || !session || session->state() != vfnet::Session::State::running) return false;
 	if (!m.has_rules || !m.rule_change) return false;
-	if (decided_in != 1 && decided_in != 2) return false;   // (a won match: no draw)
+	if (decided_in != 1 && decided_in != 2 && !r2_slipped) return false;   // (a won match: no draw)
 	if (m.next_ready() || m.phase != "PLAYING" || m.reported_n < 0 || m.n != m.reported_n + 1) return false;
 	if (r2_repick_seen && room2_repick_fits()) return true;   // (the other's: told by their input)
 	if (!r2_repick_want || r2_repick_at <= 0) return false;   // (the beaten player's Start, held out of the game: online.cpp)
@@ -1591,7 +1591,7 @@ void Online::room2_repick()
 {
 	RoomMember &m = *r2;
 	log("Rooms 2: the same two play on (match " + std::to_string(m.n) + "), Winner may change character On: the session started again, both at the select");
-	r2_repick_want = false;
+	r2_repick_want = r2_slipped = false;
 	stop_activity(true, QUIT_REPICK);
 	m.played_token.clear();
 	if (r2_repick_seat == m.seat.token) r2_repick_gen++;

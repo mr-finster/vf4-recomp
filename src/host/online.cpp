@@ -2354,7 +2354,7 @@ void Online::begin_match(const std::string &who)
 	out_from[0] = out_from[1] = SIZE_MAX;
 	in_before = 0;
 	decided_in = 3;
-	r2_repick_want = r2_repick_seen = false;
+	r2_repick_want = r2_repick_seen = r2_slipped = false;
 	r2_repick_scan = r2_repick_frame = 0;
 	r2_repick_at = 0;
 	r2_again_at = 0;
@@ -2634,6 +2634,7 @@ bool Online::step(uint16_t input)
 	else if (r2_to_win >= 1 && r2_to_win <= 5 ? score.rounds_now(me ^ 1) >= r2_to_win && score.rounds_now(me ^ 1) > score.rounds_now(me) : score.rounds_now(me ^ 1) > score.rounds_now(me)) r2_lost = true;   // (R-49: a tie at the rounds to win isn't lost)
 	else if (score.players_now() == 3 && score.rounds_now(0) == 0 && score.rounds_now(1) == 0) r2_lost = false;
 	const bool r2_beaten = r2_lost;
+	if (r2_lost) r2_lost_at = now;
 	if (room2_in_seat() && (input & 0x7fff)) r2->touched = true;   // (this player's own input in this match: not away)
 	if (room2_in_seat() && r2_lost && (input & vf4net::START_BUTTON)) r2->playon_pressed = true;   // (their rematch's Start: the play-on's 20 s stopped)
 	// The loser's Start for a rematch, with the lobby moving on to the next in the room's line: taken out. Once the match is
@@ -2649,15 +2650,20 @@ bool Online::step(uint16_t input)
 	// starts with both in after the lobby moved on)
 	// (r2 only in a room: quick match and play by address have none, and read through it crashed both sides at the start)
 	const bool r2_moved_on = r2 && (r2->pos != 0 || r2->phase == "CONNECTING");
+	// (at a select of their own, their Start is the select's. The winner's alone isn't: their next fight loading (mode 3, phases
+	// 0 to 4) reads as one, and a beaten player's Start in its last frames, an input delay before the game takes one again,
+	// went in: the arcade's rematch, the winner kept in. Issue 47: the first VF4's comes 12 s after the KO)
+	const uint8_t r2_in_now = vf4net::joined(board);
+	const bool r2_my_select = vf4net::in_select(board) && (r2_in_now >> me & 1);
 	const bool r2_ko_hold = r2_play && r2_beaten && (r2->next_ready() || room2_moving_on() || r2->phase == "READY" || r2_moved_on) &&
 	                        (r2->phase == "PLAYING" || r2->phase == "DECIDED" || r2->phase == "READY" || r2->phase == "CONNECTING") &&
-	                        !vf4net::in_select(board);
+	                        !r2_my_select;
 	// (a game without the room's socket (refused, a proxy) hears the lobby only when it asks, every 4 s at the table: someone
 	// READY just before the KO isn't known yet. So the beaten player's Start, from the deciding KO but at the select,
 	// waits for a word from the lobby at most 2 s old (a poll asked at once): not lost, given late (3 frames pressed) once the
 	// word's here and nobody's READY; up to 5 s, then dropped)
 	if (!r2_play) r2_late_wait = r2_late_give = 0;
-	const bool r2_could = r2_play && r2_beaten && !vf4net::in_select(board);   // (a Start that could be the loser's rematch)
+	const bool r2_could = r2_play && r2_beaten && !r2_my_select;   // (a Start that could be the loser's rematch)
 	if (r2_late_give > 0) {   // (one held while unsure, given now: its last frames)
 		input = uint16_t(input | vf4net::START_BUTTON);
 		r2_late_give--;
@@ -2674,11 +2680,19 @@ bool Online::step(uint16_t input)
 	// KO and noted instead: once the lobby has the play-on (PLAYING n+1), the same seat starts again cold, both at the
 	// select (room2_repick). VF3 lets the Start in and catches the loser before they're back in; here they're back
 	// in two frames after it, before the lobby's word)
-	if (r2_play && r2_beaten && r2->has_rules && r2->rule_change && !r2->next_ready() && !vf4net::in_select(board) && (input & vf4net::START_BUTTON)) {
+	static const bool let_start = getenv("VF4_TEST_LET_START") != nullptr;   // (tests: it goes in, for what's after)
+	if (!let_start && r2_play && r2_beaten && r2->has_rules && r2->rule_change && !r2->next_ready() && !r2_my_select && (input & vf4net::START_BUTTON)) {
 		if (!r2_repick_want) log_line("Rooms 2: Start for a rematch, Winner may change character On: kept for a fresh start of the same two");
 		r2_repick_want = true;
 		input = uint16_t(input & ~vf4net::START_BUTTON);
 		r2_late_wait = r2_late_give = 0;
+	}
+	// (and one that got in all the same, pressed before this side knew it was beaten: both in at the rematch's select, the
+	// lobby's play-on said. Started again then too)
+	if (r2_play && r2->has_rules && r2->rule_change && !r2->next_ready() && !r2_repick_want && r2_lost_at > began_at && now - r2_lost_at < 60000 && r2_in_now == 3 && vf4net::in_select(board) &&
+	    r2->phase == "PLAYING" && r2->reported_n >= 0 && r2->n == r2->reported_n + 1) {
+		log_line("Rooms 2: back in by the arcade's rematch, Winner may change character On: a fresh start of the same two");
+		r2_repick_want = r2_slipped = true;
 	}
 	if (r2_play && (input & vf4net::START_BUTTON) &&
 	    ((score.players() != 3 && !(score.players() >> me & 1) && room2_moving_on()) || r2_ko_hold ||

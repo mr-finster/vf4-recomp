@@ -578,6 +578,8 @@ private:
 	// to "connection lost" and the match void, then every one after it: seen at 120 ms, 15 Dec)
 	static constexpr uint16_t REPICK_BIT = 0x4000;
 	bool r2_repick_seen = false;   // (the other's inputs have the bit)
+	bool r2_slipped = false;       // (this player, beaten, back in by the arcade's rematch all the same: out too short a time for decided_in)
+	double r2_lost_at = 0;         // (last seen beaten, ms)
 	size_t r2_repick_scan = 0;     // (the other's inputs looked through so far)
 	size_t r2_repick_frame = 0;    // (the first frame this side's word had it)
 	double r2_repick_at = 0;       // (and when, ms; 0 not yet)
